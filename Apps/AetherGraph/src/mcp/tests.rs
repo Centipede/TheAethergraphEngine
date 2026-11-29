@@ -1,5 +1,10 @@
-use super::*;
-use crate::routes::projects::models::{Author, EditorPalette};
+use super::dto::{self, ProjectList};
+use super::features;
+use super::pages::{self, ResolveError};
+use crate::hocr_parser::{
+    HocrBbox, HocrBlock, HocrBlockKind, HocrCarea, HocrLine, HocrPage, HocrWord,
+};
+use crate::routes::projects::models::{Author, EditorPalette, Page, Project};
 use time::Month;
 
 // ── HELPERS ──────────────────────────────────────────────────────────────────
@@ -22,15 +27,105 @@ fn project(machine_name: &str, name: &str) -> Project {
 }
 
 fn codes(list: &ProjectList) -> Vec<&str> {
-    list.projects.iter().map(|p| p.machine_name.as_str()).collect()
+    list.projects
+        .iter()
+        .map(|p| p.machine_name.as_str())
+        .collect()
 }
 
-// ── MAPPING ──────────────────────────────────────────────────────────────────
+fn page(scan: &str, name: &str) -> Page {
+    Page {
+        scan: scan.to_string(),
+        name: name.to_string(),
+        ..Page::default()
+    }
+}
+
+fn word(text: &str, conf: i32) -> HocrWord {
+    HocrWord {
+        level: "word".to_string(),
+        id: format!("word_{text}"),
+        text: text.to_string(),
+        wconf: conf,
+        ..HocrWord::default()
+    }
+}
+
+/// A line whose baseline sits `baseline_offset` below the bottom of its bbox.
+fn line(id: &str, top: i32, bottom: i32, x_size: Option<f32>, words: Vec<HocrWord>) -> HocrLine {
+    HocrLine {
+        level: "line".to_string(),
+        id: id.to_string(),
+        bbox: HocrBbox::new(100, top, 900, bottom),
+        baseline: Some((0.0, -5.0)),
+        x_size,
+        words,
+        ..HocrLine::default()
+    }
+}
+
+fn block(id: &str, left: i32, right: i32, lines: Vec<HocrLine>) -> HocrBlock {
+    let top = lines.first().map(|l| l.bbox.top()).unwrap_or(0);
+    let bottom = lines.last().map(|l| l.bbox.bottom()).unwrap_or(0);
+    HocrBlock {
+        level: "block".to_string(),
+        id: id.to_string(),
+        bbox: HocrBbox::new(left, top, right, bottom),
+        lang: None,
+        hints: Default::default(),
+        metrics: None,
+        kind: HocrBlockKind::Paragraph,
+        lines,
+    }
+}
+
+fn carea(id: &str, left: i32, right: i32, blocks: Vec<HocrBlock>) -> HocrCarea {
+    let top = blocks.first().map(|b| b.bbox.top()).unwrap_or(0);
+    let bottom = blocks.last().map(|b| b.bbox.bottom()).unwrap_or(0);
+    HocrCarea {
+        level: "carea".to_string(),
+        id: id.to_string(),
+        bbox: HocrBbox::new(left, top, right, bottom),
+        flow: None,
+        layout: None,
+        blocks,
+        unknowns: vec![],
+    }
+}
+
+fn hocr_page(careas: Vec<HocrCarea>) -> HocrPage {
+    HocrPage {
+        level: "page".to_string(),
+        page_id: "page_1".to_string(),
+        bbox: HocrBbox::new(0, 0, 2000, 3000),
+        careas,
+        unknowns: vec![],
+    }
+}
+
+/// A block of `n` lines whose baselines are `spacing` apart.
+fn paragraph(id: &str, first_top: i32, n: usize, spacing: i32, x_size: f32) -> HocrBlock {
+    let lines = (0..n)
+        .map(|i| {
+            let top = first_top + spacing * i as i32;
+            line(
+                &format!("{id}_l{i}"),
+                top,
+                top + 40,
+                Some(x_size),
+                vec![word("lorem", 90)],
+            )
+        })
+        .collect();
+    block(id, 100, 900, lines)
+}
+
+// ── PROJECT MAPPING ──────────────────────────────────────────────────────────
 
 #[test]
 fn summaries_are_sorted_by_machine_name() {
     // read_projects yields fs::read_dir order, which is not stable; the tool must be.
-    let list = summarise(vec![
+    let list = dto::summarise(vec![
         project("zeta-book", "Zeta"),
         project("alpha-book", "Alpha"),
         project("mid-book", "Mid"),
@@ -41,7 +136,7 @@ fn summaries_are_sorted_by_machine_name() {
 
 #[test]
 fn optional_fields_survive_as_none() {
-    let list = summarise(vec![project("bare-book", "Bare")]);
+    let list = dto::summarise(vec![project("bare-book", "Bare")]);
     let p = &list.projects[0];
 
     assert_eq!(p.machine_name, "bare-book");
@@ -54,12 +149,26 @@ fn optional_fields_survive_as_none() {
 }
 
 #[test]
+fn blank_strings_are_reported_as_absent() {
+    // Clearing a field in the UI leaves description = "" in project.toml; "no
+    // description" and "empty description" should not look different to an agent.
+    let mut p = project("blank-book", "Blank");
+    p.description = Some("   ".to_string());
+    p.abbrev = Some(String::new());
+
+    let list = dto::summarise(vec![p]);
+
+    assert_eq!(list.projects[0].description, None);
+    assert_eq!(list.projects[0].abbrev, None);
+}
+
+#[test]
 fn published_date_is_formatted_as_iso() {
     // Must match the optional_date serde helper in models.rs, zero-padding included.
     let mut p = project("leviathan", "Leviathan");
     p.published = Some(time::Date::from_calendar_date(1651, Month::April, 5).unwrap());
 
-    let list = summarise(vec![p]);
+    let list = dto::summarise(vec![p]);
 
     assert_eq!(list.projects[0].published.as_deref(), Some("1651-04-05"));
 }
@@ -69,7 +178,7 @@ fn abbrev_is_carried_through_but_is_not_the_identifier() {
     let mut p = project("hobbes-leviathan", "Leviathan");
     p.abbrev = Some("LEV".to_string());
 
-    let list = summarise(vec![p]);
+    let list = dto::summarise(vec![p]);
 
     assert_eq!(list.projects[0].abbrev.as_deref(), Some("LEV"));
     assert_eq!(list.projects[0].machine_name, "hobbes-leviathan");
@@ -79,30 +188,928 @@ fn abbrev_is_carried_through_but_is_not_the_identifier() {
 fn authors_are_reduced_to_full_names() {
     let mut p = project("two-authors", "Two Authors");
     p.authors = vec![
-        Author { full_name: "Thomas Hobbes".to_string(), abbrev: "TH".to_string() },
-        Author { full_name: "John Locke".to_string(), abbrev: "JL".to_string() },
+        Author {
+            full_name: "Thomas Hobbes".to_string(),
+            abbrev: "TH".to_string(),
+        },
+        Author {
+            full_name: "John Locke".to_string(),
+            abbrev: "JL".to_string(),
+        },
     ];
 
-    let list = summarise(vec![p]);
+    let list = dto::summarise(vec![p]);
 
-    assert_eq!(list.projects[0].authors, vec!["Thomas Hobbes", "John Locke"]);
+    assert_eq!(
+        list.projects[0].authors,
+        vec!["Thomas Hobbes", "John Locke"]
+    );
 }
 
 #[test]
 fn empty_instance_yields_an_empty_list_not_an_error() {
-    let list = summarise(vec![]);
+    let list = dto::summarise(vec![]);
     assert!(list.projects.is_empty());
 }
-
-// ── WIRE FORMAT ──────────────────────────────────────────────────────────────
 
 #[test]
 fn serialises_as_an_object_with_a_projects_array() {
     // MCP requires structuredContent to be a top-level object, hence ProjectList.
-    let list = summarise(vec![project("alpha-book", "Alpha")]);
+    let list = dto::summarise(vec![project("alpha-book", "Alpha")]);
     let json = serde_json::to_value(&list).unwrap();
 
     assert!(json.is_object());
     assert!(json["projects"].is_array());
     assert_eq!(json["projects"][0]["machine_name"], "alpha-book");
+}
+
+// ── PAGE RESOLUTION ──────────────────────────────────────────────────────────
+
+#[test]
+fn page_resolves_by_scan_stem() {
+    let db = vec![page("prolog-5.jpg", "vi"), page("side-011.jpg", "11")];
+    let r = pages::resolve_page(&db, "prolog-5").unwrap();
+    assert_eq!(r.stem, "prolog-5");
+    assert_eq!(r.name, "vi");
+}
+
+#[test]
+fn page_resolves_by_roman_printed_name() {
+    // other-project's front matter is numbered ii..ix, so names are not numbers.
+    let db = vec![page("prolog-5.jpg", "vi"), page("prolog-6.jpg", "vii")];
+    let r = pages::resolve_page(&db, "vi").unwrap();
+    assert_eq!(r.stem, "prolog-5");
+    assert_eq!(r.scan, "prolog-5.jpg");
+}
+
+#[test]
+fn printed_name_does_not_have_to_match_the_stem_number() {
+    // test-project: printed page 11 is side-012.jpg. Resolving "11" by name must not be
+    // mistaken for the stem side-011.
+    let db = vec![page("side-011.jpg", "10"), page("side-012.jpg", "11")];
+
+    assert_eq!(pages::resolve_page(&db, "11").unwrap().stem, "side-012");
+    assert_eq!(pages::resolve_page(&db, "side-011").unwrap().name, "10");
+}
+
+#[test]
+fn printed_name_lookup_ignores_case_and_padding() {
+    let db = vec![page("prolog-5.jpg", "vi")];
+    assert_eq!(pages::resolve_page(&db, " VI ").unwrap().stem, "prolog-5");
+}
+
+#[test]
+fn a_stem_wins_over_a_printed_name() {
+    // A page printed as "side-011" must not shadow the real side-011 scan.
+    let db = vec![page("side-011.jpg", "7"), page("side-099.jpg", "side-011")];
+    assert_eq!(pages::resolve_page(&db, "side-011").unwrap().name, "7");
+}
+
+#[test]
+fn duplicate_printed_names_are_reported_as_ambiguous() {
+    let db = vec![page("side-001.jpg", "1"), page("side-001b.jpg", "1")];
+    match pages::resolve_page(&db, "1") {
+        Err(ResolveError::Ambiguous { stems, .. }) => {
+            assert_eq!(stems, vec!["side-001", "side-001b"]);
+        }
+        other => panic!("expected Ambiguous, got {other:?}"),
+    }
+}
+
+#[test]
+fn unknown_page_explains_both_addressing_schemes() {
+    let db = vec![page("prolog-5.jpg", "vi")];
+    let err = pages::resolve_page(&db, "nope").unwrap_err();
+    let msg = err.message();
+    assert!(msg.contains("nope"));
+    assert!(msg.contains("stem"), "should mention stems: {msg}");
+    assert!(msg.contains("printed"), "should mention printed name: {msg}");
+}
+
+// ── IMAGE SCALING ────────────────────────────────────────────────────────────
+
+#[test]
+fn scaling_preserves_aspect_ratio() {
+    let (w, h) = pages::fit_to_long_edge(2000, 3000, 1400).unwrap();
+    assert_eq!(h, 1400);
+    assert_eq!(w, 933); // 2000 * 1400/3000
+}
+
+#[test]
+fn scaling_never_upscales() {
+    assert_eq!(pages::fit_to_long_edge(800, 600, 1400), None);
+}
+
+#[test]
+fn scaling_is_capped() {
+    // A request above MAX_SCALE is clamped, not honoured.
+    let (_, h) = pages::fit_to_long_edge(3000, 9000, 100_000).unwrap();
+    assert_eq!(h, pages::MAX_SCALE);
+}
+
+// ── MODE VALIDATION ──────────────────────────────────────────────────────────
+
+#[test]
+fn folio_modes_are_validated_against_real_routes() {
+    assert_eq!(pages::validate_mode("edit").unwrap(), "edit");
+    assert_eq!(pages::validate_mode(" Bridge ").unwrap(), "bridge");
+
+    let err = pages::validate_mode("codex").unwrap_err();
+    assert!(err.contains("codex"));
+    assert!(err.contains("edit"), "should list valid modes: {err}");
+}
+
+// ── TEXT FEATURES ────────────────────────────────────────────────────────────
+
+#[test]
+fn all_caps_detects_the_heading_convention() {
+    assert!(features::all_caps("II - NOBODY HOME"));
+    assert!(features::all_caps("FORORD"));
+    assert!(!features::all_caps("Defining politics"));
+    assert!(!features::all_caps("What is Politics?"));
+}
+
+#[test]
+fn digits_alone_are_not_all_caps() {
+    // A bare folio number must not be read as a heading.
+    assert!(!features::all_caps("1533"));
+    assert!(!features::all_caps("  "));
+}
+
+#[test]
+fn block_text_joins_words_across_lines() {
+    let b = block(
+        "b1",
+        100,
+        900,
+        vec![
+            line("l1", 100, 140, Some(48.0), vec![word("Motiver", 90), word("i", 88)]),
+            line("l2", 150, 190, Some(48.0), vec![word("historie", 91)]),
+        ],
+    );
+    assert_eq!(features::block_text(&b), "Motiver i historie");
+}
+
+#[test]
+fn mean_confidence_averages_words() {
+    let b = block(
+        "b1",
+        100,
+        900,
+        vec![line("l1", 100, 140, None, vec![word("a", 80), word("b", 90)])],
+    );
+    assert_eq!(features::mean_confidence(&b), Some(85.0));
+
+    let empty = block("b2", 100, 900, vec![]);
+    assert_eq!(features::mean_confidence(&empty), None);
+}
+
+// ── LEADING ──────────────────────────────────────────────────────────────────
+
+#[test]
+fn single_line_block_has_no_leading() {
+    // The common case for headings, and the honest limitation of this measure.
+    let b = paragraph("b1", 100, 1, 60, 48.0);
+    assert_eq!(features::block_leading(&b), None);
+}
+
+#[test]
+fn leading_is_the_median_baseline_gap_inside_a_block() {
+    let b = paragraph("b1", 100, 4, 60, 48.0);
+    assert_eq!(features::block_leading(&b), Some(60.0));
+}
+
+#[test]
+fn body_leading_is_weighted_by_line_count() {
+    // One two-line heading at 200px leading against a ten-line paragraph at 60px must
+    // not drag the page reference upward: pooling raw gaps weights by line count, so the
+    // paragraph's 9 gaps outvote the heading's 1.
+    let page = hocr_page(vec![carea(
+        "c1",
+        100,
+        900,
+        vec![
+            paragraph("heading", 100, 2, 200, 90.0),
+            paragraph("body", 600, 10, 60, 48.0),
+        ],
+    )]);
+
+    assert_eq!(features::body_leading(&page), Some(60.0));
+}
+
+#[test]
+fn leading_ignores_non_positive_gaps() {
+    // Lines grouped across a column break are not in reading order relative to each
+    // other; such a pair carries no leading information and must be dropped, not
+    // averaged in as a negative.
+    let b = block(
+        "b1",
+        100,
+        900,
+        vec![
+            line("l1", 1000, 1040, Some(48.0), vec![word("second", 90)]),
+            line("l2", 100, 140, Some(48.0), vec![word("column", 90)]),
+        ],
+    );
+    assert_eq!(features::block_leading(&b), None);
+}
+
+// ── GEOMETRY ─────────────────────────────────────────────────────────────────
+
+#[test]
+fn gap_above_is_none_for_the_first_block_in_a_carea() {
+    let c = carea(
+        "c1",
+        100,
+        900,
+        vec![paragraph("b1", 100, 2, 60, 48.0), paragraph("b2", 400, 2, 60, 48.0)],
+    );
+
+    assert_eq!(features::gap_above(&c, 0, Some(60.0)), None);
+    assert!(features::gap_above(&c, 1, Some(60.0)).is_some());
+}
+
+#[test]
+fn gaps_never_cross_careas_so_columns_cannot_go_negative() {
+    // The TOC case: column two starts high up the page again. If gap_above looked at the
+    // previous carea, the first block of each later column would report a large negative
+    // gap. Measured per carea, every gap stays sane.
+    let page = hocr_page(vec![
+        carea(
+            "c1",
+            100,
+            700,
+            vec![paragraph("a1", 200, 3, 60, 48.0), paragraph("a2", 600, 3, 60, 48.0)],
+        ),
+        carea(
+            "c2",
+            800,
+            1400,
+            vec![paragraph("b1", 200, 3, 60, 48.0), paragraph("b2", 600, 3, 60, 48.0)],
+        ),
+    ]);
+    let stats = features::page_stats(&page);
+
+    for c in &page.careas {
+        for i in 0..c.blocks.len() {
+            if let Some(gap) = features::gap_above(c, i, stats.body_leading) {
+                assert!(gap >= 0.0, "negative gap in {} block {i}: {gap}", c.id);
+            }
+        }
+    }
+}
+
+#[test]
+fn centered_is_high_for_a_centred_block_and_low_for_a_flush_one() {
+    let c = carea("c1", 0, 1000, vec![paragraph("b", 100, 1, 60, 48.0)]);
+
+    let centred = block("mid", 400, 600, vec![line("l", 100, 140, None, vec![])]);
+    let flush = block("left", 0, 200, vec![line("l", 100, 140, None, vec![])]);
+
+    assert!(features::centered(&centred, &c).unwrap() > 0.99);
+    assert!(features::centered(&flush, &c).unwrap() < 0.3);
+}
+
+#[test]
+fn indent_is_measured_from_the_column_edge() {
+    let page = hocr_page(vec![carea(
+        "c1",
+        100,
+        900,
+        vec![block(
+            "b1",
+            160,
+            900,
+            vec![line("l", 100, 140, Some(48.0), vec![word("x", 90)])],
+        )],
+    )]);
+    let stats = features::page_stats(&page);
+    let f = features::block_features(&page.careas[0], 0, &stats).unwrap();
+
+    assert_eq!(f.indent, 60);
+}
+
+#[test]
+fn a_display_heading_stands_out_on_size_ratios() {
+    // Both measures separate large display type confidently; this is the case they
+    // handle. They are NOT expected to separate near-body-size headings, which is why
+    // the tool description tells the agent to confirm against the scan.
+    let page = hocr_page(vec![carea(
+        "c1",
+        100,
+        900,
+        vec![
+            block(
+                "title",
+                100,
+                900,
+                vec![line("t", 100, 300, Some(106.0), vec![word("INDHOLD", 92)])],
+            ),
+            paragraph("body", 400, 8, 60, 48.0),
+        ],
+    )]);
+    let stats = features::page_stats(&page);
+
+    let title = features::block_features(&page.careas[0], 0, &stats).unwrap();
+    let body = features::block_features(&page.careas[0], 1, &stats).unwrap();
+
+    assert!(title.rel_line_height.unwrap() > 1.8);
+    assert!(body.rel_line_height.unwrap() < 1.2);
+    assert!(title.rel_x_size.unwrap() > 1.8);
+}
+
+#[test]
+fn missing_baseline_does_not_break_ratios() {
+    let mut l = line("l", 100, 140, Some(48.0), vec![word("x", 90)]);
+    l.baseline = None;
+    let page = hocr_page(vec![carea("c1", 100, 900, vec![block("b", 100, 900, vec![l])])]);
+    let stats = features::page_stats(&page);
+    let f = features::block_features(&page.careas[0], 0, &stats).unwrap();
+
+    assert_eq!(f.rel_ascent, None);
+    assert!(f.rel_line_height.is_some());
+}
+
+// ── RUNNING HEADERS ──────────────────────────────────────────────────────────
+
+fn page_with_header(header: &str, body: &str) -> HocrPage {
+    hocr_page(vec![carea(
+        "c1",
+        100,
+        900,
+        vec![
+            block(
+                "hdr",
+                100,
+                900,
+                vec![line("h", 60, 100, Some(40.0), vec![word(header, 90)])],
+            ),
+            block(
+                "bdy",
+                100,
+                900,
+                vec![line("b", 1400, 1440, Some(48.0), vec![word(body, 90)])],
+            ),
+        ],
+    )])
+}
+
+#[test]
+fn a_running_header_is_detected_across_pages() {
+    let page = page_with_header("Ruslandshistorie", "Kiev");
+    let neighbours = vec![
+        page_with_header("Ruslandshistorie", "Novgorod"),
+        page_with_header("Ruslandshistorie", "Moskva"),
+    ];
+
+    let repeats = features::repeating_block_ids(&page, &neighbours);
+
+    assert!(repeats.contains("hdr"), "header should repeat");
+    assert!(!repeats.contains("bdy"), "body text should not repeat");
+}
+
+#[test]
+fn a_header_carrying_a_page_number_still_matches() {
+    // Digits are stripped before comparison, because the folio number is the one part of
+    // a running header guaranteed to differ page to page.
+    let page = page_with_header("98 Ruslandshistorie", "Kiev");
+    let neighbours = vec![page_with_header("99 Ruslandshistorie", "Novgorod")];
+
+    assert!(features::repeating_block_ids(&page, &neighbours).contains("hdr"));
+}
+
+#[test]
+fn a_bare_folio_number_is_not_flagged_as_a_header() {
+    // Normalises to nothing, so it is skipped rather than matching every other number.
+    let page = page_with_header("98", "Kiev");
+    let neighbours = vec![page_with_header("99", "Novgorod")];
+
+    assert!(features::repeating_block_ids(&page, &neighbours).is_empty());
+}
+
+#[test]
+fn the_same_text_elsewhere_on_the_page_does_not_count_as_repeating() {
+    // A chapter title in the body of one page and at the head of another is not a
+    // running header; position has to agree too.
+    let page = page_with_header("Kiev-Rusland", "x");
+    let mut neighbour = page_with_header("zzz", "x");
+    neighbour.careas[0].blocks[1].lines[0].words[0].text = "Kiev-Rusland".to_string();
+
+    assert!(features::repeating_block_ids(&page, &[neighbour]).is_empty());
+}
+
+// ── PAGE VIEW ────────────────────────────────────────────────────────────────
+
+#[test]
+fn page_view_echoes_both_page_names_and_keeps_scan_coordinates() {
+    let page = hocr_page(vec![carea(
+        "c1",
+        100,
+        900,
+        vec![paragraph("b1", 200, 3, 60, 48.0)],
+    )]);
+    let page_ref = pages::PageRef {
+        stem: "prolog-5".to_string(),
+        name: "vi".to_string(),
+        scan: "prolog-5.jpg".to_string(),
+    };
+
+    let view = dto::page_view("other-project", &page_ref, false, &page, &[], false);
+
+    assert_eq!(view.stem, "prolog-5");
+    assert_eq!(view.name, "vi");
+    assert_eq!(view.page_bbox, [0, 0, 2000, 3000]);
+
+    let b = &view.careas[0].blocks[0];
+    assert_eq!(b.kind, "paragraph");
+    assert_eq!(b.line_count, 3);
+    assert_eq!(b.bbox, [100, 200, 900, 360]);
+}
+
+#[test]
+fn every_block_kind_round_trips_through_its_json_name() {
+    // The agent sets types by these names, so json_name and from_json_name must agree
+    // for all of them.
+    for kind in HocrBlockKind::ALL {
+        let name = kind.json_name();
+        assert_eq!(
+            HocrBlockKind::from_json_name(name),
+            Some(kind),
+            "round trip failed for {name}"
+        );
+    }
+}
+
+// ── HEADING MATCHING ─────────────────────────────────────────────────────────
+
+use super::headings::{self, Action, MatchOpts};
+
+/// A line of real words, so the matcher has something to compare.
+fn text_line(id: &str, top: i32, text: &str) -> HocrLine {
+    let words = text.split_whitespace().enumerate().map(|(i, w)| HocrWord {
+        level: "word".to_string(),
+        id: format!("{id}_w{i}"),
+        text: w.to_string(),
+        wconf: 92,
+        ..HocrWord::default()
+    });
+    HocrLine {
+        level: "line".to_string(),
+        id: id.to_string(),
+        bbox: HocrBbox::new(100, top, 900, top + 40),
+        baseline: Some((0.0, -5.0)),
+        x_size: Some(48.0),
+        words: words.collect(),
+        ..HocrLine::default()
+    }
+}
+
+/// A block whose lines are the given strings, one per line.
+fn text_block(id: &str, first_top: i32, texts: &[&str]) -> HocrBlock {
+    let lines = texts
+        .iter()
+        .enumerate()
+        .map(|(i, t)| text_line(&format!("{id}_l{i}"), first_top + 60 * i as i32, t))
+        .collect();
+    block(id, 100, 900, lines)
+}
+
+fn opts() -> MatchOpts {
+    MatchOpts::default()
+}
+
+#[test]
+fn normalise_folds_case_and_punctuation_but_keeps_digits_and_danish_letters() {
+    assert_eq!(headings::normalise("Kiev-staten — dannelse"), "kiev staten dannelse");
+    assert_eq!(headings::normalise("»Landet med byerne«"), "landet med byerne");
+    // The digits in a heading like this are the most distinctive thing about it.
+    assert_eq!(headings::normalise("Rusland i 1600-tallet"), "rusland i 1600 tallet");
+    assert_eq!(headings::normalise("Nomader og grækere"), "nomader og grækere");
+}
+
+#[test]
+fn the_trailing_folio_number_is_stripped_but_an_interior_one_is_not() {
+    assert_eq!(headings::strip_trailing_folio("scenen 11"), "scenen");
+    assert_eq!(headings::strip_trailing_folio("krise 1533 47 126"), "krise 1533 47");
+    // A heading that is only a number keeps it; stripping would match everything.
+    assert_eq!(headings::strip_trailing_folio("1905"), "1905");
+}
+
+#[test]
+fn joining_lines_undoes_hyphenation_at_the_line_break() {
+    let joined = headings::join_lines(&[
+        "Novgorods selvstændig-".to_string(),
+        "hed og fald".to_string(),
+    ]);
+    assert_eq!(joined, "Novgorods selvstændighed og fald");
+
+    let plain = headings::join_lines(&["Nomader og".to_string(), "grækere".to_string()]);
+    assert_eq!(plain, "Nomader og grækere");
+}
+
+#[test]
+fn an_ocr_error_costs_a_little_but_does_not_lose_the_match() {
+    // This book really does have "fålske" where it means "falske".
+    let score = headings::similarity("den fålske dmitrij", "den falske dmitrij");
+    assert!(score > 0.9, "one bad character should not hide a match: {score}");
+    assert!(headings::similarity("geografi", "statskup") < 0.55);
+}
+
+#[test]
+fn containment_is_fuzzy_so_a_prefix_does_not_defeat_it() {
+    // A hard `contains` test would fail on the misread "econornic".
+    let score = headings::containment(
+        "chapter 4 macro econornic institutions",
+        "macro economic institutions",
+    );
+    assert!(score > 0.9, "fuzzy containment should still find it: {score}");
+}
+
+#[test]
+fn a_heading_set_over_two_lines_beats_either_line_alone() {
+    let page = hocr_page(vec![carea(
+        "block_1_1",
+        100,
+        900,
+        vec![text_block("par_1_1", 100, &["Nomader og", "grækere"])],
+    )]);
+
+    let found = headings::scan_page(&page, "Nomader og grækere 15", &opts());
+    let best = found.first().expect("a match");
+    assert_eq!(best.line_ids, vec!["par_1_1_l0", "par_1_1_l1"]);
+    assert!(best.score > 0.95);
+    // Both lines are the whole block, so it only needs retyping.
+    assert_eq!(best.action, Action::Retype);
+}
+
+#[test]
+fn a_run_over_two_whole_blocks_reports_both_and_asks_for_a_merge() {
+    let page = hocr_page(vec![carea(
+        "block_1_1",
+        100,
+        900,
+        vec![
+            text_block("par_1_1", 100, &["Moskva-staten"]),
+            text_block("par_1_2", 200, &["1242-1598"]),
+        ],
+    )]);
+
+    let found = headings::scan_page(&page, "Moskva-staten 1242-1598", &opts());
+    let best = found.first().expect("a match");
+    assert_eq!(best.block_ids, vec!["par_1_1", "par_1_2"]);
+    assert_eq!(best.action, Action::MergeBlocks);
+}
+
+#[test]
+fn a_heading_glued_to_its_body_text_is_reported_as_needing_a_split() {
+    let page = hocr_page(vec![carea(
+        "block_1_1",
+        100,
+        900,
+        vec![text_block(
+            "par_1_1",
+            100,
+            &[
+                "Scenen",
+                "Det russiske landskab er fladt",
+                "og uden naturlige grænser",
+            ],
+        )],
+    )]);
+
+    let found = headings::scan_page(&page, "Scenen", &opts());
+    let best = found.first().expect("a match");
+    assert_eq!(best.action, Action::SplitNeeded);
+    assert_eq!(best.line_ids, vec!["par_1_1_l0"]);
+    // The agent is told what else is in the way, so it can explain the miss.
+    assert_eq!(best.sibling_line_ids, vec!["par_1_1_l1", "par_1_1_l2"]);
+}
+
+#[test]
+fn a_window_never_spans_two_careas() {
+    // Two columns. "Mongoler og" ends one, "litauere" starts the other; joining them
+    // across the column break would be a reading order no human would accept.
+    let page = hocr_page(vec![
+        carea("block_1_1", 100, 900, vec![text_block("par_1_1", 100, &["Mongoler og"])]),
+        carea("block_1_2", 1000, 1900, vec![text_block("par_1_2", 100, &["litauere"])]),
+    ]);
+
+    let found = headings::scan_page(&page, "Mongoler og litauere", &opts());
+    assert!(
+        found.iter().all(|c| c.block_ids.len() == 1),
+        "no candidate may join blocks from different careas"
+    );
+}
+
+#[test]
+fn ignore_leading_lets_a_spoken_guideline_strip_the_books_own_prefix() {
+    let page = hocr_page(vec![carea(
+        "block_1_1",
+        100,
+        900,
+        vec![text_block("par_1_1", 100, &["Kapitel 4", "Geografi"])],
+    )]);
+
+    let mut o = opts();
+    o.ignore_leading = vec!["Kapitel".to_string()];
+    o.max_lines = 3;
+
+    let found = headings::scan_page(&page, "Geografi", &o);
+    let best = found.first().expect("a match");
+    assert_eq!(best.prefix_ignored.as_deref(), Some("kapitel 4"));
+    assert!(best.score > 0.95);
+    assert_eq!(best.line_ids.len(), 2, "the prefix line is part of the heading");
+}
+
+#[test]
+fn overlapping_readings_of_the_same_place_collapse_to_the_best_one() {
+    let page = hocr_page(vec![carea(
+        "block_1_1",
+        100,
+        900,
+        vec![text_block("par_1_1", 100, &["Geografi"])],
+    )]);
+
+    let found = headings::scan_page(&page, "Geografi", &opts());
+    assert_eq!(found.len(), 1, "one place on the page is one candidate");
+}
+
+#[test]
+fn nothing_resembling_the_target_returns_no_candidates_rather_than_an_error() {
+    let page = hocr_page(vec![carea(
+        "block_1_1",
+        100,
+        900,
+        vec![text_block("par_1_1", 100, &["Opritjnina"])],
+    )]);
+
+    let found = headings::scan_page(&page, "Fredsslutning med Sverige og Polen", &opts());
+    assert!(found.is_empty());
+
+    let (verdict, advice) = headings::verdict(&found);
+    assert_eq!(verdict, "none");
+    assert!(!advice.is_empty(), "a miss must say what to try next");
+}
+
+#[test]
+fn one_clear_winner_is_unique_and_two_alike_are_ambiguous() {
+    let clear = hocr_page(vec![carea(
+        "block_1_1",
+        100,
+        900,
+        vec![
+            text_block("par_1_1", 100, &["Kirken"]),
+            text_block("par_1_2", 300, &["Statskup"]),
+        ],
+    )]);
+    let (verdict, _) = headings::verdict(&headings::scan_page(&clear, "Kirken", &opts()));
+    assert_eq!(verdict, "unique");
+
+    // The same heading twice on one page: a running header and the real thing.
+    let twice = hocr_page(vec![carea(
+        "block_1_1",
+        100,
+        900,
+        vec![
+            text_block("par_1_1", 100, &["Novgorod"]),
+            text_block("par_1_2", 900, &["Novgorod"]),
+        ],
+    )]);
+    let (verdict, advice) = headings::verdict(&headings::scan_page(&twice, "Novgorod", &opts()));
+    assert_eq!(verdict, "ambiguous");
+    assert!(advice.contains("get_block_image"), "say how to settle it");
+}
+
+#[test]
+fn a_unique_match_that_needs_splitting_says_so_instead_of_telling_you_to_mark_it() {
+    let page = hocr_page(vec![carea(
+        "block_1_1",
+        100,
+        900,
+        vec![text_block(
+            "par_1_1",
+            100,
+            &["Hungersnød", "Vinteren 1601 var den koldeste"],
+        )],
+    )]);
+
+    let found = headings::scan_page(&page, "Hungersnød", &opts());
+    let (verdict, advice) = headings::verdict(&found);
+    assert_eq!(verdict, "unique");
+    assert!(advice.contains("refuses"), "the advice must not say to mark it");
+}
+
+// ── AGAINST REAL OCR OUTPUT ──────────────────────────────────────────────────
+
+/// Lifted from `projects/other-project/pages/hocr/side-012/edited.html`: the "Geografi"
+/// heading and the paragraph under it, with the real ids, bboxes and `x_size` values.
+///
+/// Synthetic pages cannot show what Tesseract actually produces — the `x_size` of the
+/// heading (52) against the body (45) is the whole reason heading level cannot be ranked
+/// by size, and the Danish text is what the normaliser has to survive.
+const REAL_HOCR: &str = r#"<!DOCTYPE html>
+<html><body>
+<div class="ocr_page" id="side-012" title="bbox 0 0 2148 2990">
+<div class="ocr_carea" id="block_1_2" title="bbox 1116 1387 2012 2211; flow main">
+<p class="ocr_par" id="par_1_8" title="bbox 1123 1387 1327 1438" lang="dan"><span class="ocr_line" id="line_1_66" title="bbox 1123 1387 1327 1438; baseline -0.005 -10; x_size 52; x_descenders 11; x_ascenders 10"><span class="ocrx_word" id="word_1_393" title="bbox 1123 1387 1327 1438; x_wconf 95">Geografi</span>
+</span>
+</p>
+<p class="ocr_par" id="par_1_9" title="bbox 1116 1487 2012 1600" lang="dan"><span class="ocr_line" id="line_1_67" title="bbox 1124 1487 2009 1532; baseline -0.002 -11; x_size 45; x_descenders 11; x_ascenders 12"><span class="ocrx_word" id="word_1_394" title="bbox 1124 1487 1300 1532; x_wconf 94">Det</span>
+<span class="ocrx_word" id="word_1_395" title="bbox 1320 1487 1500 1532; x_wconf 94">russiske</span>
+<span class="ocrx_word" id="word_1_396" title="bbox 1520 1487 1800 1532; x_wconf 94">landskab</span>
+</span>
+<span class="ocr_line" id="line_1_68" title="bbox 1124 1545 2009 1590; baseline -0.002 -11; x_size 45; x_descenders 11; x_ascenders 12"><span class="ocrx_word" id="word_1_397" title="bbox 1124 1545 1300 1590; x_wconf 94">er</span>
+<span class="ocrx_word" id="word_1_398" title="bbox 1320 1545 1600 1590; x_wconf 94">fladt</span>
+</span>
+</p>
+</div>
+</div>
+</body></html>"#;
+
+#[test]
+fn a_real_heading_from_the_book_is_found_and_needs_only_retyping() {
+    let page = crate::hocr_parser::parse(REAL_HOCR, crate::hocr_parser::ParserConfig::default())
+        .expect("the fixture parses");
+
+    let found = headings::scan_page(&page, "Geografi 12", &opts());
+    let best = found.first().expect("Geografi is on this page");
+
+    assert_eq!(best.block_ids, vec!["par_1_8"]);
+    assert_eq!(best.line_ids, vec!["line_1_66"]);
+    assert_eq!(best.text, "Geografi");
+    assert_eq!(best.action, Action::Retype);
+    assert!(best.score > 0.99, "an exact heading should score ~1.0: {}", best.score);
+
+    // The body paragraph below must not be mistaken for the heading.
+    assert!(found.iter().all(|c| !c.block_ids.contains(&"par_1_9".to_string())));
+
+    let (verdict, _) = headings::verdict(&found);
+    assert_eq!(verdict, "unique");
+}
+
+#[test]
+fn the_size_features_cannot_tell_the_heading_from_the_body_but_the_match_can() {
+    let page = crate::hocr_parser::parse(REAL_HOCR, crate::hocr_parser::ParserConfig::default())
+        .expect("the fixture parses");
+
+    // 52 against 45 is a 15% difference -- within the noise of one font, which is why
+    // this tool matches text rather than ranking sizes.
+    let heading = page.careas[0].blocks[0].lines[0].x_size.unwrap();
+    let body = page.careas[0].blocks[1].lines[0].x_size.unwrap();
+    assert!((heading / body) < 1.2, "sizes are too close to rank levels by");
+}
+
+// ── THE WRITE PATH ───────────────────────────────────────────────────────────
+
+use crate::routes::projects::hocr_edit;
+use crate::routes::projects::structure_sync;
+
+#[test]
+fn merging_two_blocks_into_a_heading_keeps_every_line_and_records_a_headline() {
+    let mut page = hocr_page(vec![carea(
+        "block_1_1",
+        100,
+        900,
+        vec![
+            text_block("par_1_1", 100, &["Moskva-staten"]),
+            text_block("par_1_2", 200, &["1242-1598"]),
+            text_block("par_1_3", 400, &["Mongolerne kom fra øst"]),
+        ],
+    )]);
+
+    let id = hocr_edit::merge_and_retype(
+        &mut page,
+        &["par_1_1".to_string(), "par_1_2".to_string()],
+        HocrBlockKind::Part,
+    )
+    .expect("consecutive blocks merge");
+
+    assert_eq!(id, "par_1_1");
+    assert_eq!(page.careas[0].blocks.len(), 2, "two blocks became one");
+
+    let merged = &page.careas[0].blocks[0];
+    assert_eq!(merged.kind, HocrBlockKind::Part);
+    assert_eq!(features::block_text(merged), "Moskva-staten 1242-1598");
+    // Lines must survive the merge: per-line x_size is how typography is read, and
+    // merge_lines would have collapsed these into one.
+    assert_eq!(merged.lines.len(), 2);
+
+    let headlines = structure_sync::page_headlines(&page, "49");
+    assert_eq!(headlines.block_ids, vec!["par_1_1"]);
+}
+
+#[test]
+fn blocks_that_are_not_consecutive_are_refused_rather_than_silently_reordered() {
+    let mut page = hocr_page(vec![carea(
+        "block_1_1",
+        100,
+        900,
+        vec![
+            text_block("par_1_1", 100, &["Statskup"]),
+            text_block("par_1_2", 200, &["Noget helt andet"]),
+            text_block("par_1_3", 300, &["Opritjnina"]),
+        ],
+    )]);
+
+    let err = hocr_edit::merge_and_retype(
+        &mut page,
+        &["par_1_1".to_string(), "par_1_3".to_string()],
+        HocrBlockKind::Section,
+    )
+    .expect_err("par_1_2 sits between them");
+    assert!(err.contains("consecutive"), "the error must say why: {err}");
+    // Naming the block in the way is what lets an agent correct itself; the raw
+    // (carea, block) indices merge_blocks reports mean nothing to a caller.
+    assert!(err.contains("par_1_2"), "the error must name what is in the way: {err}");
+    assert!(!err.contains("(0,"), "no internal indices in an agent-facing error: {err}");
+}
+
+#[test]
+fn only_blocks_can_be_retyped_and_the_error_says_what_was_passed_instead() {
+    let page = hocr_page(vec![carea(
+        "block_1_1",
+        100,
+        900,
+        vec![text_block("par_1_1", 100, &["Geografi"])],
+    )]);
+
+    let err = hocr_edit::resolve_blocks(&page, &["block_1_1".to_string()])
+        .expect_err("a carea is not a block");
+    assert!(err.contains("not a block"));
+
+    let err = hocr_edit::resolve_blocks(&page, &["par_9_9".to_string()])
+        .expect_err("no such id");
+    assert!(err.contains("No element"));
+}
+
+#[test]
+fn a_single_block_needs_no_merge_and_is_simply_retyped() {
+    let mut page = hocr_page(vec![carea(
+        "block_1_1",
+        100,
+        900,
+        vec![text_block("par_1_1", 100, &["Scenen"])],
+    )]);
+
+    let id = hocr_edit::merge_and_retype(
+        &mut page,
+        &["par_1_1".to_string()],
+        HocrBlockKind::Chapter,
+    )
+    .expect("one block is enough");
+
+    assert_eq!(id, "par_1_1");
+    assert_eq!(page.careas[0].blocks[0].kind, HocrBlockKind::Chapter);
+}
+
+#[test]
+fn a_body_line_that_merely_mentions_the_word_does_not_score_as_the_heading() {
+    // Taken from a real run against other-project: page 11 carries the line "geografi
+    // på den ene side og menneskets" in its body text, and the heading "Geografi" is on
+    // page 12. Containment alone scored the body line 1.000, because the word really is
+    // inside it, and the true heading had to share first place with it.
+    let page = hocr_page(vec![carea(
+        "block_1_1",
+        100,
+        900,
+        vec![
+            text_block("par_1_1", 100, &["geografi på den ene side og menneskets"]),
+            text_block("par_1_2", 300, &["Geografi"]),
+        ],
+    )]);
+
+    let found = headings::scan_page(&page, "Geografi 12", &opts());
+    let best = found.first().expect("the real heading");
+    assert_eq!(best.block_ids, vec!["par_1_2"]);
+    assert_eq!(best.action, Action::Retype);
+
+    let body = found.iter().find(|c| c.block_ids == vec!["par_1_1"]);
+    if let Some(body) = body {
+        assert!(
+            body.score < best.score - 0.08,
+            "the body line must not be a serious rival: {} vs {}",
+            body.score,
+            best.score
+        );
+    }
+
+    let (verdict, _) = headings::verdict(&found);
+    assert_eq!(verdict, "unique", "one heading on the page means one answer");
+}
+
+#[test]
+fn a_books_own_numbering_in_front_of_a_title_still_scores_as_a_match() {
+    // The other side of the same coin: surplus text is penalised, but a heading that
+    // carries its own number must stay findable even when ignore_leading was not given.
+    let page = hocr_page(vec![carea(
+        "block_1_1",
+        100,
+        900,
+        vec![text_block("par_1_1", 100, &["4 Macro economic institutions"])],
+    )]);
+
+    let found = headings::scan_page(&page, "Macro economic institutions", &opts());
+    let best = found.first().expect("the heading, numbered as the book sets it");
+    assert_eq!(best.block_ids, vec!["par_1_1"]);
+    assert!(best.score > 0.82, "a short prefix must not sink it: {}", best.score);
 }
