@@ -2,6 +2,7 @@ use crate::hocr_parser;
 use crate::hocr_parser::{HocrBlockKind, HocrPage, HocrPath, ParserConfig};
 use crate::routes::projects::forms::{AddRequest, MorphRequest, MergeItemsRequest, MergeRequest, SplitRequest, RescanRequest};
 use crate::routes::projects::handlers_api::get_hocr_json;
+use crate::routes::projects::hocr_edit;
 use crate::routes::projects::storage;
 use crate::routes::projects::structure_sync;
 use crate::state::AppState;
@@ -28,15 +29,13 @@ fn save_and_report(
     stem: &str,
     new_id: Option<String>,
 ) -> impl IntoResponse {
-    let html = page.to_hocr_html();
-    if let Err(_e) = storage::save_hocr_edited(&projects_dir, &machine_name, &stem, &html) {
+    // Every block/carea/line/word mutation funnels through here, and hocr_edit::persist
+    // is the one place that knows an hOCR write must also reconcile the structure
+    // database -- including the removals that cascade up from a deleted word. It uses
+    // the page we already hold rather than re-reading what we just wrote.
+    if let Err(_e) = hocr_edit::persist(page, projects_dir, machine_name, stem) {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
-    // Every block/carea/line/word mutation funnels through here, so one call
-    // keeps the structure database truthful for the whole editing surface --
-    // including the removals that cascade up from a deleted word. Uses the
-    // page we already hold rather than re-reading what we just wrote.
-    structure_sync::sync_page(projects_dir, machine_name, stem, page);
     return Json(HocrUpdateResponse { page, new_id }).into_response();
 }
 
@@ -741,34 +740,6 @@ pub async fn block_change_type_bulk(
         Err(status_code) => return status_code.into_response(),
     };
 
-    let paths = payload
-        .item_ids
-        .iter()
-        .map(|id| hocr_parser::find_node(&page, id))
-        .collect::<Vec<_>>();
-
-    if paths
-        .iter()
-        .any(|path| !matches!(path, Some(HocrPath::Block { .. })))
-    {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error": "All items must be blocks"})),
-        )
-            .into_response();
-    }
-
-    let mut blocks = paths
-        .iter()
-        .map(|path| {
-            if let Some(HocrPath::Block { carea, block }) = path {
-                (*carea, *block)
-            } else {
-                unreachable!()
-            }
-        })
-        .collect::<Vec<(usize, usize)>>();
-
     let Some(kind) = HocrBlockKind::from_json_name(&payload.turn_into) else {
         return (
             StatusCode::BAD_REQUEST,
@@ -777,14 +748,18 @@ pub async fn block_change_type_bulk(
             .into_response();
     };
 
+    // Shared with the MCP mark_heading tool, so both paths merge and retype identically.
     if payload.merge {
-        if let Err(err) = page.merge_blocks(&mut blocks) {
+        if let Err(err) = hocr_edit::merge_and_retype(&mut page, &payload.item_ids, kind) {
             return (StatusCode::BAD_REQUEST, Json(json!({"error": err}))).into_response();
         }
-        // After merge, they are all in the same carea and have been merged into one big block
-        let (carea, block) = blocks[0];
-        page.change_block_kind(carea, block, kind);
     } else {
+        let blocks = match hocr_edit::resolve_blocks(&page, &payload.item_ids) {
+            Ok(blocks) => blocks,
+            Err(err) => {
+                return (StatusCode::BAD_REQUEST, Json(json!({"error": err}))).into_response();
+            }
+        };
         for (carea, block) in blocks {
             page.change_block_kind(carea, block, kind.clone());
         }

@@ -22,6 +22,7 @@ reqwest = { version = "0.12", features = ["multipart", "json"] }
 scraper = "0.21"
 xmlparser = "0.13"
 base64 = "0.22"
+strsim = "0.11"
 rmcp = { version = "3.11", features = [
     "server",
     "macros",

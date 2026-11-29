@@ -7,12 +7,15 @@
 //!
 //! Adding a tool means adding one `#[tool]` fn to the `impl AetherGraphMcp` block below.
 //!
-//! Everything here is read-only except `set_focus`/`release_focus`, which touch in-memory
-//! session state and never a book. Write tools are a deliberate follow-up: they are only
-//! worth building once the perception tools are shown to read a page correctly.
+//! Almost everything here is read-only. The exceptions are `set_focus`/`release_focus`,
+//! which touch in-memory session state and never a book, and `mark_heading`, which is the
+//! one tool that edits a page. It writes through `hocr_edit`, the same path the REST
+//! handlers use, so there is no second way for an edit to reach the filesystem and
+//! nowhere else that could forget to reconcile the structure database.
 
 pub mod dto;
 pub mod features;
+pub mod headings;
 pub mod pages;
 
 use base64::Engine as _;
@@ -26,8 +29,9 @@ use rmcp::{
     },
 };
 
-use crate::hocr_parser::{self, HocrPage, HocrPath, ParserConfig};
+use crate::hocr_parser::{self, HocrBlockKind, HocrPage, HocrPath, ParserConfig};
 use crate::routes::projects::models::{Page, PageDb, Project};
+use crate::routes::projects::hocr_edit;
 use crate::routes::projects::storage;
 use crate::state::{AgentFocus, AppState};
 
@@ -54,6 +58,11 @@ pub struct PageArgs {
     /// the book (`vi`). These are different things and often do not correspond — call
     /// `list_pages` if unsure.
     pub page: String,
+    /// Also return each block's individual lines, with their ids and text. Off by
+    /// default because it roughly triples the size of the answer. Turn it on when a
+    /// heading shares a block with body text and you need to see where one ends and the
+    /// other begins.
+    pub include_lines: Option<bool>,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -74,15 +83,69 @@ pub struct BlockImageArgs {
     pub machine_name: String,
     /// Either the scan stem (`prolog-5`) or the printed page number (`vi`).
     pub page: String,
-    /// Ids of the elements to crop, as returned by `get_page`. A carea, block, line or
-    /// word id all work. Passing several returns several crops in one result, which is
-    /// how to compare the typography of, say, a known chapter heading against a
-    /// candidate.
+    /// Ids of the elements to crop. A carea, block, line or word id all work. Carea and
+    /// block ids come from `get_page`; line ids come from `find_heading_candidates`, or
+    /// from `get_page` with `include_lines`. Passing several returns several crops in
+    /// one result, which is how to compare the typography of, say, a known chapter
+    /// heading against a candidate.
     pub ids: Vec<String>,
     /// Extra margin around each element, in scan pixels. Defaults to 24.
     pub padding: Option<u32>,
     /// Longest edge of each returned crop, in pixels. Defaults to 1400, capped at 2000.
     pub scale: Option<u32>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct HeadingSearchArgs {
+    /// The project's `machine_name`.
+    pub machine_name: String,
+    /// The page the table of contents points at. A stem (`side-011`) or a printed page
+    /// name (`11`) both work; a table of contents cites printed names.
+    pub page: String,
+    /// The table-of-contents entries to look for, as titles. Pass every entry that cites
+    /// this page in one call rather than calling once per entry. A trailing page number
+    /// is stripped automatically, so `"Scenen 11"` and `"Scenen"` behave the same.
+    pub targets: Vec<String>,
+    /// How many pages either side of `page` to search as well. Defaults to 1, capped at
+    /// 2. A heading often sits on the page after the one its entry cites, so leaving
+    /// this at 1 saves a round trip; each candidate says which page it was found on.
+    pub page_radius: Option<u32>,
+    /// Longest run of consecutive lines treated as one heading. Defaults to 2, capped at
+    /// 4. Raise it when the user has said this book sets a heading over several lines.
+    pub max_lines: Option<usize>,
+    /// Words that may appear in front of the title in the book but not in the table of
+    /// contents, such as `["Chapter"]` or `["Kapitel"]`. A matching word, plus a number
+    /// after it, is ignored when scoring, and the candidate reports what was ignored.
+    /// This is how a spoken instruction like "in the book a chapter is "Chapter 4:" then
+    /// the title" becomes something the search can use.
+    pub ignore_leading: Option<Vec<String>>,
+    /// Lowest score worth returning, from 0.0 to 1.0. Defaults to 0.55. Lower it when
+    /// the book words a heading differently from its table of contents entry.
+    pub min_score: Option<f64>,
+    /// How many candidates to return per target. Defaults to 5.
+    pub max_candidates: Option<usize>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct MarkHeadingArgs {
+    /// The project's `machine_name`.
+    pub machine_name: String,
+    /// The page the heading is on, by stem or printed name. Use the page the candidate
+    /// was found on, which is not always the page you searched.
+    pub page: String,
+    /// The block or blocks that make up the heading, in document order, exactly as
+    /// `find_heading_candidates` reported them. Several blocks are merged into the first
+    /// one, and must be consecutive on the page.
+    pub block_ids: Vec<String>,
+    /// Which level this heading is: `part`, `chapter`, `section`, `subsection`,
+    /// `subsubsection`, `subsubsubsection` or `subsubsubsubsection`. Take it from the
+    /// entry's level in the table of contents. `paragraph` is also accepted, to undo a
+    /// heading that was marked by mistake.
+    pub kind: String,
+    /// The text you expect this heading to have, usually the table-of-contents entry.
+    /// When given, the mark is refused if the blocks do not actually say that — a guard
+    /// against ids that went stale earlier in the loop.
+    pub expect_text: Option<String>,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -236,6 +299,50 @@ impl AetherGraphMcp {
         .map_err(|e| McpError::internal_error(format!("image pipeline failed: {e}"), None))
     }
 
+    /// Point the user's view at a page.
+    ///
+    /// Shared by `set_focus` and by the write tools, which move the view themselves so
+    /// the user is looking at the page at the moment it changes.
+    fn focus_on(&self, machine_name: &str, stem: &str, mode: &str) -> Result<(), McpError> {
+        let mut guard = self
+            .state
+            .agent_focus
+            .write()
+            .map_err(|_| McpError::internal_error("focus lock poisoned", None))?;
+
+        let seq = guard.as_ref().map(|f| f.seq.wrapping_add(1)).unwrap_or(1);
+        *guard = Some(AgentFocus {
+            machine_name: machine_name.to_string(),
+            stem: stem.to_string(),
+            mode: mode.to_string(),
+            seq,
+            updated_at: std::time::SystemTime::now(),
+        });
+        Ok(())
+    }
+
+    /// The page itself plus up to `radius` pages either side, in book order.
+    ///
+    /// A heading frequently sits on the page after the one its table-of-contents entry
+    /// cites, so searching a small window costs one parse and saves a round trip.
+    fn page_window(&self, machine_name: &str, stem: &str, radius: usize) -> Vec<pages::PageRef> {
+        let db = self.page_db(machine_name);
+        let refs: Vec<pages::PageRef> = db.pages.iter().map(pages::page_ref).collect();
+
+        let Some(idx) = refs.iter().position(|r| r.stem == stem) else {
+            return vec![];
+        };
+
+        let lo = idx.saturating_sub(radius);
+        let hi = (idx + radius + 1).min(refs.len());
+
+        // The named page first: it is the one the entry actually cites, so an equal
+        // score there should win over a neighbour.
+        let mut out = vec![refs[idx].clone()];
+        out.extend(refs[lo..hi].iter().filter(|r| r.stem != stem).cloned());
+        out
+    }
+
     fn folio_url(machine_name: &str, mode: &str, stem: &str) -> String {
         format!("/projects/{machine_name}/folios/{mode}/{stem}")
     }
@@ -347,6 +454,7 @@ impl AetherGraphMcp {
             unsaved,
             &parsed,
             &neighbours,
+            args.include_lines.unwrap_or(false),
         )))
     }
 
@@ -485,20 +593,7 @@ impl AetherGraphMcp {
             .map_err(|e| McpError::invalid_params(e, None))?;
         let (page_ref, _) = self.resolve(&args.machine_name, &args.page)?;
 
-        let mut guard = self
-            .state
-            .agent_focus
-            .write()
-            .map_err(|_| McpError::internal_error("focus lock poisoned", None))?;
-
-        let seq = guard.as_ref().map(|f| f.seq.wrapping_add(1)).unwrap_or(1);
-        *guard = Some(AgentFocus {
-            machine_name: args.machine_name.clone(),
-            stem: page_ref.stem.clone(),
-            mode: mode.clone(),
-            seq,
-            updated_at: std::time::SystemTime::now(),
-        });
+        self.focus_on(&args.machine_name, &page_ref.stem, &mode)?;
 
         Ok(Json(dto::FocusView {
             url: Self::folio_url(&args.machine_name, &mode, &page_ref.stem),
@@ -506,6 +601,275 @@ impl AetherGraphMcp {
             stem: page_ref.stem,
             name: page_ref.name,
             mode,
+        }))
+    }
+
+    #[tool(
+        description = "Find the lines on a page that form a heading named in a table of \
+                       contents. Give it the entry's title and the page the entry cites, \
+                       and it returns ranked runs of consecutive lines that could be that \
+                       heading, each with the block ids to pass to mark_heading. \
+                       It matches lines, not blocks, because whether OCR made a heading \
+                       its own paragraph is an accident of the scan. Pass every entry \
+                       that cites one page in a single call. It ranks but never chooses: \
+                       when the verdict is 'ambiguous', compare the candidates with \
+                       get_block_image before marking anything, since heading level is \
+                       usually carried by the typeface rather than by size."
+    )]
+    async fn find_heading_candidates(
+        &self,
+        Parameters(args): Parameters<HeadingSearchArgs>,
+    ) -> Result<Json<dto::HeadingSearch>, McpError> {
+        if args.targets.is_empty() {
+            return Err(McpError::invalid_params(
+                "No targets given. Pass the table-of-contents entries you are looking \
+                 for, e.g. targets: [\"Scenen\", \"Geografi\"].",
+                None,
+            ));
+        }
+
+        let (page_ref, _) = self.resolve(&args.machine_name, &args.page)?;
+        let radius = args.page_radius.unwrap_or(1).min(2) as usize;
+        let window = self.page_window(&args.machine_name, &page_ref.stem, radius);
+
+        // Parse each page in the window once, not once per target.
+        let mut parsed_pages: Vec<(pages::PageRef, HocrPage, std::collections::HashSet<String>)> =
+            Vec::new();
+        for pref in &window {
+            if !self.has_hocr(&args.machine_name, &pref.stem) {
+                continue;
+            }
+            let parsed = self.parse_page(&args.machine_name, &pref.stem)?;
+            let neighbours = self.neighbour_pages(&args.machine_name, &pref.stem);
+            let repeats = features::repeating_block_ids(&parsed, &neighbours);
+            parsed_pages.push((pref.clone(), parsed, repeats));
+        }
+
+        if parsed_pages.is_empty() {
+            return Err(McpError::resource_not_found(
+                format!(
+                    "Neither page '{}' nor the pages around it have been OCR'd, so there \
+                     are no lines to search. Look at the scan with get_page_image \
+                     instead.",
+                    page_ref.stem
+                ),
+                None,
+            ));
+        }
+
+        let opts = headings::MatchOpts {
+            max_lines: args.max_lines.unwrap_or(2),
+            ignore_leading: args.ignore_leading.clone().unwrap_or_default(),
+            min_score: args.min_score.unwrap_or(0.55),
+            max_candidates: args.max_candidates.unwrap_or(5),
+        };
+
+        let results = args
+            .targets
+            .iter()
+            .map(|target| {
+                let mut found: Vec<(usize, headings::Candidate)> = Vec::new();
+                for (i, (_, parsed, _)) in parsed_pages.iter().enumerate() {
+                    for cand in headings::scan_page(parsed, target, &opts) {
+                        found.push((i, cand));
+                    }
+                }
+
+                // The window was built with the cited page first, so a stable sort keeps
+                // it ahead of a neighbour that scores the same.
+                found.sort_by(|a, b| {
+                    b.1.score
+                        .partial_cmp(&a.1.score)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                });
+                found.truncate(opts.max_candidates);
+
+                let only: Vec<headings::Candidate> =
+                    found.iter().map(|(_, c)| c.clone()).collect();
+                let (verdict, advice) = headings::verdict(&only);
+
+                dto::TargetMatches {
+                    target: target.clone(),
+                    normalised_target: headings::strip_trailing_folio(&headings::normalise(
+                        target,
+                    )),
+                    verdict: verdict.to_string(),
+                    advice,
+                    candidates: found
+                        .iter()
+                        .map(|(i, c)| {
+                            let (pref, _, repeats) = &parsed_pages[*i];
+                            dto::heading_candidate(c, pref, repeats)
+                        })
+                        .collect(),
+                }
+            })
+            .collect();
+
+        Ok(Json(dto::HeadingSearch {
+            machine_name: args.machine_name,
+            searched: parsed_pages.iter().map(|(p, _, _)| p.stem.clone()).collect(),
+            results,
+        }))
+    }
+
+    #[tool(
+        description = "Mark one or more blocks as a heading of a given level, merging \
+                       them into a single block first when you pass more than one. \
+                       This is the only tool that changes a book. It writes the page's \
+                       edited hOCR, so has_unsaved_edits reads true for that page from \
+                       then on -- that flag means 'differs from the original scan's OCR', \
+                       not 'not saved'. The heading is recorded in the structure database \
+                       automatically; turning it into a numbered section is the user's \
+                       job in the interface. To undo one mark, call again with kind \
+                       'paragraph'; to undo everything on a page, the user can restore it \
+                       from the original in the Folios editor. Blocks must be consecutive \
+                       on the page. This tool retypes WHOLE blocks: when \
+                       find_heading_candidates says a run is 'split_needed', the heading \
+                       shares its block with body text, and marking that block would \
+                       turn the body text into a heading too. Do not mark those; report \
+                       them as unmatched instead. Passing expect_text is the way to make \
+                       sure of what you are about to mark."
+    )]
+    async fn mark_heading(
+        &self,
+        Parameters(args): Parameters<MarkHeadingArgs>,
+    ) -> Result<Json<dto::MarkHeadingResult>, McpError> {
+        let kind = HocrBlockKind::from_json_name(&args.kind).ok_or_else(|| {
+            McpError::invalid_params(
+                format!(
+                    "'{}' is not a block kind. Heading levels are part, chapter, \
+                     section, subsection, subsubsection, subsubsubsection and \
+                     subsubsubsubsection. Use paragraph to undo a heading.",
+                    args.kind
+                ),
+                None,
+            )
+        })?;
+
+        if !kind.is_headline() && kind != HocrBlockKind::Paragraph {
+            return Err(McpError::invalid_params(
+                format!(
+                    "'{}' is not a heading level. This tool marks headings; use the \
+                     Folios editor for image, table and list blocks.",
+                    args.kind
+                ),
+                None,
+            ));
+        }
+
+        let (page_ref, page) = self.resolve(&args.machine_name, &args.page)?;
+
+        // Move the user's view first, so they are looking at the page as it changes.
+        // A view that will not move is no reason to refuse the edit.
+        let _ = self.focus_on(&args.machine_name, &page_ref.stem, "edit");
+
+        let mut parsed = self.parse_page(&args.machine_name, &page_ref.stem)?;
+
+        let blocks = hocr_edit::resolve_blocks(&parsed, &args.block_ids)
+            .map_err(|e| McpError::invalid_params(e, None))?;
+
+        // Nothing to do is worth saying plainly rather than writing the file again.
+        if blocks.len() == 1 {
+            let (c, b) = blocks[0];
+            let block = &parsed.careas[c].blocks[b];
+            if block.kind == kind {
+                let text = features::block_text(block);
+                return Ok(Json(dto::MarkHeadingResult {
+                    machine_name: args.machine_name.clone(),
+                    stem: page_ref.stem.clone(),
+                    name: page_ref.name.clone(),
+                    block_id: block.id.clone(),
+                    kind: kind.json_name().to_string(),
+                    text,
+                    merged_from: vec![],
+                    changed: false,
+                    headline_recorded: kind.is_headline(),
+                    warnings: vec![format!(
+                        "{} was already marked as {}; nothing was written.",
+                        block.id, args.kind
+                    )],
+                    folio_url: Self::folio_url(&args.machine_name, "edit", &page_ref.stem),
+                }));
+            }
+        }
+
+        let block_id = hocr_edit::merge_and_retype(&mut parsed, &args.block_ids, kind.clone())
+            .map_err(|e| {
+                McpError::invalid_params(
+                    format!(
+                        "{e} Blocks must be consecutive in reading order, which runs down \
+                         each carea in turn. find_heading_candidates reports runs that \
+                         already satisfy this."
+                    ),
+                    None,
+                )
+            })?;
+
+        let (c, b) = hocr_edit::resolve_blocks(&parsed, std::slice::from_ref(&block_id))
+            .map_err(|e| McpError::internal_error(e, None))?[0];
+        let text = features::block_text(&parsed.careas[c].blocks[b]);
+
+        // Check what was actually marked before it is written, not after.
+        if let Some(expected) = &args.expect_text {
+            let score = headings::similarity(
+                &headings::normalise(&text),
+                &headings::strip_trailing_folio(&headings::normalise(expected)),
+            );
+            if score < 0.9 {
+                return Err(McpError::invalid_params(
+                    format!(
+                        "Nothing was changed. The blocks {:?} say \"{text}\", but you \
+                         expected \"{expected}\". Those ids may be stale: block ids \
+                         change when blocks are merged. Search the page again.",
+                        args.block_ids
+                    ),
+                    None,
+                ));
+            }
+        }
+
+        parsed.page_id = page_ref.stem.clone();
+        hocr_edit::persist(
+            &parsed,
+            &self.state.projects_dir,
+            &args.machine_name,
+            &page_ref.stem,
+        )
+        .map_err(|e| McpError::internal_error(e, None))?;
+
+        let mut warnings = Vec::new();
+        // structure_sync keys headlines on the printed page name, so a page without one
+        // takes the mark but leaves no trace in the structure database.
+        let named = !page.name.trim().is_empty();
+        if !named {
+            warnings.push(format!(
+                "Page '{}' has no printed page name, so this heading could not be \
+                 recorded in the structure database. Tell the user: the mark is on the \
+                 page, but the book's structure will not show it until the page is named.",
+                page_ref.stem
+            ));
+        }
+
+        let merged_from: Vec<String> = args
+            .block_ids
+            .iter()
+            .filter(|id| *id != &block_id)
+            .cloned()
+            .collect();
+
+        Ok(Json(dto::MarkHeadingResult {
+            machine_name: args.machine_name.clone(),
+            stem: page_ref.stem.clone(),
+            name: page_ref.name.clone(),
+            block_id,
+            kind: kind.json_name().to_string(),
+            text,
+            merged_from,
+            changed: true,
+            headline_recorded: named && kind.is_headline(),
+            warnings,
+            folio_url: Self::folio_url(&args.machine_name, "edit", &page_ref.stem),
         }))
     }
 
@@ -591,8 +955,28 @@ impl ServerHandler for AetherGraphMcp {
                  3. All coordinates are original scan pixels. Images returned by \
                  get_page_image and get_block_image may be downscaled and state their \
                  scale; take geometry from get_page, never by measuring an image.\n\n\
+                 4. A page number in a table of contents is approximate. The heading it \
+                 names often sits on the following page, and sometimes at the foot of the \
+                 one before. Search a small window around it rather than concluding the \
+                 heading is missing.\n\n\
                  When working through pages, call set_focus first for each page so the \
-                 user's screen follows along, and release_focus when you finish."
+                 user's screen follows along, and release_focus when you finish.\n\n\
+                 Marking up a book from its table of contents goes like this. Read the \
+                 contents pages with get_page_image rather than get_page: they are \
+                 usually multi-column and OCR interleaves the columns. Before starting, \
+                 ask the user how this book sets its headings, and turn what they say \
+                 into parameters rather than keeping it in your head -- 'chapters appear \
+                 as \"Chapter 4:\" above the title' means max_lines 3 and ignore_leading \
+                 [\"Chapter\"]. Say back which parameters you chose, so the user can \
+                 correct you before a whole book is marked. Then call list_pages once and \
+                 keep the printed-name to stem mapping. Work through the entries in book \
+                 order: set_focus on the page, call find_heading_candidates with every \
+                 entry that cites it, and mark_heading the ones that come back unique. \
+                 Look at anything ambiguous with get_block_image before marking it. \
+                 Keep a list of the entries you could not place, with the reason for \
+                 each, and give the user that list at the end: an honest miss list is \
+                 worth more than a guess, because a wrong heading is harder to find \
+                 later than a missing one."
                     .to_string(),
             )
     }

@@ -18,6 +18,7 @@ use rmcp::schemars;
 
 use crate::hocr_parser::{HocrBlockMetrics, HocrCarea, HocrPage};
 use crate::mcp::features::{self, BlockFeatures, PageStats};
+use crate::mcp::headings::{self, Candidate};
 use crate::mcp::pages::PageRef;
 use crate::routes::projects::models::Project;
 
@@ -235,6 +236,26 @@ pub struct BlockView {
     /// True when this same text appears at the same height on a nearby page, which
     /// almost always means a running header or footer rather than real content.
     pub repeats_across_pages: bool,
+    /// The block's individual lines, present only when `include_lines` was asked for.
+    /// Lines matter when a heading shares a block with body text and you need to see
+    /// where one ends and the other begins.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lines: Option<Vec<LineView>>,
+}
+
+/// One line of text inside a block.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct LineView {
+    /// Identifier of this line, e.g. `line_1_4`. `get_block_image` accepts it.
+    pub id: String,
+    /// Bounding box `[left, top, right, bottom]` in original scan pixels.
+    pub bbox: [i32; 4],
+    /// The line's OCR text, words joined by single spaces.
+    pub text: String,
+    /// Tesseract's estimate of this line's x-height, in scan pixels. Varies by around
+    /// 15% between lines set in the SAME font, so it cannot rank heading levels on its
+    /// own — compare the typefaces with `get_block_image` instead.
+    pub x_size: Option<f32>,
 }
 
 /// A content area: hOCR's column-or-region grouping, one level above blocks. On a
@@ -301,7 +322,12 @@ fn features_view(f: BlockFeatures) -> FeaturesView {
     }
 }
 
-fn carea_view(carea: &HocrCarea, stats: &PageStats, repeats: &HashSet<String>) -> CareaView {
+fn carea_view(
+    carea: &HocrCarea,
+    stats: &PageStats,
+    repeats: &HashSet<String>,
+    include_lines: bool,
+) -> CareaView {
     let blocks = carea
         .blocks
         .iter()
@@ -318,6 +344,18 @@ fn carea_view(carea: &HocrCarea, stats: &PageStats, repeats: &HashSet<String>) -
             ),
             metrics: block.metrics.as_ref().map(metrics_view),
             repeats_across_pages: repeats.contains(&block.id),
+            lines: include_lines.then(|| {
+                block
+                    .lines
+                    .iter()
+                    .map(|l| LineView {
+                        id: l.id.clone(),
+                        bbox: l.bbox.0,
+                        text: headings::line_text(l),
+                        x_size: l.x_size,
+                    })
+                    .collect()
+            }),
         })
         .collect();
 
@@ -337,6 +375,7 @@ pub fn page_view(
     has_unsaved_edits: bool,
     page: &HocrPage,
     neighbours: &[HocrPage],
+    include_lines: bool,
 ) -> PageView {
     let stats = features::page_stats(page);
     let repeats = features::repeating_block_ids(page, neighbours);
@@ -353,7 +392,7 @@ pub fn page_view(
         careas: page
             .careas
             .iter()
-            .map(|c| carea_view(c, &stats, &repeats))
+            .map(|c| carea_view(c, &stats, &repeats, include_lines))
             .collect(),
     }
 }
@@ -371,4 +410,126 @@ pub struct FocusView {
     pub mode: String,
     /// The URL now showing in the user's browser.
     pub url: String,
+}
+
+// ── HEADINGS ─────────────────────────────────────────────────────────────────
+
+/// One run of consecutive lines that might be the heading you asked for.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct HeadingCandidate {
+    /// The page this run was found on, by stem. With `page_radius` above 0 this may be
+    /// a neighbour of the page you asked for.
+    pub stem: String,
+    /// That page's number as printed in the book.
+    pub name: String,
+    /// The carea the run sits in. A run never spans two careas.
+    pub carea_id: String,
+    /// The block or blocks the run covers, in document order. These are the ids to pass
+    /// to `mark_heading`.
+    pub block_ids: Vec<String>,
+    /// The individual lines the run is made of. Useful with `get_block_image` to look at
+    /// exactly what matched.
+    pub line_ids: Vec<String>,
+    /// The run's text as it reads on the page.
+    pub text: String,
+    /// How well it matches, from 0.0 to 1.0. An edit-distance score, so OCR errors cost
+    /// a little and a wholly different heading costs a lot.
+    pub score: f64,
+    /// What was ignored at the front of the run because `ignore_leading` matched it,
+    /// e.g. `chapter 4`. `null` when nothing was ignored.
+    pub prefix_ignored: Option<String>,
+    /// What marking this run would take:
+    /// `retype` — it is exactly one whole block, so `mark_heading` just retypes it;
+    /// `merge_blocks` — several whole consecutive blocks, which `mark_heading` merges
+    /// first;
+    /// `split_needed` — only part of a block, because OCR glued the heading to the text
+    /// around it. `mark_heading` refuses these: splitting a block is a hand operation in
+    /// the Folios editor. Report the entry as unmatched and say why.
+    pub action: String,
+    /// When `action` is `split_needed`, the other lines in that block — the ones that
+    /// are not part of the heading.
+    pub sibling_line_ids: Vec<String>,
+    /// Bounding box `[left, top, right, bottom]` of the whole run, in scan pixels.
+    pub bbox: [i32; 4],
+    /// True when this text also appears at the same height on a nearby page, which means
+    /// it is a running header, not the heading you are looking for.
+    pub repeats_across_pages: bool,
+}
+
+/// What was found for one table-of-contents entry.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct TargetMatches {
+    /// The entry you asked about, unchanged.
+    pub target: String,
+    /// What it was reduced to for comparison. Worth reading when a match surprises you.
+    pub normalised_target: String,
+    /// `unique` — one clear winner, safe to mark;
+    /// `ambiguous` — two or more runs score alike, so look before you mark;
+    /// `none` — nothing on the pages searched resembles this entry.
+    pub verdict: String,
+    /// What to do about this result, in words.
+    pub advice: String,
+    /// Best candidates first.
+    pub candidates: Vec<HeadingCandidate>,
+}
+
+/// The result of looking for several table-of-contents entries on one page.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct HeadingSearch {
+    pub machine_name: String,
+    /// Every page actually searched, by stem — the one you named plus any neighbours
+    /// `page_radius` brought in.
+    pub searched: Vec<String>,
+    /// One entry per target, in the order you gave them.
+    pub results: Vec<TargetMatches>,
+}
+
+/// What `mark_heading` did to the book.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct MarkHeadingResult {
+    pub machine_name: String,
+    pub stem: String,
+    /// The page number as printed in the book.
+    pub name: String,
+    /// The block that now carries the heading. After a merge this is the first of the
+    /// blocks you passed; the others no longer exist.
+    pub block_id: String,
+    /// The kind it now has.
+    pub kind: String,
+    /// The heading's text, so you can check it against the table of contents entry.
+    pub text: String,
+    /// The blocks that were merged away into `block_id`, if any.
+    pub merged_from: Vec<String>,
+    /// False when the block already had this kind and nothing was written.
+    pub changed: bool,
+    /// Whether the structure database gained a headline row for this block. False means
+    /// the page has no printed name yet, so the heading cannot be recorded against one —
+    /// tell the user, because the mark itself is otherwise invisible outside the page.
+    pub headline_recorded: bool,
+    /// Anything the user should know about what just happened.
+    pub warnings: Vec<String>,
+    /// Where to look at the result in the user's browser.
+    pub folio_url: String,
+}
+
+/// Map a matcher candidate onto the agent-facing shape.
+pub fn heading_candidate(
+    cand: &Candidate,
+    page_ref: &PageRef,
+    repeats: &HashSet<String>,
+) -> HeadingCandidate {
+    HeadingCandidate {
+        stem: page_ref.stem.clone(),
+        name: page_ref.name.clone(),
+        carea_id: cand.carea_id.clone(),
+        block_ids: cand.block_ids.clone(),
+        line_ids: cand.line_ids.clone(),
+        text: cand.text.clone(),
+        score: (cand.score * 1000.0).round() / 1000.0,
+        prefix_ignored: cand.prefix_ignored.clone(),
+        action: cand.action.as_str().to_string(),
+        sibling_line_ids: cand.sibling_line_ids.clone(),
+        bbox: cand.bbox,
+        repeats_across_pages: cand.block_ids.iter().any(|id| repeats.contains(id)),
+    }
 }

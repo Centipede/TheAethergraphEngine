@@ -56,6 +56,15 @@ pub fn stem_of(scan: &str) -> String {
         .to_string()
 }
 
+/// Identify a page both ways.
+pub fn page_ref(p: &Page) -> PageRef {
+    PageRef {
+        stem: stem_of(&p.scan),
+        name: p.name.clone(),
+        scan: p.scan.clone(),
+    }
+}
+
 /// Resolve a stem or a printed page name to exactly one page.
 ///
 /// Stems are tried first because they are the canonical identifier; a printed name that
@@ -63,11 +72,7 @@ pub fn stem_of(scan: &str) -> String {
 pub fn resolve_page(pages: &[Page], query: &str) -> Result<PageRef, ResolveError> {
     let q = query.trim();
 
-    let to_ref = |p: &Page| PageRef {
-        stem: stem_of(&p.scan),
-        name: p.name.clone(),
-        scan: p.scan.clone(),
-    };
+    let to_ref = page_ref;
 
     if let Some(p) = pages.iter().find(|p| stem_of(&p.scan) == q) {
         return Ok(to_ref(p));
