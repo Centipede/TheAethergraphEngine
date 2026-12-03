@@ -11,123 +11,189 @@
 
     <template #tools="{ currentPageIndex, selectionInfo, selectedPages }">
 
-      <!-- Rename tools -->
+      <!-- Rename ------------------------------------------------------- -->
 
-      <div class="form-actions">
-        <sl-button v-if="selectionInfo!==null" @click="openRenameForm()">Rename</sl-button>
-      </div>
+      <section class="tool-section">
+        <h4 class="tool-section-title">Rename</h4>
 
-      <template v-if="showRenameForm">
-        <form
-            class="form-grid"
-            @submit.prevent="performRename(selectedPages)"
-        >
-          <sl-radio-group
-              name="scheme"
-              label="Scheme"
-              help-text="Naming method"
-              :value="renameForm.scheme"
-              @sl-change="renameForm.scheme = ($event.target as HTMLInputElement).value as RenameScheme"
+        <div class="form-actions">
+          <sl-button
+              size="small"
+              :disabled="selectionInfo === null"
+              @click="openForm('rename')"
+          >Rename
+          </sl-button>
+        </div>
+
+        <template v-if="activeForm === 'rename'">
+          <form
+              class="form-grid"
+              @submit.prevent="performRename(selectedPages)"
           >
-            <sl-radio-button value="T">Text</sl-radio-button>
-            <sl-radio-button value="1">1,2,3,...</sl-radio-button>
-            <sl-radio-button value="i">i,ii,iii,iv,...</sl-radio-button>
-            <sl-radio-button value="I">I,II,III,IV,...</sl-radio-button>
-          </sl-radio-group>
-
-          <sl-input
-              name="page_name"
-              :placeholder="renamePlaceholder"
-              clearable
-              :pattern="renamePattern"
-              :value="renameForm.pageName"
-              @sl-input="renameForm.pageName = ($event.target as HTMLInputElement).value"
-          ></sl-input>
-
-          <div class="form-actions">
-            <sl-button
-                type="submit"
-                variant="primary"
+            <sl-radio-group
+                name="scheme"
+                label="Scheme"
+                help-text="Naming method"
+                :value="renameForm.scheme"
+                @sl-change="renameForm.scheme = ($event.target as HTMLInputElement).value as RenameScheme"
             >
-              Rename pages
-            </sl-button>
+              <sl-radio-button value="T">Text</sl-radio-button>
+              <sl-radio-button value="1">1,2,3,...</sl-radio-button>
+              <sl-radio-button value="i">i,ii,iii,iv,...</sl-radio-button>
+              <sl-radio-button value="I">I,II,III,IV,...</sl-radio-button>
+            </sl-radio-group>
 
-            <sl-button type="button" @click="showRenameForm = false">
-              Cancel
-            </sl-button>
-          </div>
-        </form>
-      </template>
+            <sl-input
+                name="page_name"
+                :placeholder="renamePlaceholder"
+                clearable
+                :pattern="renamePattern"
+                :value="renameForm.pageName"
+                @sl-input="renameForm.pageName = ($event.target as HTMLInputElement).value"
+            ></sl-input>
 
+            <div class="form-actions">
+              <sl-button
+                  type="submit"
+                  variant="primary"
+              >
+                Rename pages
+              </sl-button>
 
-      <!-- Append / Insert / Rename tools -->
+              <sl-button type="button" @click="closeForm()">
+                Cancel
+              </sl-button>
+            </div>
+          </form>
+        </template>
+      </section>
 
-      <div class="form-actions">
-        <sl-button @click="openAppendForm()">Append</sl-button>
-        <sl-button v-if="currentPageIndex!==null" @click="openInsertBeforeForm(currentPageIndex)">Insert before
-          {{ currentPageIndex }}
-        </sl-button>
-        <sl-button v-if="currentPageIndex!==null" @click="openInsertAfterForm(currentPageIndex)">Insert after
-          {{ currentPageIndex }}
-        </sl-button>
-        <sl-button v-if="selectionInfo!==null" @click="removePages(selectedPages)">Remove
-          {{ selectionInfo.count }} pages
-        </sl-button>
-      </div>
+      <hr class="tool-divider">
 
-      <template v-if="showUploadForm">
-        <h3>
-          {{
-            uploadMode === 'append'
-                ? 'Append images'
-                : uploadMode === 'insert-before'
-                    ? `Insert images before page ${targetPageIndex}`
-                    : `Insert images after page ${targetPageIndex}`
-          }}
-        </h3>
+      <!-- Append/Insert scans ------------------------------------------ -->
 
-        <form
-            ref="uploadFormRef"
-            enctype="multipart/form-data"
-            class="form-grid"
-            @submit.prevent="performUpload"
-        >
-          <label for="images">
-            Image files
-            <small>jpg, png, tif, webp</small>
-          </label>
+      <section class="tool-section">
+        <h4 class="tool-section-title">Append/Insert scans</h4>
 
-          <input
-              type="file"
-              id="images"
-              name="images"
-              multiple
-              accept=".jpg,.jpeg,.png,.tif,.tiff,.webp"
+        <div class="form-actions">
+          <sl-button size="small" @click="openScanForm('append', null)">Append</sl-button>
+          <sl-button
+              size="small"
+              :disabled="currentPageIndex === null"
+              @click="openScanForm('insert-before', currentPageIndex)"
+          >{{ indexedLabel('Insert before', currentPageIndex) }}
+          </sl-button>
+          <sl-button
+              size="small"
+              :disabled="currentPageIndex === null"
+              @click="openScanForm('insert-after', currentPageIndex)"
+          >{{ indexedLabel('Insert after', currentPageIndex) }}
+          </sl-button>
+        </div>
+
+        <template v-if="activeForm === 'scans'">
+          <form
+              ref="uploadFormRef"
+              enctype="multipart/form-data"
+              class="form-grid"
+              @submit.prevent="performUpload"
           >
+            <label for="images">
+              Image files
+              <small>jpg, png, tif, webp</small>
+            </label>
 
-          <p v-if="uploadError" class="form-error">{{ uploadError }}</p>
-
-          <div class="form-actions">
-            <sl-button
-                type="submit"
-                variant="primary"
-                :loading="isUploading"
-                :disabled="isUploading"
+            <input
+                type="file"
+                id="images"
+                name="images"
+                multiple
+                accept=".jpg,.jpeg,.png,.tif,.tiff,.webp"
             >
-              Upload
-            </sl-button>
 
-            <sl-button
-                type="button"
-                :disabled="isUploading"
-                @click="cancelUpload"
-            >
-              Cancel
-            </sl-button>
-          </div>
-        </form>
-      </template>
+            <p v-if="uploadError" class="form-error">{{ uploadError }}</p>
 
+            <div class="form-actions">
+              <sl-button
+                  type="submit"
+                  variant="primary"
+                  :loading="isUploading"
+                  :disabled="isUploading"
+              >
+                Upload
+              </sl-button>
+
+              <sl-button
+                  type="button"
+                  :disabled="isUploading"
+                  @click="cancelUpload"
+              >
+                Cancel
+              </sl-button>
+            </div>
+          </form>
+        </template>
+      </section>
+
+      <hr class="tool-divider">
+
+      <!-- Append/Insert from PDF --------------------------------------- -->
+
+      <section class="tool-section">
+        <h4 class="tool-section-title">Append/Insert from PDF</h4>
+
+        <div class="form-actions">
+          <sl-button
+              size="small"
+              :disabled="!pdfAvailable"
+              @click="openPdfDialog('append', null)"
+          >Append
+          </sl-button>
+          <sl-button
+              size="small"
+              :disabled="!pdfAvailable || currentPageIndex === null"
+              @click="openPdfDialog('insert-before', currentPageIndex)"
+          >{{ indexedLabel('Insert before', currentPageIndex) }}
+          </sl-button>
+          <sl-button
+              size="small"
+              :disabled="!pdfAvailable || currentPageIndex === null"
+              @click="openPdfDialog('insert-after', currentPageIndex)"
+          >{{ indexedLabel('Insert after', currentPageIndex) }}
+          </sl-button>
+        </div>
+
+        <p v-if="!pdfAvailable" class="tool-hint">{{ pdfUnavailableHint }}</p>
+      </section>
+
+      <hr class="tool-divider">
+
+      <!-- Remove ------------------------------------------------------- -->
+
+      <section class="tool-section">
+        <h4 class="tool-section-title">Remove</h4>
+
+        <div class="form-actions">
+          <sl-button
+              size="small"
+              variant="danger"
+              :disabled="selectionInfo === null"
+              @click="removePages(selectedPages)"
+          >{{ removeLabel(selectionInfo) }}
+          </sl-button>
+        </div>
+      </section>
+
+      <Teleport to="body">
+        <PdfImportDialog
+            :open="activeForm === 'pdf'"
+            :machine-name="machineName"
+            :mode="pdfMode"
+            :target-page-index="pdfTargetIndex"
+            @close="closeForm()"
+            @imported="reloadPages()"
+        />
+      </Teleport>
 
     </template>
 
@@ -138,6 +204,8 @@
 import {reactive, ref, onMounted, onUnmounted, computed, inject} from 'vue';
 import type {Page} from "../types";
 import PageWorkspace from "../components/PageWorkspace.vue";
+import PdfImportDialog from "./PdfImportDialog.vue";
+import type {PdfAvailability} from "../types";
 import { usePanelVisibilityContext } from '../composables/usePanelVisibility';
 import { usePersistentPanels } from '../composables/usePersistentPanels';
 import { provideHocrContext } from '../composables/useHocr';
@@ -163,10 +231,42 @@ const panels = usePersistentPanels('panels.ingestor', {
 const { setActivePanels } = usePanelVisibilityContext();
 const showError = inject<(msg: string) => void>('showError');
 
-onMounted(() => setActivePanels(panels));
+onMounted(() => {
+  setActivePanels(panels);
+  void checkPdfAvailability();
+});
 onUnmounted(() => setActivePanels(null));
 
 const workspaceRef = ref<InstanceType<typeof PageWorkspace> | null>(null);
+
+// ── Tool forms ───────────────────────────────────────────────────────
+//
+// One form at a time. Independent booleans used to let two forms stack in a
+// panel that is only a few hundred pixels wide.
+
+type ActiveForm = 'none' | 'rename' | 'scans' | 'pdf';
+
+const activeForm = ref<ActiveForm>('none');
+
+/// Button labels are built here rather than interpolated inline: Vue condenses
+/// the whitespace around a `<template v-if>`, which silently turned
+/// "Insert before 0" into "Insert before0".
+function indexedLabel(prefix: string, index: number | null): string {
+  return index === null ? prefix : `${prefix} ${index}`;
+}
+
+function removeLabel(selection: { count: number } | null): string {
+  if (!selection) return 'Remove';
+  return `Remove ${selection.count} page${selection.count === 1 ? '' : 's'}`;
+}
+
+function openForm(form: ActiveForm) {
+  activeForm.value = form;
+}
+
+function closeForm() {
+  activeForm.value = 'none';
+}
 
 // ── Rename ───────────────────────────────────────────────────────────
 
@@ -177,7 +277,6 @@ type RenameForm = {
   scheme: RenameScheme;
 }
 
-const showRenameForm = ref(false);
 const renameForm = reactive<RenameForm>({
   pageName: '',
   scheme: '1' as RenameScheme,
@@ -195,10 +294,6 @@ const renamePlaceholder = computed(() => {
   else return 'E.g.: 1, 13, 100';
 })
 
-function openRenameForm() {
-  showRenameForm.value = true;
-}
-
 async function performRename(selectedPages: Page[]): Promise<void> {
   const renamed = rename(selectedPages, renameForm.pageName, renameForm.scheme);
 
@@ -208,7 +303,7 @@ async function performRename(selectedPages: Page[]): Promise<void> {
 
   try {
     await workspaceRef.value?.savePageDb();
-    showRenameForm.value = false;
+    closeForm();
   } catch (e) {
     console.error(e);
   }
@@ -323,35 +418,23 @@ function toRoman(n: number): string {
 // ── Append/Insert/Remove ─────────────────────────────────────────────
 
 const uploadFormRef = ref<HTMLFormElement | null>(null);
-const showUploadForm = ref(false);
 const isUploading = ref(false);
 const uploadError = ref('');
 type UploadMode = 'append' | 'insert-before' | 'insert-after';
 const uploadMode = ref<UploadMode>('append');
 const targetPageIndex = ref<number | null>(null);
 
-function openAppendForm() {
-  uploadMode.value = 'append';
-  showUploadForm.value = true;
-  targetPageIndex.value = null;
-}
-
-function openInsertBeforeForm(index: number) {
-  uploadMode.value = 'insert-before';
-  showUploadForm.value = true;
+function openScanForm(mode: UploadMode, index: number | null) {
+  uploadMode.value = mode;
   targetPageIndex.value = index;
-}
-
-function openInsertAfterForm(index: number) {
-  uploadMode.value = 'insert-after';
-  showUploadForm.value = true;
-  targetPageIndex.value = index;
+  uploadError.value = '';
+  openForm('scans');
 }
 
 function cancelUpload() {
   uploadMode.value = 'append';
-  showUploadForm.value = false;
   targetPageIndex.value = null;
+  closeForm();
 }
 
 async function performUpload(): Promise<void> {
@@ -398,7 +481,7 @@ async function performUpload(): Promise<void> {
     }
 
     uploadFormRef.value.reset();
-    showUploadForm.value = false;
+    closeForm();
 
     resp.json().then(data => {
       workspaceRef.value?.setPageDb(data);
@@ -409,6 +492,52 @@ async function performUpload(): Promise<void> {
     uploadError.value = 'Network error.';
   } finally {
     isUploading.value = false;
+  }
+}
+
+// ── PDF import ───────────────────────────────────────────────────────
+
+const pdfMode = ref<UploadMode>('append');
+const pdfTargetIndex = ref<number | null>(null);
+const pdfAvailable = ref(false);
+const pdfUnavailableHint = ref('Checking whether PDF import is available…');
+
+function openPdfDialog(mode: UploadMode, index: number | null) {
+  pdfMode.value = mode;
+  pdfTargetIndex.value = index;
+  openForm('pdf');
+}
+
+/// Decide up front whether the PDF buttons can do anything, so a missing
+/// libpdfium shows as a disabled section with a reason rather than an error
+/// on first click.
+async function checkPdfAvailability(): Promise<void> {
+  try {
+    const resp = await fetch('/api/pdf/availability');
+    if (!resp.ok) {
+      pdfAvailable.value = false;
+      pdfUnavailableHint.value = 'PDF import is unavailable.';
+      return;
+    }
+    const data = await resp.json() as PdfAvailability;
+    pdfAvailable.value = data.available;
+    pdfUnavailableHint.value = data.error ?? 'PDF import is unavailable.';
+  } catch (e) {
+    console.error(e);
+    pdfAvailable.value = false;
+    pdfUnavailableHint.value = 'PDF import is unavailable.';
+  }
+}
+
+/// Pull the page list back from the server after an import changed it.
+async function reloadPages(): Promise<void> {
+  try {
+    const resp = await fetch(`/api/projects/${props.machineName}/pages`);
+    if (resp.ok) {
+      workspaceRef.value?.setPageDb(await resp.json());
+    }
+  } catch (e) {
+    console.error(e);
   }
 }
 
@@ -452,6 +581,43 @@ async function removePages(pages: Page[]) {
 </script>
 
 <style scoped>
+
+/* The tools panel is a narrow sidebar, so the buttons are grouped into
+   titled sections rather than one long row. `.form-actions` had no rule of
+   its own here, which is why the buttons used to run together. */
+
+.tool-section {
+  display: grid;
+  gap: 0.375rem;
+}
+
+.tool-section-title {
+  margin: 0;
+  font-size: 0.75rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--color-text-muted);
+}
+
+.tool-divider {
+  margin: 0.75rem 0;
+  border: 0;
+  border-top: 1px solid var(--color-border, #dee2e6);
+}
+
+.form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+  align-items: center;
+}
+
+.tool-hint {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--color-text-muted);
+}
 .form-grid {
   border: 1px solid var(--color-border, #dee2e6);
   border-radius: 0.375rem;

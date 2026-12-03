@@ -4,6 +4,7 @@ mod image_utils;
 mod mcp;
 mod ocr_client;
 mod ocr_poll;
+mod pdf;
 mod routes;
 mod secrets;
 mod state;

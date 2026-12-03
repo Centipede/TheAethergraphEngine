@@ -151,3 +151,107 @@ Accept: application/json
     }
   ]
 }
+
+###
+### PDF import
+###
+
+# Is the PDFium library loadable? Everything below needs this to say true.
+GET http://localhost:8080/api/pdf/availability
+Accept: application/json
+
+###
+
+# Source PDFs already stored in the project.
+GET http://localhost:8080/api/projects/pdftest/pdf/sources
+Accept: application/json
+
+###
+
+# Upload a source PDF. Any field name works; the file must end in .pdf.
+POST http://localhost:8080/api/projects/pdftest/pdf/sources
+Content-Type: multipart/form-data; boundary=----Boundary
+
+------Boundary
+Content-Disposition: form-data; name="source"; filename="two-page-text.pdf"
+Content-Type: application/pdf
+
+< ./test/fixtures/two-page-text.pdf
+------Boundary--
+
+###
+
+# Geometry, text-layer presence, and the suggested first filename.
+GET http://localhost:8080/api/projects/pdftest/pdf/sources/two-page-text.pdf/probe?dpi=320
+Accept: application/json
+
+###
+
+# Render one page as a JPEG, to judge the render. Writes nothing.
+GET http://localhost:8080/api/projects/pdftest/pdf/sources/two-page-text.pdf/preview?page=0&dpi=150&grayscale=false
+
+###
+
+# The page's embedded text, if it has any.
+GET http://localhost:8080/api/projects/pdftest/pdf/sources/two-page-text.pdf/text?page=0
+Accept: application/json
+
+###
+
+# What would this import be named? Reports conflicts without importing.
+POST http://localhost:8080/api/projects/pdftest/pdf/names
+Content-Type: application/json
+
+{
+  "source": "two-page-text.pdf",
+  "first_page_filename": "side-437",
+  "from_page": 0,
+  "to_page": 1,
+  "format": "png"
+}
+
+###
+
+# Start the import. 409 if the names collide or another page job is running.
+POST http://localhost:8080/api/projects/pdftest/pdf/import
+Content-Type: application/json
+
+{
+  "source": "two-page-text.pdf",
+  "first_page_filename": "side-437",
+  "from_page": 0,
+  "to_page": 1,
+  "dpi": 320,
+  "format": "png",
+  "grayscale": false
+}
+
+###
+
+# Insert rather than append: pages land after index 3.
+POST http://localhost:8080/api/projects/pdftest/pdf/import
+Content-Type: application/json
+
+{
+  "source": "two-page-text.pdf",
+  "first_page_filename": "plate-001",
+  "dpi": 150,
+  "after": 3
+}
+
+###
+
+# Poll progress.
+GET http://localhost:8080/api/projects/pdftest/pdf/import
+Accept: application/json
+
+###
+
+# Cancel a running import.
+DELETE http://localhost:8080/api/projects/pdftest/pdf/import
+Accept: application/json
+
+###
+
+# Discard a stored source PDF.
+DELETE http://localhost:8080/api/projects/pdftest/pdf/sources/two-page-text.pdf

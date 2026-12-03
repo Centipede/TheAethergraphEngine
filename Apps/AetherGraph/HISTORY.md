@@ -5,6 +5,7 @@ All notable changes to this project will be documented in this file.
 ## Unreleased
 
 ### Features
+- **PDF Import**: Ingest pages directly from a PDF. Pages are rasterised into ordinary scans, with a preview of the render and of any embedded text before importing, and a user-controlled filename pattern so a PDF can be appended to a book that already has pages.
 - **Book Structure Database**: Initial implementation of the backend database to handle document structural hierarchy.
 - **Codex Modes**: Added new Codex Edit and Script modes for advanced document processing.
 - **Section Outline**: Introduced a structural SectionOutline widget to visualize and manage document sections.

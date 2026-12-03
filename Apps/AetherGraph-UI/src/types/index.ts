@@ -2,6 +2,8 @@ export type { Page, PageDb, CropEdges, PixelRect, HintType, Hint, ZoomMode, Zoom
 export type { SectionHeadline, SubsectionType, SectionKind, Section, Headline, StructureDb } from './structure';
 export type { Project, FlowSchema, LayoutSchema, ColorSpecification } from './project';
 export type { OcrCommandFormat, OcrServer, OcrServerStatus, OcrSettingsUpdate, SettingsForm, SettingsStatus } from './settings';
+export type { PdfImageFormat, PdfRenderBackend, PdfSettings, PdfAvailability, PdfSource, PdfProbePage, PdfProbe, PdfTextResponse, PdfNamePreview, PdfImportPageResult, PdfImportJobStatus } from './pdf';
+export { PDF_DPI_MIN, PDF_DPI_MAX } from './pdf';
 export type { PanelId, PanelVisibility } from './panels';
 export type { HocrBbox, HocrLevel, HocrCarea, HocrLine, HocrPage, HocrBlock, HocrBlockHints, HocrWord, HocrNode, MultiSelect, Evidence, DetectionThresholds } from './hocr';
 export type { OverlayRole, OverlayItem, DimLayers, PageInteractionUpdate, PageInteractionClick, PageInteractionDrag, PointerSettings, EditorPalette } from './hocr_interaction';

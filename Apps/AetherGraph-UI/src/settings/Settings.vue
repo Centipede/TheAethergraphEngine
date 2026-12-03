@@ -102,6 +102,68 @@
         </label>
       </div>
 
+      <h3 class="section-heading">PDF import</h3>
+
+      <p class="pdf-status" :class="pdfAvailable ? 'pdf-ok' : 'pdf-bad'">
+        {{ pdfStatusText }}
+      </p>
+
+      <label>Render backend</label>
+      <div class="radio-group">
+        <label class="radio-label">
+          <input type="radio" v-model="pdfForm.backend" value="local">
+          Local — render in this process
+        </label>
+        <label class="radio-label is-disabled">
+          <input type="radio" v-model="pdfForm.backend" value="microservice" disabled>
+          Microservice — reserved, not implemented yet
+        </label>
+      </div>
+
+      <label for="pdf_library_path">
+        PDFium library path
+        <small>Leave blank to look beside the executable, then on the system path. Takes effect when the server restarts.</small>
+      </label>
+      <input
+          id="pdf_library_path"
+          v-model="pdfForm.library_path"
+          type="text"
+          name="pdf_library_path"
+          placeholder="/opt/pdfium/libpdfium.so"
+          autocomplete="off"
+      >
+
+      <label for="pdf_dpi">
+        Default resolution (DPI)
+        <small>320 matches the resolution the OCR service assumes</small>
+      </label>
+      <input
+          id="pdf_dpi"
+          v-model="pdfForm.default_dpi"
+          type="number"
+          name="pdf_dpi"
+          :min="PDF_DPI_MIN"
+          :max="PDF_DPI_MAX"
+          step="1"
+      >
+
+      <label>Default format</label>
+      <div class="radio-group">
+        <label class="radio-label">
+          <input type="radio" v-model="pdfForm.default_format" value="png">
+          PNG — lossless, best for OCR
+        </label>
+        <label class="radio-label">
+          <input type="radio" v-model="pdfForm.default_format" value="jpeg">
+          JPEG — smaller files
+        </label>
+      </div>
+
+      <label class="radio-label">
+        <input type="checkbox" v-model="pdfForm.grayscale">
+        Render in grayscale by default
+      </label>
+
       <div class="form-actions">
         <sl-button
             type="submit"
@@ -121,6 +183,8 @@
 import {onMounted, onUnmounted, reactive, ref} from 'vue';
 import { useHead } from '@unhead/vue';
 import type {OcrCommandFormat, OcrServerStatus, ServiceStatus, SettingsStatus} from '../types/settings';
+import {PDF_DPI_MAX, PDF_DPI_MIN} from '../types';
+import type {PdfAvailability, PdfImageFormat, PdfRenderBackend} from '../types';
 
 useHead({
   title: 'Settings',
@@ -141,12 +205,30 @@ const settingsStatus = reactive<SettingsStatus>({
   ocr_command_format: 'native',
   ocr_server_1_status: 'unconfigured',
   ocr_server_2_status: 'unconfigured',
+  pdf: {
+    backend: 'local',
+    library_path: null,
+    default_dpi: 320,
+    default_format: 'png',
+    grayscale: false,
+  },
 });
 
 const settingsForm = reactive({
   openai_api_key: '',
   perplexity_api_key: '',
 });
+
+const pdfForm = reactive({
+  backend: 'local' as PdfRenderBackend,
+  library_path: '',
+  default_dpi: '320',
+  default_format: 'png' as PdfImageFormat,
+  grayscale: false,
+});
+
+const pdfAvailable = ref(false);
+const pdfStatusText = ref('Checking for the PDFium library…');
 
 const ocrForm = reactive({
   server_1_host: '',
@@ -170,6 +252,35 @@ function applyStatus(status: SettingsStatus): void {
   ocrForm.server_2_host = status.ocr_server_2?.host ?? '';
   ocrForm.server_2_port = status.ocr_server_2?.port?.toString() ?? '';
   ocrForm.command_format = status.ocr_command_format;
+
+  settingsStatus.pdf = status.pdf;
+  pdfForm.backend = status.pdf.backend;
+  pdfForm.library_path = status.pdf.library_path ?? '';
+  pdfForm.default_dpi = status.pdf.default_dpi.toString();
+  pdfForm.default_format = status.pdf.default_format;
+  pdfForm.grayscale = status.pdf.grayscale;
+}
+
+/// Report whether the PDFium library can actually be loaded, so a missing
+/// install is visible here rather than only when importing.
+async function checkPdfAvailability(): Promise<void> {
+  try {
+    const response = await fetch('/api/pdf/availability');
+    if (!response.ok) {
+      pdfAvailable.value = false;
+      pdfStatusText.value = 'Could not check for the PDFium library.';
+      return;
+    }
+    const data = await response.json() as PdfAvailability;
+    pdfAvailable.value = data.available;
+    pdfStatusText.value = data.available
+        ? `${data.library} loaded. PDF import is available.`
+        : (data.error ?? 'PDF import is unavailable.');
+  } catch (error) {
+    console.error(error);
+    pdfAvailable.value = false;
+    pdfStatusText.value = 'Could not check for the PDFium library.';
+  }
 }
 
 function statusLabel(s: OcrServerStatus): string {
@@ -221,6 +332,13 @@ async function saveSettings(): Promise<void> {
       server_2: s2Host ? { host: s2Host, port: parseInt(ocrForm.server_2_port) || 3000 } : null,
       command_format: ocrForm.command_format,
     },
+    pdf: {
+      backend: pdfForm.backend,
+      library_path: pdfForm.library_path.trim() || null,
+      default_dpi: parseInt(pdfForm.default_dpi, 10) || 320,
+      default_format: pdfForm.default_format,
+      grayscale: pdfForm.grayscale,
+    },
   };
 
   try {
@@ -235,6 +353,8 @@ async function saveSettings(): Promise<void> {
     settingsForm.openai_api_key = '';
     settingsForm.perplexity_api_key = '';
     successMessage.value = 'Settings saved.';
+    // The library path may have changed what is loadable.
+    void checkPdfAvailability();
   } catch (error) {
     console.error(error);
     errorMessage.value = 'Could not save settings.';
@@ -247,6 +367,7 @@ let fetchServiceInterval: ReturnType<typeof setInterval> | null = null;
 
 onMounted(async () => {
   void loadSettingsStatus();
+  void checkPdfAvailability();
   await fetchServiceStatus();
   fetchServiceInterval = setInterval(() => {
     void fetchServiceStatus();
@@ -266,6 +387,14 @@ onUnmounted(() => {
   box-sizing: border-box;
   margin: 2rem auto;
   padding: 0 1rem;
+
+  /* The app shell is `overflow: hidden` with a fixed height, because the
+     workspace panes scroll internally. A plain page like this one has to do
+     its own scrolling, or anything past the fold — the Save button included —
+     becomes unreachable. */
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .form-grid {
@@ -370,6 +499,24 @@ onUnmounted(() => {
 
 .form-actions {
   margin-top: 0.5rem;
+}
+
+.pdf-status {
+  margin: 0;
+  font-size: 0.85rem;
+  white-space: pre-wrap;
+}
+
+.pdf-ok {
+  color: var(--color-success, #2d7a44);
+}
+
+.pdf-bad {
+  color: #dc2626;
+}
+
+.radio-label.is-disabled {
+  opacity: 0.6;
 }
 
 .error-message {

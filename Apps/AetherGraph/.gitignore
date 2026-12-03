@@ -2,3 +2,4 @@
 /static/*
 !/static/.gitkeep
 /projects/
+/libpdfium.so

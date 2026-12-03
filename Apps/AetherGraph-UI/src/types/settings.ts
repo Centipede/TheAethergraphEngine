@@ -1,3 +1,5 @@
+import type { PdfSettings } from './pdf';
+
 export type OcrCommandFormat = 'native' | 'docker';
 export type OcrServerStatus = 'unconfigured' | 'online' | 'offline';
 
@@ -16,6 +18,7 @@ export interface SettingsForm {
     openai_api_key: string;
     perplexity_api_key: string;
     ocr: OcrSettingsUpdate;
+    pdf: PdfSettings;
 }
 
 export interface ServiceStatus {
@@ -31,4 +34,5 @@ export interface SettingsStatus {
     ocr_command_format: OcrCommandFormat;
     ocr_server_1_status: OcrServerStatus;
     ocr_server_2_status: OcrServerStatus;
+    pdf: PdfSettings;
 }
