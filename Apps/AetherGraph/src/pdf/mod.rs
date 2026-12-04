@@ -19,6 +19,7 @@
 //!   worker. [`crate::pdf::local`] is therefore only reachable via
 //!   `spawn_blocking` from the handlers.
 
+pub mod hocr;
 pub mod local;
 pub mod naming;
 
@@ -51,9 +52,10 @@ pub const MAX_DPI: u32 = 1200;
 
 /// Default render resolution.
 ///
-/// Matches the `user_defined_dpi 320` hardcoded in the OCR microservice
+/// The OCR microservice hardcodes `user_defined_dpi 320`
 /// (`Apps/OcrMicroService/src/main.rs`), so Tesseract's font-size inference
-/// sees the resolution the image was actually rendered at.
+/// assumes that figure whatever we render at. 300 trades a little of that
+/// agreement for noticeably smaller pages; the user can set it per import.
 pub const DEFAULT_DPI: u32 = 300;
 
 /// Hard cap on either edge of a rendered page, as an out-of-memory guard
@@ -109,6 +111,81 @@ pub fn page_pixels(width_pts: f32, height_pts: f32, dpi: u32) -> (u32, u32, f32)
     (px_w, px_h, scale)
 }
 
+/// What kind of text a page carries.
+///
+/// The distinction matters because the two are worth very different things.
+/// Born-digital text *is* the book: exact characters, placed by the typesetter.
+/// An invisible layer is somebody else's OCR, painted over a scan in
+/// [`PdfPageTextRenderMode::Invisible`] so it can be selected but not seen —
+/// its quality is unknown and usually worse than a fresh recognition pass. We
+/// report which one is present and let the reader judge; we do not quietly
+/// import the latter as though it were the former.
+///
+/// [`PdfPageTextRenderMode::Invisible`]: pdfium_render::prelude::PdfPageTextRenderMode::Invisible
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TextLayerKind {
+    /// No extractable characters at all: a pure scan.
+    #[default]
+    None,
+    /// Characters that are actually drawn on the page.
+    Born,
+    /// Characters drawn in an invisible render mode: an OCR layer over an image.
+    OcrInvisible,
+    /// Both, e.g. a scanned plate OCR'd into an otherwise born-digital book.
+    Mixed,
+}
+
+impl TextLayerKind {
+    /// Is there anything to import at all?
+    pub fn has_text(self) -> bool {
+        !matches!(self, TextLayerKind::None)
+    }
+
+    /// Combine per-page verdicts into one for the document.
+    pub fn merge(self, other: TextLayerKind) -> TextLayerKind {
+        use TextLayerKind::*;
+        match (self, other) {
+            (None, x) | (x, None) => x,
+            (a, b) if a == b => a,
+            _ => Mixed,
+        }
+    }
+}
+
+/// One character harvested from a PDF's text layer, already in scan-pixel
+/// space.
+///
+/// Converting to pixels here, at the point of harvest, means the grouping in
+/// [`crate::pdf::hocr`] never has to think about PDF's bottom-left origin or
+/// about page rotation, and can be unit-tested on plain numbers without pdfium.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PdfChar {
+    pub ch: char,
+    /// Glyph box in scan pixels, `[left, top, right, bottom]`, top-left origin.
+    pub bbox: [i32; 4],
+    /// Baseline origin in scan pixels.
+    pub origin_x: f32,
+    pub origin_y: f32,
+    /// Font size in scan pixels (not points), so it is directly comparable with
+    /// the bboxes.
+    pub font_px: f32,
+    /// Pdfium synthesised this character; it is not in the content stream.
+    /// Generated spaces mark word boundaries but must never be emitted.
+    pub generated: bool,
+    /// Drawn in an invisible render mode: an OCR layer rather than real text.
+    pub invisible: bool,
+}
+
+impl PdfChar {
+    pub fn centre(&self) -> (i32, i32) {
+        (
+            (self.bbox[0] + self.bbox[2]) / 2,
+            (self.bbox[1] + self.bbox[3]) / 2,
+        )
+    }
+}
+
 /// What a probe of a source PDF reports.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PdfProbe {
@@ -118,6 +195,9 @@ pub struct PdfProbe {
     /// True when at least one page carries extractable text, i.e. the PDF is
     /// (at least partly) born-digital rather than a pure scan.
     pub has_text_layer: bool,
+    /// Which kind of text layer, across the whole document.
+    #[serde(default)]
+    pub text_layer: TextLayerKind,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -128,6 +208,8 @@ pub struct PdfProbePage {
     pub width_px: u32,
     pub height_px: u32,
     pub has_text: bool,
+    #[serde(default)]
+    pub text_layer: TextLayerKind,
 }
 
 #[derive(Debug, Clone)]

@@ -52,21 +52,17 @@
             <strong>{{ probe.name }}</strong><br>
             {{ probe.page_count }} page{{ probe.page_count === 1 ? '' : 's' }},
             {{ pageSizeLabel }}<br>
-            <span :class="probe.has_text_layer ? 'pdf-has-text' : 'pdf-no-text'">
-              {{ probe.has_text_layer
-                ? 'Text layer present — OCR may already be unnecessary.'
-                : 'No text layer — these pages will need OCR.' }}
-            </span>
+            <span :class="textLayerClass">{{ textLayerLabel }}</span>
           </p>
 
           <label class="pdf-field">
             Resolution (DPI)
-            <small>320 matches what the OCR service assumes.</small>
+            <small>The OCR service assumes 320.</small>
             <input
                 type="number"
                 :min="PDF_DPI_MIN"
                 :max="PDF_DPI_MAX"
-                step="10"
+                step="1"
                 :value="form.dpi"
                 @input="onDpiInput"
             >
@@ -86,6 +82,16 @@
               :checked="form.grayscale"
               @sl-change="onGrayscaleChange"
           >Render in grayscale</sl-checkbox>
+
+          <sl-checkbox
+              :checked="form.importText"
+              :disabled="!probe.has_text_layer"
+              @sl-change="onImportTextChange"
+          >Also import the PDF's text layer</sl-checkbox>
+          <small v-if="probe.has_text_layer" class="pdf-note">
+            Whole pages only — these pages have no crop or hints yet. Once they
+            do, Recognise can take the text again and respect them.
+          </small>
 
           <div class="pdf-range">
             <label class="pdf-field">
@@ -245,6 +251,7 @@ const form = reactive({
   dpi: 320,
   format: 'png' as PdfImageFormat,
   grayscale: false,
+  importText: false,
   fromPage: 1,
   toPage: 1,
   firstFilename: '',
@@ -273,6 +280,38 @@ const importLabel = computed(() => {
   const count = names.value?.count ?? 0;
   if (!count) return 'Import';
   return `Import ${count} page${count === 1 ? '' : 's'}`;
+});
+
+/**
+ * Say which kind of text a PDF carries, because the two are worth very
+ * different things: born-digital text is exact, while an invisible layer is
+ * someone else's OCR over a scan and is usually worth discarding.
+ */
+const textLayerLabel = computed(() => {
+  switch (probe.value?.text_layer) {
+    case 'born':
+      return 'Text layer present — OCR may already be unnecessary.';
+    case 'ocr_invisible':
+      return 'Invisible OCR layer — someone else\u2019s recognition, quality unknown. '
+          + 'Read it in the preview before trusting it.';
+    case 'mixed':
+      return 'Mixed text — part typeset, part someone else\u2019s OCR. '
+          + 'Check the preview page by page.';
+    default:
+      return 'No text layer — these pages will need OCR.';
+  }
+});
+
+const textLayerClass = computed(() => {
+  switch (probe.value?.text_layer) {
+    case 'born':
+      return 'pdf-has-text';
+    case 'ocr_invisible':
+    case 'mixed':
+      return 'pdf-warn-text';
+    default:
+      return 'pdf-no-text';
+  }
 });
 
 const pageSizeLabel = computed(() => {
@@ -380,6 +419,8 @@ async function openSource(name: string): Promise<void> {
   form.fromPage = 1;
   form.toPage = data.page_count;
   form.firstFilename = data.suggested_first_filename;
+  // Only offer to take the text when it is the typesetter's own.
+  form.importText = data.text_layer === 'born';
   previewPage.value = 1;
   void refreshPreview();
   void refreshNames();
@@ -402,6 +443,10 @@ function onFormatChange(event: Event): void {
 
 function onGrayscaleChange(event: Event): void {
   form.grayscale = (event.target as HTMLInputElement & { checked: boolean }).checked;
+}
+
+function onImportTextChange(event: Event): void {
+  form.importText = (event.target as HTMLInputElement & { checked: boolean }).checked;
 }
 
 function onFromInput(event: Event): void {
@@ -498,6 +543,7 @@ async function startImport(): Promise<void> {
     dpi: form.dpi,
     format: form.format,
     grayscale: form.grayscale,
+    import_text: form.importText,
   };
   if (props.mode === 'insert-before') body.before = props.targetPageIndex;
   if (props.mode === 'insert-after') body.after = props.targetPageIndex;
@@ -705,6 +751,18 @@ onUnmounted(() => {
 
 .pdf-has-text {
   color: var(--color-success, #2d7a44);
+}
+
+.pdf-warn-text {
+  color: var(--sl-color-warning-700, #b45309);
+}
+
+.pdf-note {
+  display: block;
+  margin: -0.25rem 0 0.25rem 0;
+  color: var(--sl-color-neutral-500, #6b7280);
+  font-size: 0.75rem;
+  line-height: 1.35;
 }
 
 .pdf-no-text {

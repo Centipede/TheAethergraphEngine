@@ -255,3 +255,61 @@ Accept: application/json
 
 # Discard a stored source PDF.
 DELETE http://localhost:8080/api/projects/pdftest/pdf/sources/two-page-text.pdf
+
+### ─────────────────────────────────────────────────────────────────────
+### Taking a page's text from the PDF it was rendered from
+### ─────────────────────────────────────────────────────────────────────
+
+### Probe reports WHICH kind of text layer, not just whether there is one.
+### `born` is the typesetter's own; `ocr_invisible` is someone else's OCR
+### painted over a scan and is not worth importing on trust.
+GET {{host}}/api/projects/{{project}}/pdf/sources/book.pdf/probe?dpi=300
+
+### Import, taking the text layer as the pages are rendered.
+### Whole pages only: nothing has been cropped or hinted yet.
+POST {{host}}/api/projects/{{project}}/pdf/import
+Content-Type: application/json
+
+{
+  "source": "book.pdf",
+  "first_page_filename": "side-001",
+  "dpi": 300,
+  "import_text": true
+}
+
+### Take the text again later, once the pages have a crop and hints.
+### Refused with 409 and a list of pages if any have unsaved edits.
+POST {{host}}/api/projects/{{project}}/pages/pdf-text
+Content-Type: application/json
+
+{
+  "indices": [0, 1, 2],
+  "force": false,
+  "ignore_dropcaps": false
+}
+
+### Overwrite the hand edits anyway.
+POST {{host}}/api/projects/{{project}}/pages/pdf-text
+Content-Type: application/json
+
+{
+  "indices": [0, 1, 2],
+  "force": true
+}
+
+### Progress. A page that was never imported from a PDF, or whose source has
+### been removed, fails on its own line without failing the run.
+GET {{host}}/api/projects/{{project}}/pages/pdf-text
+
+### Cancel.
+DELETE {{host}}/api/projects/{{project}}/pages/pdf-text
+
+### This and an OCR scan exclude each other: both rewrite original.html, so
+### starting either while the other runs returns 409.
+POST {{host}}/api/projects/{{project}}/pages/scan
+Content-Type: application/json
+
+{
+  "indices": [0],
+  "language": "eng"
+}

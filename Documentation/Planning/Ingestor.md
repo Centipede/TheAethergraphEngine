@@ -61,9 +61,42 @@ Note this names the scan *file*, which is the page's identity on disk. The
 printed page name (`i`, `ii`, `1`, `A-1`) remains a separate field, assigned
 afterward with the page-list tools above.
 
-**Not yet:** a born-digital PDF's embedded text is shown in the preview but not
-imported. Turning it into hOCR, and a TextMode to review it in, are scheduled
-separately.
+### Taking the PDF's text instead of recognising it
+
+A born-digital PDF already knows every character and where it sits, so there is
+nothing to recognise. What it does not know is structure — PDF has no notion of
+a word, a line, a paragraph or a column — so the importer rebuilds that: glyphs
+are grouped into words on spacing, into lines on their shared baseline, into
+paragraphs on vertical gaps and indentation, and into columns when an empty
+gutter runs down the page. Tables and lists come through as ordinary
+paragraphs.
+
+There are two ways in, because they are good at different moments:
+
+* **At import**, a checkbox on the PDF dialog. Whole pages only — a page being
+  imported has no crop and no hints yet, so there is nothing to respect.
+* **In Folios → Recognise**, a *Take from PDF* button beside *Scan selected*.
+  By then the book has been cropped and hinted, and the same marks that steer
+  Tesseract steer this: text outside the crop is dropped, text under any hint
+  is dropped, and the dropcaps and images marked by hand come back as
+  structure. A dropcap the user has not marked is found by its size — one
+  oversized capital standing among small ones, as against a *run* of large
+  glyphs, which is a heading and is left alone.
+
+Either way the result is an ordinary `original.html`, indistinguishable from a
+Tesseract run except that the characters are exact and carry a confidence of
+100. Running it again replaces the page's hOCR, and refuses without `force`
+when there are unsaved edits — the same bargain as a rescan. Only one of the
+two may run at a time, since both rewrite the same file.
+
+**Which text a PDF carries is reported, not assumed.** Text drawn on the page
+is the typesetter's own. Text drawn in an *invisible* render mode is somebody
+else's OCR painted over a scan, and is usually worse than a fresh pass — so the
+import dialog names the difference, leaves the checkbox off for an invisible
+layer, and shows the extracted text in the preview so it can be judged rather
+than trusted.
+
+**Not yet:** a TextMode to review imported text in is scheduled separately.
 
 ## UI
 

@@ -11,6 +11,7 @@ use rust_embed::RustEmbed;
 use projects::{handlers_api, handlers_web};
 use crate::routes::projects::handlers_api_hocr;
 use crate::routes::projects::handlers_api_pdf;
+use crate::routes::projects::handlers_api_pdf_text;
 use crate::state::AppState;
 
 #[derive(RustEmbed)]
@@ -103,6 +104,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/projects/{machine_name}/pdf/sources/{name}/text",                      get(handlers_api_pdf::pdf_text_get))
         .route("/projects/{machine_name}/pdf/names",                                    post(handlers_api_pdf::pdf_names_post))
         .route("/projects/{machine_name}/pdf/import",                                   get(handlers_api_pdf::pdf_import_get).post(handlers_api_pdf::pdf_import_post).delete(handlers_api_pdf::pdf_import_delete))
+        .route("/projects/{machine_name}/pages/pdf-text",                               get(handlers_api_pdf_text::pdf_text_get).post(handlers_api_pdf_text::pdf_text_post).delete(handlers_api_pdf_text::pdf_text_delete))
         ;
 
     // @formatter:on

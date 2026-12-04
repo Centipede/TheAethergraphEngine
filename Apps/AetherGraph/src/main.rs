@@ -17,7 +17,22 @@ async fn main() {
     let state = AppState::from_env();
     let app = routes::build_router(state);
 
-    let listener = TcpListener::bind("127.0.0.1:8080").await.unwrap();
-    println!("Listening on http://127.0.0.1:8080");
+    // Overridable so a second instance can be run against a throwaway
+    // PROJECTS_DIR without fighting the main one for the port — binding a busy
+    // port otherwise fails quietly enough that requests meant for the test
+    // server reach the real one and write to real books.
+    let port: u16 = std::env::var("PORT")
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(8080);
+
+    let listener = match TcpListener::bind(("127.0.0.1", port)).await {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("could not listen on 127.0.0.1:{port}: {e}");
+            std::process::exit(1);
+        }
+    };
+    println!("Listening on http://127.0.0.1:{port}");
     axum::serve(listener, app).await.unwrap();
 }

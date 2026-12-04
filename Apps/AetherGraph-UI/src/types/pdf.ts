@@ -28,6 +28,17 @@ export interface PdfSource {
     page_count: number;
 }
 
+/**
+ * What kind of text a page carries.
+ *
+ * `born` is the typesetter's own text and is exact. `ocr_invisible` is somebody
+ * else's OCR painted over a scan in an invisible render mode -- selectable but
+ * not drawn -- so its quality is unknown and usually worse than a fresh
+ * recognition pass. We report the difference rather than quietly treating them
+ * as the same thing.
+ */
+export type TextLayerKind = 'none' | 'born' | 'ocr_invisible' | 'mixed';
+
 export interface PdfProbePage {
     index: number;
     width_points: number;
@@ -35,12 +46,14 @@ export interface PdfProbePage {
     width_px: number;
     height_px: number;
     has_text: boolean;
+    text_layer: TextLayerKind;
 }
 
 export interface PdfProbe {
     name: string;
     page_count: number;
     has_text_layer: boolean;
+    text_layer: TextLayerKind;
     pages: PdfProbePage[];
     dpi: number;
     /** Prefill for the "first page filename" field. */

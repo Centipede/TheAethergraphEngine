@@ -213,6 +213,9 @@ pub struct PdfProbeResponse {
     pub name: String,
     pub page_count: u16,
     pub has_text_layer: bool,
+    /// What *sort* of text layer, so the UI can say whether this is the
+    /// typesetter's own text or somebody else's OCR painted over a scan.
+    pub text_layer: crate::pdf::TextLayerKind,
     pub pages: Vec<crate::pdf::PdfProbePage>,
     pub dpi: u32,
     /// Filename to prefill the "first page filename" field with: continues
@@ -285,6 +288,13 @@ pub struct PdfImportRequest {
     pub format: Option<crate::pdf::PdfImageFormat>,
     #[serde(default)]
     pub grayscale: Option<bool>,
+    /// Also turn the PDF's text layer into hOCR as each page is rendered.
+    ///
+    /// Whole-page only: a page being imported has no crop and no hints yet, so
+    /// there is nothing to respect. Rerun it from Recognise once the book has
+    /// been through Crop and Hint.
+    #[serde(default)]
+    pub import_text: bool,
     /// Insert position, mirroring [`IngestQuery`]. Both set is a bad request;
     /// neither appends.
     #[serde(default)]

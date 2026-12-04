@@ -34,7 +34,7 @@ const MAX_SOURCE_BYTES: usize = 2 * 1024 * 1024 * 1024;
 ///
 /// Prefixed so it cannot be mistaken for the OCR job's bare `machine_name`,
 /// which `scan_pages_get` uses for its server-restart detection.
-fn job_key(machine_name: &str) -> String {
+pub fn job_key(machine_name: &str) -> String {
     format!("pdf-import:{machine_name}")
 }
 
@@ -304,6 +304,7 @@ pub async fn pdf_probe_get(
         name,
         page_count: probe.page_count,
         has_text_layer: probe.has_text_layer,
+        text_layer: probe.text_layer,
         pages: probe.pages,
         dpi,
         suggested_first_filename: suggested.stem_for(suggested.start),
@@ -661,6 +662,7 @@ pub async fn pdf_import_post(
         opts,
         payload.after,
         payload.before,
+        payload.import_text,
         status.clone(),
     ));
 
@@ -683,12 +685,16 @@ async fn run_import_job(
     opts: RenderOpts,
     after: Option<usize>,
     before: Option<usize>,
+    import_text: bool,
     mut status: PdfImportJobStatus,
 ) {
     let projects_dir = state.projects_dir();
     let pages_dir = projects_dir.join(&machine_name).join("pages");
     let scans_dir = pages_dir.join("scans");
     let thumbs_dir = pages_dir.join("thumbs");
+    let source_name = source_path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string());
 
     if std::fs::create_dir_all(&scans_dir).is_err() || std::fs::create_dir_all(&thumbs_dir).is_err()
     {
@@ -724,7 +730,7 @@ async fn run_import_job(
 
     for (i, plan) in planned.iter().enumerate() {
         let path = source_path.clone();
-        let configured = configured.clone();
+        let cfg = configured.clone();
         let page_index = plan.pdf_page_index;
         let render_opts = opts;
 
@@ -732,7 +738,7 @@ async fn run_import_job(
         // task, only the await between them, so this is what makes the job
         // cancellable.
         let rendered = tokio::task::spawn_blocking(move || {
-            pdf::local::render_page(configured.as_deref(), &path, page_index, &render_opts)
+            pdf::local::render_page(cfg.as_deref(), &path, page_index, &render_opts)
         })
         .await;
 
@@ -789,6 +795,11 @@ async fn run_import_job(
             thumb_height: th,
             batch,
             import_order: base_import_order + (i as u32) * IMPORT_ORDER_GAP,
+            // Remember the way back to the PDF, so the text layer can be taken
+            // later, once the page has a crop and hints worth respecting.
+            pdf_source: source_name.clone(),
+            pdf_page: Some(page_index),
+            pdf_dpi: Some(opts.dpi),
             ..Page::default()
         };
 
@@ -811,6 +822,34 @@ async fn run_import_job(
         // rather than losing everything rendered so far.
         storage::reindex(&mut pagedb);
         let _ = storage::save_page_db(&pagedb_path, &pagedb);
+
+        // Whole-page text, with no crop or hints to respect: this page has only
+        // just come into existence. A failure here is reported on the page but
+        // does not fail the import — the scan itself is already written, and
+        // the text can be taken again from Recognise.
+        if import_text {
+            if let Err(e) = import_page_text(
+                &projects_dir,
+                &machine_name,
+                &source_path,
+                configured.as_deref(),
+                page_index,
+                &opts,
+                &plan.filename,
+                sw,
+                sh,
+            ) {
+                status.results.push(PdfImportPageResult {
+                    pdf_page: page_index,
+                    scan: plan.filename.clone(),
+                    success: true,
+                    error: Some(format!("page imported, but its text was not: {e}")),
+                });
+                status.processed_pages += 1;
+                let _ = storage::save_pdf_job_status(&projects_dir, &machine_name, &status);
+                continue;
+            }
+        }
 
         status.results.push(PdfImportPageResult {
             pdf_page: page_index,
@@ -926,4 +965,62 @@ mod tests {
         // Zero-based 7 is page 8 to a reader.
         assert!(err.contains("(8)"), "got {err}");
     }
+}
+
+/// Build hOCR for a page straight out of the PDF, at import time.
+///
+/// Deliberately geometry-free beyond the page box: nothing has been cropped or
+/// hinted yet. [`super::handlers_api_pdf_text`] is the version that respects
+/// those, once they exist.
+#[allow(clippy::too_many_arguments)]
+fn import_page_text(
+    projects_dir: &std::path::Path,
+    machine_name: &str,
+    source_path: &std::path::Path,
+    configured: Option<&str>,
+    page_index: u16,
+    opts: &RenderOpts,
+    scan_filename: &str,
+    scan_width: u32,
+    scan_height: u32,
+) -> Result<(), String> {
+    let chars = crate::pdf::local::page_chars(configured, source_path, page_index, opts.dpi)
+        .map_err(|e| e.to_string())?;
+    if chars.is_empty() {
+        return Err("no text layer on this page".to_string());
+    }
+
+    let stem = std::path::Path::new(scan_filename)
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| scan_filename.to_string());
+
+    let built = crate::pdf::hocr::build(
+        &stem,
+        &chars,
+        &crate::pdf::hocr::PageGeometry::whole(scan_width, scan_height),
+        &crate::pdf::hocr::BuildOpts::default(),
+    );
+    if built.page.careas.is_empty() {
+        return Err("no text could be read from this PDF page".to_string());
+    }
+    let mut page = built.page;
+    if !built.dropcaps.is_empty() {
+        page.inject_dropcaps(built.dropcaps);
+    }
+
+    storage::save_hocr_original(
+        &projects_dir.to_path_buf(),
+        machine_name,
+        scan_filename,
+        &page.to_hocr_html(),
+    )
+    .map_err(|e| e.to_string())?;
+
+    crate::routes::projects::structure_sync::sync_stems(
+        &projects_dir.to_path_buf(),
+        machine_name,
+        std::slice::from_ref(&scan_filename.to_string()),
+    );
+    Ok(())
 }

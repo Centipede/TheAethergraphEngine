@@ -10,12 +10,13 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use image::ImageFormat as ImageCrateFormat;
 use pdfium_render::prelude::{
-    PdfColor, PdfDocument, PdfPageIndex, PdfRenderConfig, Pdfium, PdfiumError,
+    PdfColor, PdfDocument, PdfPage, PdfPageIndex, PdfPageRenderRotation, PdfPageTextRenderMode,
+    PdfRenderConfig, Pdfium, PdfiumError,
 };
 
 use super::{
-    PdfError, PdfImageFormat, PdfProbe, PdfProbePage, RenderOpts, install_hint, library_filename,
-    library_search_paths, page_pixels,
+    PdfChar, PdfError, PdfImageFormat, PdfProbe, PdfProbePage, RenderOpts, TextLayerKind,
+    install_hint, library_filename, library_search_paths, page_pixels,
 };
 
 /// The one Pdfium instance for this process.
@@ -107,6 +108,7 @@ pub fn probe(configured: Option<&str>, path: &Path, dpi: u32) -> Result<PdfProbe
     let count = document.pages().len();
     let mut pages = Vec::with_capacity(count.max(0) as usize);
     let mut has_text_layer = false;
+    let mut document_layer = TextLayerKind::None;
 
     for index in 0..count {
         let page = document
@@ -121,11 +123,10 @@ pub fn probe(configured: Option<&str>, path: &Path, dpi: u32) -> Result<PdfProbe
         // Text extraction can fail on a damaged page without the page being
         // unusable for rendering, so treat a failure as "no text" rather than
         // failing the whole probe.
-        let has_text = page
-            .text()
-            .map(|t| !t.all().trim().is_empty())
-            .unwrap_or(false);
+        let text_layer = classify_page(&page);
+        let has_text = text_layer.has_text();
         has_text_layer |= has_text;
+        document_layer = document_layer.merge(text_layer);
 
         pages.push(PdfProbePage {
             index: index as u16,
@@ -134,6 +135,7 @@ pub fn probe(configured: Option<&str>, path: &Path, dpi: u32) -> Result<PdfProbe
             width_px,
             height_px,
             has_text,
+            text_layer,
         });
     }
 
@@ -141,7 +143,140 @@ pub fn probe(configured: Option<&str>, path: &Path, dpi: u32) -> Result<PdfProbe
         page_count: count.max(0) as u16,
         pages,
         has_text_layer,
+        text_layer: document_layer,
     })
+}
+
+/// Decide what sort of text a page carries.
+///
+/// Reading the render mode means touching every character, so this stops as
+/// soon as it has seen one of each kind — a 2000-character page settles after a
+/// handful of glyphs in the common case.
+fn classify_page(page: &PdfPage) -> TextLayerKind {
+    let Ok(text) = page.text() else {
+        return TextLayerKind::None;
+    };
+
+    let mut seen_visible = false;
+    let mut seen_invisible = false;
+
+    for ch in text.chars().iter() {
+        // Whitespace tells us nothing about how the page was made, and
+        // pdfium-generated spaces are not drawn at all.
+        if ch.unicode_char().is_none_or(|c| c.is_whitespace()) {
+            continue;
+        }
+        match ch.render_mode() {
+            Ok(PdfPageTextRenderMode::Invisible) => seen_invisible = true,
+            Ok(_) => seen_visible = true,
+            // An unreadable render mode still means a character is there.
+            Err(_) => seen_visible = true,
+        }
+        if seen_visible && seen_invisible {
+            return TextLayerKind::Mixed;
+        }
+    }
+
+    match (seen_visible, seen_invisible) {
+        (false, false) => TextLayerKind::None,
+        (true, false) => TextLayerKind::Born,
+        (false, true) => TextLayerKind::OcrInvisible,
+        (true, true) => TextLayerKind::Mixed,
+    }
+}
+
+/// Harvest a page's characters, already mapped into scan-pixel space.
+///
+/// `dpi` must be the resolution the scan was rendered at, otherwise the
+/// coordinates will not line up with the image the user is looking at.
+pub fn page_chars(
+    configured: Option<&str>,
+    path: &Path,
+    index: u16,
+    dpi: u32,
+) -> Result<Vec<PdfChar>, PdfError> {
+    let pdfium = pdfium(configured)?;
+    let document = open(&pdfium, path)?;
+    let page = document
+        .pages()
+        .get(index as PdfPageIndex)
+        .map_err(|e| PdfError::Page { index, message: e.to_string() })?;
+
+    chars_from_page(&page, index, dpi)
+}
+
+/// The geometry half of [`page_chars`], split out so a caller that already
+/// holds an open page (the import job renders and harvests in one pass) does
+/// not reopen the document.
+pub fn chars_from_page(page: &PdfPage, index: u16, dpi: u32) -> Result<Vec<PdfChar>, PdfError> {
+    let width_pts = page.width().value;
+    let height_pts = page.height().value;
+    let (_, _, scale) = page_pixels(width_pts, height_pts, dpi);
+
+    // A rotated page rasterizes rotated, so the text has to turn with it or the
+    // boxes will sit at right angles to the glyphs the user can see.
+    let rotation = page.rotation().unwrap_or(PdfPageRenderRotation::None);
+    let xf = Transform { width_pts, height_pts, scale, rotation };
+
+    let text = page
+        .text()
+        .map_err(|e| PdfError::Page { index, message: e.to_string() })?;
+
+    let mut out = Vec::new();
+    for ch in text.chars().iter() {
+        let Some(c) = ch.unicode_char() else { continue };
+
+        // Rotated runs would need their own baseline handling; counting them
+        // out is honest, laying them out badly is not.
+        if ch.angle_degrees().map(|a| a.abs() > 1.0).unwrap_or(false) {
+            continue;
+        }
+
+        let Ok(b) = ch.loose_bounds() else { continue };
+        let (ox, oy) = ch.origin().unwrap_or((b.left(), b.bottom()));
+
+        let (x0, y0) = xf.to_px(b.left().value, b.top().value);
+        let (x1, y1) = xf.to_px(b.right().value, b.bottom().value);
+        let (orx, ory) = xf.to_px(ox.value, oy.value);
+
+        out.push(PdfChar {
+            ch: c,
+            bbox: [x0.min(x1) as i32, y0.min(y1) as i32, x0.max(x1) as i32, y0.max(y1) as i32],
+            origin_x: orx,
+            origin_y: ory,
+            font_px: ch.scaled_font_size().value * scale,
+            generated: ch.is_generated().unwrap_or(false),
+            invisible: matches!(ch.render_mode(), Ok(PdfPageTextRenderMode::Invisible)),
+        });
+    }
+
+    Ok(out)
+}
+
+/// PDF user space (bottom-left origin, y up, points) to scan pixels (top-left
+/// origin, y down), including the page's own rotation.
+struct Transform {
+    width_pts: f32,
+    height_pts: f32,
+    scale: f32,
+    rotation: PdfPageRenderRotation,
+}
+
+impl Transform {
+    fn to_px(&self, x_pt: f32, y_pt: f32) -> (f32, f32) {
+        // First to an unrotated top-left pixel frame.
+        let x = x_pt * self.scale;
+        let y = (self.height_pts - y_pt) * self.scale;
+        let w = self.width_pts * self.scale;
+        let h = self.height_pts * self.scale;
+
+        match self.rotation {
+            PdfPageRenderRotation::None => (x, y),
+            PdfPageRenderRotation::Degrees90 => (h - y, x),
+            PdfPageRenderRotation::Degrees180 => (w - x, h - y),
+            PdfPageRenderRotation::Degrees270 => (y, w - x),
+        }
+    }
 }
 
 /// Number of pages, without the per-page work a full probe does.
@@ -311,6 +446,197 @@ mod tests {
             !probe.has_text_layer,
             "image-only PDF must not report a text layer"
         );
+    }
+
+    /// Dump every character's geometry, so the way a PDF actually represents
+    /// things like dropcaps can be looked at rather than guessed.
+    ///
+    /// Point it at a real book:
+    ///
+    /// ```text
+    /// PDF_DUMP=/path/to/book.pdf PDF_DUMP_PAGE=4 \
+    ///     cargo test dump_page_characters -- --nocapture --ignored
+    /// ```
+    #[test]
+    #[ignore = "diagnostic; run explicitly with --nocapture"]
+    fn dump_page_characters() {
+        if !library_or_skip() {
+            return;
+        }
+        let path = std::env::var("PDF_DUMP")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| fixture("dropcap-twocol.pdf"));
+        let page: u16 = std::env::var("PDF_DUMP_PAGE")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        let dpi: u32 = std::env::var("PDF_DUMP_DPI")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(300);
+
+        let chars = page_chars(None, &path, page, dpi).unwrap();
+        let sizes: Vec<f32> = chars
+            .iter()
+            .filter(|c| !c.ch.is_whitespace())
+            .map(|c| c.font_px)
+            .collect();
+        let median = {
+            let mut v = sizes.clone();
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            v.get(v.len() / 2).copied().unwrap_or(0.0)
+        };
+
+        println!("\n{} page {page} at {dpi} DPI", path.display());
+        println!("{} chars, median font {:.1} px\n", chars.len(), median);
+        println!(
+            "{:>5}  {:<4} {:>7} {:>5} {:<22} {:>6} {:>4}",
+            "idx", "char", "font_px", "ratio", "bbox l,t,r,b", "originX", "flags"
+        );
+        for (i, c) in chars.iter().enumerate() {
+            if c.ch.is_whitespace() {
+                continue;
+            }
+            let ratio = if median > 0.0 { c.font_px / median } else { 0.0 };
+            let mut flags = String::new();
+            if c.generated {
+                flags.push('g');
+            }
+            if c.invisible {
+                flags.push('i');
+            }
+            // Only the outliers matter for the dropcap question; everything at
+            // body size is noise.
+            let notable = ratio >= 1.5 || i < 6;
+            if notable {
+                println!(
+                    "{i:>5}  {:<4} {:>7.1} {:>5.2} {:<22} {:>6.0} {:>4}",
+                    c.ch,
+                    c.font_px,
+                    ratio,
+                    format!("{},{},{},{}", c.bbox[0], c.bbox[1], c.bbox[2], c.bbox[3]),
+                    c.origin_x,
+                    flags
+                );
+            }
+        }
+        println!();
+    }
+
+    #[test]
+    fn builds_hocr_from_a_real_pdf() {
+        if !library_or_skip() {
+            return;
+        }
+        use crate::pdf::hocr::{BuildOpts, PageGeometry, build};
+
+        let path = fixture("dropcap-twocol.pdf");
+        let dpi = 300;
+
+        // Page 1: a dropcap paragraph and a plain one.
+        let chars = page_chars(None, &path, 0, dpi).unwrap();
+        let (w, h, _) = crate::pdf::page_pixels(612.0, 792.0, dpi);
+        let r = build("side-000", &chars, &PageGeometry::whole(w, h), &BuildOpts::default());
+
+        assert_eq!(r.dropcaps.len(), 1, "the W should be read as a dropcap");
+        assert_eq!(r.dropcaps[0].text, "W");
+
+        let text: String = r
+            .page
+            .careas
+            .iter()
+            .flat_map(|c| c.blocks.iter())
+            .flat_map(|b| b.lines.iter())
+            .map(|l| {
+                l.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ")
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+
+        assert!(text.contains("hen the morning came"), "got {text:?}");
+        assert!(text.contains("church tower standing clear"), "got {text:?}");
+        assert!(!text.contains('W'), "the dropcap must leave the body text: {text:?}");
+
+        // The two paragraphs must not be welded together.
+        let blocks: usize = r.page.careas.iter().map(|c| c.blocks.len()).sum();
+        assert!(blocks >= 2, "expected at least two paragraphs, got {blocks}");
+
+        // Page 2: two columns.
+        let chars = page_chars(None, &path, 1, dpi).unwrap();
+        let r = build("side-001", &chars, &PageGeometry::whole(w, h), &BuildOpts::default());
+        assert_eq!(r.page.careas.len(), 2, "expected two columns");
+
+        let left: String = r.page.careas[0].blocks[0].lines[0]
+            .words
+            .iter()
+            .map(|w| w.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(left.starts_with("Left column"), "reading order is wrong: {left:?}");
+    }
+
+    #[test]
+    fn classifies_text_layers() {
+        if !library_or_skip() {
+            return;
+        }
+        use crate::pdf::TextLayerKind;
+
+        let born = probe(None, &fixture("two-page-text.pdf"), 150).unwrap();
+        assert_eq!(born.text_layer, TextLayerKind::Born);
+        assert!(born.has_text_layer);
+
+        let scan = probe(None, &fixture("scanned-no-text.pdf"), 150).unwrap();
+        assert_eq!(scan.text_layer, TextLayerKind::None);
+        assert!(!scan.has_text_layer);
+        assert!(scan.pages.iter().all(|p| p.text_layer == TextLayerKind::None));
+
+        // A scan that has been through Tesseract's PDF output carries its text
+        // in an invisible render mode. It must not be mistaken for the
+        // typesetter's own: the fixture's OCR even misreads "dropcap".
+        let ocrd = probe(None, &fixture("ocr-invisible.pdf"), 150).unwrap();
+        assert_eq!(ocrd.text_layer, TextLayerKind::OcrInvisible);
+        assert!(ocrd.has_text_layer, "there is text, it is just not ours");
+    }
+
+    #[test]
+    fn invisible_characters_are_flagged_as_such() {
+        if !library_or_skip() {
+            return;
+        }
+        let chars = page_chars(None, &fixture("ocr-invisible.pdf"), 0, 150).unwrap();
+        assert!(!chars.is_empty());
+        assert!(
+            chars.iter().filter(|c| !c.ch.is_whitespace()).all(|c| c.invisible),
+            "every drawn character of an OCR layer is invisible"
+        );
+
+        let born = page_chars(None, &fixture("dropcap-twocol.pdf"), 0, 150).unwrap();
+        assert!(
+            born.iter().filter(|c| !c.ch.is_whitespace()).all(|c| !c.invisible),
+            "typeset text is drawn, not hidden"
+        );
+    }
+
+    #[test]
+    fn the_coordinate_transform_matches_the_rendered_image() {
+        if !library_or_skip() {
+            return;
+        }
+        // 11 pt body text at 300 DPI is 11 * 300/72 = 45.83 px, and the 33 pt
+        // dropcap is 137.5 px. If the scale were wrong these would not match.
+        let chars = page_chars(None, &fixture("dropcap-twocol.pdf"), 0, 300).unwrap();
+        let big = chars.iter().find(|c| c.ch == 'W').unwrap();
+        assert!((big.font_px - 137.5).abs() < 0.5, "got {}", big.font_px);
+
+        let small = chars.iter().find(|c| c.ch == 'h').unwrap();
+        assert!((small.font_px - 45.83).abs() < 0.5, "got {}", small.font_px);
+
+        // Halving the resolution halves the geometry.
+        let half = page_chars(None, &fixture("dropcap-twocol.pdf"), 0, 150).unwrap();
+        let small_half = half.iter().find(|c| c.ch == 'h').unwrap();
+        assert!((small_half.font_px - small.font_px / 2.0).abs() < 0.5);
+        assert!((small_half.origin_x - small.origin_x / 2.0).abs() < 1.0);
     }
 
     #[test]

@@ -586,16 +586,16 @@ pub async fn scan_pages_post(
     Path(machine_name): Path<String>,
     Json(payload): Json<ScanRequest>,
 ) -> impl IntoResponse {
-    // Check if job is already running
+    // Check if a job is already running. Taking the text from a PDF writes the
+    // same `original.html` this job does, so the two must exclude each other.
+    if let Some(reason) =
+        crate::routes::projects::handlers_api_pdf_text::conflicting_job(&state, &machine_name)
     {
-        let active_jobs = state.active_jobs.read().unwrap();
-        if active_jobs.contains_key(&machine_name) {
-            return (
-                StatusCode::CONFLICT,
-                Json(serde_json::json!({"error": "a scan job is already running for this project"})),
-            )
-                .into_response();
-        }
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "error": reason })),
+        )
+            .into_response();
     }
 
     // Load pagedb and resolve the requested pages by index

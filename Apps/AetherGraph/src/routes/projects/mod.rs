@@ -5,6 +5,7 @@ pub mod images;
 pub mod handlers_web;
 pub mod handlers_api;
 pub mod handlers_api_pdf;
+pub mod handlers_api_pdf_text;
 pub mod handlers_api_hocr;
 pub mod hocr_edit;
 pub mod structure_sync;

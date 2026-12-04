@@ -330,6 +330,36 @@ pub fn load_job_status(projects_dir: &Path, machine_name: &str) -> Option<ScanJo
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
 }
+
+/// Status of the "take the text from the PDF" job.
+///
+/// A file of its own rather than a flag inside the OCR status, so a user who
+/// ran both can still see what each one did; the two jobs cannot run at the
+/// same time, but their histories are independent.
+pub fn pdf_text_job_status_path(projects_dir: &Path, machine_name: &str) -> PathBuf {
+    projects_dir.join(machine_name).join("metadata").join("job-pdf-text.json")
+}
+
+pub fn save_pdf_text_job_status(
+    projects_dir: &Path,
+    machine_name: &str,
+    status: &ScanJobStatus,
+) -> std::io::Result<()> {
+    let path = pdf_text_job_status_path(projects_dir, machine_name);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let json = serde_json::to_string_pretty(status)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    fs::write(path, json)
+}
+
+pub fn load_pdf_text_job_status(projects_dir: &Path, machine_name: &str) -> Option<ScanJobStatus> {
+    let path = pdf_text_job_status_path(projects_dir, machine_name);
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+}
 // ── PDF ingestion ────────────────────────────────────────────────────────
 
 /// Where source PDFs are kept.

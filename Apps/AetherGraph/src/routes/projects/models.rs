@@ -229,6 +229,23 @@ pub struct Page {
     pub crop_edges: CropEdges,
     #[serde(default)]
     pub hints: Vec<Hint>,
+
+    // --- Where this page came from, when it was rasterised out of a PDF.
+    //
+    // Without these a later "take the text from the PDF" has no way back to the
+    // page it was made from. All optional: a page uploaded as a scan has no
+    // PDF behind it, and that is the normal case.
+    /// Filename of the source PDF within `pages/sources/`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdf_source: Option<String>,
+    /// Zero-based page index within that PDF.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdf_page: Option<u16>,
+    /// The resolution the scan was rendered at. This is what maps the PDF's
+    /// points onto this image's pixels, so it must be the figure actually used,
+    /// not the current default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdf_dpi: Option<u32>,
 }
 
 #[derive(Serialize, Deserialize, Default, Clone)]
