@@ -4,12 +4,14 @@ use axum::{
     extract::DefaultBodyLimit,
     http::{header, StatusCode},
     response::{IntoResponse},
-    routing::{get, post},
+    routing::{delete, get, post},
     Router,
 };
 use rust_embed::RustEmbed;
 use projects::{handlers_api, handlers_web};
 use crate::routes::projects::handlers_api_hocr;
+use crate::routes::projects::handlers_api_pdf;
+use crate::routes::projects::handlers_api_pdf_text;
 use crate::state::AppState;
 
 #[derive(RustEmbed)]
@@ -94,6 +96,16 @@ pub fn build_router(state: AppState) -> Router {
         .route("/projects/{machine_name}/pages/append",                                 post(handlers_api::post_append_images).layer(DefaultBodyLimit::disable()))
         .route("/projects/{machine_name}/pages/insert",                                 post(handlers_api::post_append_images).layer(DefaultBodyLimit::disable()))
         .route("/projects/{machine_name}/pages/remove",                                 post(handlers_api::post_remove_images))
+        .route("/ocr/local/availability",                                               get(handlers_api::ocr_local_availability_get))
+        .route("/pdf/availability",                                                     get(handlers_api_pdf::pdf_availability_get))
+        .route("/projects/{machine_name}/pdf/sources",                                  get(handlers_api_pdf::pdf_sources_get).post(handlers_api_pdf::pdf_source_post).layer(DefaultBodyLimit::disable()))
+        .route("/projects/{machine_name}/pdf/sources/{name}",                           delete(handlers_api_pdf::pdf_source_delete))
+        .route("/projects/{machine_name}/pdf/sources/{name}/probe",                     get(handlers_api_pdf::pdf_probe_get))
+        .route("/projects/{machine_name}/pdf/sources/{name}/preview",                   get(handlers_api_pdf::pdf_preview_get))
+        .route("/projects/{machine_name}/pdf/sources/{name}/text",                      get(handlers_api_pdf::pdf_text_get))
+        .route("/projects/{machine_name}/pdf/names",                                    post(handlers_api_pdf::pdf_names_post))
+        .route("/projects/{machine_name}/pdf/import",                                   get(handlers_api_pdf::pdf_import_get).post(handlers_api_pdf::pdf_import_post).delete(handlers_api_pdf::pdf_import_delete))
+        .route("/projects/{machine_name}/pages/pdf-text",                               get(handlers_api_pdf_text::pdf_text_get).post(handlers_api_pdf_text::pdf_text_post).delete(handlers_api_pdf_text::pdf_text_delete))
         ;
 
     // @formatter:on

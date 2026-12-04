@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
 use std::path::Path;
@@ -5,7 +6,9 @@ use axum::http::StatusCode;
 use secrecy::Secret;
 use crate::app_settings::OcrServerConfig;
 use crate::ocr_poll::OcrServerStatus;
-use crate::routes::projects::forms::{OcrServerData, ScanJobStatus, SettingsResponse, SettingsUpdate};
+use crate::routes::projects::forms::{
+    OcrServerData, PdfImportJobStatus, ScanJobStatus, SettingsResponse, SettingsUpdate,
+};
 use crate::routes::projects::models::{Page, PageDb, Project, StructureDb};
 use crate::state::AppState;
 
@@ -164,9 +167,11 @@ pub fn read_settings(state: &AppState) -> SettingsResponse {
         perplexity_api_key_set: secrets.perplexity_is_set(),
         ocr_server_1: settings.ocr_server_1.as_ref().map(|s| OcrServerData { host: s.host.clone(), port: s.port }),
         ocr_server_2: settings.ocr_server_2.as_ref().map(|s| OcrServerData { host: s.host.clone(), port: s.port }),
-        ocr_command_format: settings.ocr_command_format.clone(),
+        ocr_backend: settings.ocr_backend,
+        ocr_local: settings.ocr_local.clone(),
         ocr_server_1_status: ocr_status.server_1.clone(),
         ocr_server_2_status: ocr_status.server_2.clone(),
+        pdf: settings.pdf.clone(),
     }
 }
 
@@ -195,7 +200,18 @@ pub fn write_settings(state: &AppState, payload: &SettingsUpdate) -> std::io::Re
         let mut settings = state.settings.write().unwrap();
         settings.ocr_server_1 = ocr.server_1.as_ref().map(|s| OcrServerConfig { host: s.host.clone(), port: s.port });
         settings.ocr_server_2 = ocr.server_2.as_ref().map(|s| OcrServerConfig { host: s.host.clone(), port: s.port });
-        settings.ocr_command_format = ocr.command_format.clone();
+        settings.ocr_backend = ocr.backend;
+        settings.ocr_local = ocr.local.clone();
+        crate::app_settings::save(&settings)?;
+    }
+
+    if let Some(pdf) = &payload.pdf {
+        let mut settings = state.settings.write().unwrap();
+        settings.pdf = pdf.clone();
+        settings.pdf.default_dpi = settings
+            .pdf
+            .default_dpi
+            .clamp(crate::pdf::MIN_DPI, crate::pdf::MAX_DPI);
         crate::app_settings::save(&settings)?;
     }
 
@@ -315,4 +331,124 @@ pub fn load_job_status(projects_dir: &Path, machine_name: &str) -> Option<ScanJo
     fs::read_to_string(path)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
+}
+
+/// Status of the "take the text from the PDF" job.
+///
+/// A file of its own rather than a flag inside the OCR status, so a user who
+/// ran both can still see what each one did; the two jobs cannot run at the
+/// same time, but their histories are independent.
+pub fn pdf_text_job_status_path(projects_dir: &Path, machine_name: &str) -> PathBuf {
+    projects_dir.join(machine_name).join("metadata").join("job-pdf-text.json")
+}
+
+pub fn save_pdf_text_job_status(
+    projects_dir: &Path,
+    machine_name: &str,
+    status: &ScanJobStatus,
+) -> std::io::Result<()> {
+    let path = pdf_text_job_status_path(projects_dir, machine_name);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let json = serde_json::to_string_pretty(status)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    fs::write(path, json)
+}
+
+pub fn load_pdf_text_job_status(projects_dir: &Path, machine_name: &str) -> Option<ScanJobStatus> {
+    let path = pdf_text_job_status_path(projects_dir, machine_name);
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+}
+// ── PDF ingestion ────────────────────────────────────────────────────────
+
+/// Where source PDFs are kept.
+///
+/// The source is retained after import so a book can be re-rendered at a
+/// different DPI without re-uploading, and so the later text-layer work has
+/// something to read.
+pub fn pdf_sources_dir(projects_dir: &Path, machine_name: &str) -> PathBuf {
+    projects_dir.join(machine_name).join("pages").join("sources")
+}
+
+/// Full path of one source PDF. `name` must already be sanitised.
+pub fn pdf_source_path(projects_dir: &Path, machine_name: &str, name: &str) -> PathBuf {
+    pdf_sources_dir(projects_dir, machine_name).join(name)
+}
+
+/// Source PDFs currently held by a project, sorted by name.
+pub fn list_pdf_sources(projects_dir: &Path, machine_name: &str) -> Vec<String> {
+    let dir = pdf_sources_dir(projects_dir, machine_name);
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = entries
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().is_file())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n.to_ascii_lowercase().ends_with(".pdf"))
+        .collect();
+    out.sort();
+    out
+}
+
+pub fn pdf_job_status_path(projects_dir: &Path, machine_name: &str) -> PathBuf {
+    projects_dir
+        .join(machine_name)
+        .join("metadata")
+        .join("job-pdf-import.json")
+}
+
+pub fn save_pdf_job_status(
+    projects_dir: &Path,
+    machine_name: &str,
+    status: &PdfImportJobStatus,
+) -> std::io::Result<()> {
+    let path = pdf_job_status_path(projects_dir, machine_name);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let json = serde_json::to_string_pretty(status)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    fs::write(path, json)
+}
+
+pub fn load_pdf_job_status(
+    projects_dir: &Path,
+    machine_name: &str,
+) -> Option<PdfImportJobStatus> {
+    let path = pdf_job_status_path(projects_dir, machine_name);
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+}
+
+/// Stems of every scan the project already holds, for collision checks.
+///
+/// Read from `pagedata.json` *and* from the scans directory: a file on disk
+/// that no page references would still collide, because the thumbnail and the
+/// `pages/hocr/<stem>/` directory are keyed by stem alone.
+pub fn existing_scan_stems(projects_dir: &Path, machine_name: &str, db: &PageDb) -> HashSet<String> {
+    fn stem_of(name: &str) -> String {
+        Path::new(name)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or(name)
+            .to_string()
+    }
+
+    let mut out: HashSet<String> = db.pages.iter().map(|p| stem_of(&p.scan)).collect();
+
+    let scans_dir = projects_dir.join(machine_name).join("pages").join("scans");
+    if let Ok(entries) = fs::read_dir(scans_dir) {
+        for entry in entries.filter_map(|e| e.ok()) {
+            if let Some(name) = entry.file_name().to_str() {
+                out.insert(stem_of(name));
+            }
+        }
+    }
+
+    out
 }

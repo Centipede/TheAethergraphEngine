@@ -5,13 +5,35 @@ All notable changes to this project will be documented in this file.
 ## Unreleased
 
 ### Features
+- **Local Tesseract OCR**: Recognition can now run against a locally installed
+  `tesseract` instead of the OCR microservice, chosen in Settings. Takes the
+  path to the binary and, optionally, a Tesseract parameter file to use in place
+  of the one AetherGraph writes. Settings reports the binary's version and
+  installed languages, so a missing install is visible before a scan. The choice
+  is exclusive: neither backend silently stands in for the other, and a scan that
+  cannot use the selected one refuses and says why.
+- Import a PDF's text layer as hOCR, either at import time or from Folios →
+  Recognise with *Take from PDF*, where the page's crop and hints are
+  respected. Invisible OCR layers are reported as such rather than imported
+  by default.
+- **PDF Import**: Ingest pages directly from a PDF. Pages are rasterised into ordinary scans, with a preview of the render and of any embedded text before importing, and a user-controlled filename pattern so a PDF can be appended to a book that already has pages.
 - **Book Structure Database**: Initial implementation of the backend database to handle document structural hierarchy.
 - **Codex Modes**: Added new Codex Edit and Script modes for advanced document processing.
 - **Section Outline**: Introduced a structural SectionOutline widget to visualize and manage document sections.
 - **Assist Mode**: Replaced Inspect Mode with Assist Mode, introducing stubs for auto-layout and flow.
 - **hOCR Enhancements**: Added support for flow and layout hints in hOCR CAREA data.
 
+### Removed
+- The **Native/Docker "local command format"** setting, which was stored and
+  returned by the API but never acted on, and described a choice that belongs to
+  the OCR microservice rather than to AetherGraph. Settings files still carrying
+  `ocr_command_format` load unchanged and keep using the microservice; the key is
+  dropped the next time settings are saved.
+
 ### UI/UX
+- **Settings layout**: Widened to match the Projects page and split into cards —
+  API keys in one column, Tesseract OCR and PDF rendering in another — reflowing
+  to a single column on a narrow window.
 - **Keyboard-Aligned Layout**: Rearranged various buttons to better match their corresponding physical keyboard placement.
 - **Contextual Tools**: Added a 'page' OCR tool that displays Restore options only when in page mode.
 - **UI Consolidation**: Condensed several interface elements to improve workspace efficiency.

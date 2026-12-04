@@ -53,17 +53,41 @@
           Cancel job
         </sl-button>
       </div>
-      <sl-button
-          v-else
-          size="small"
-          variant="primary"
-          :loading="isScanning"
-          :disabled="isScanning || !selectionInfo"
-          @click="scanPages(filteredPages)"
-          style="width: 100%;"
-      >
-        Scan selected
-      </sl-button>
+      <template v-else>
+        <sl-button
+            size="small"
+            variant="primary"
+            :loading="isScanning"
+            :disabled="isScanning || !selectionInfo"
+            @click="scanPages(filteredPages)"
+            style="width: 100%;"
+        >
+          Scan selected
+        </sl-button>
+
+        <div class="pdf-text-tool">
+          <sl-button
+              size="small"
+              :loading="isScanning"
+              :disabled="isScanning || !selectionInfo || !pdfBackedPages(filteredPages).length"
+              @click="takeFromPdf(filteredPages)"
+              style="width: 100%;"
+          >
+            {{ takeFromPdfLabel(filteredPages) }}
+          </sl-button>
+          <sl-checkbox
+              size="small"
+              :checked="ignoreDropcaps"
+              :disabled="isScanning"
+              @sl-change="ignoreDropcaps = ($event.target as HTMLInputElement).checked"
+          >Ignore dropcaps</sl-checkbox>
+          <p class="tool-note">
+            Takes the characters straight from the PDF instead of recognising
+            the image. The crop and any hints are respected, as they are for a
+            scan.
+          </p>
+        </div>
+      </template>
 
       <p v-if="scanError" class="scan-error">{{ scanError }}</p>
 
@@ -139,6 +163,7 @@ interface ScanJobStatus {
 
 const isScanning = ref(false);
 const ocrLanguage = ref('eng');
+const ignoreDropcaps = ref(false);
 const scanResults = ref<ScanPageResult[]>([]);
 const scanError = ref('');
 const jobStatus = ref<ScanJobStatus | null>(null);
@@ -164,10 +189,59 @@ async function fetchProjectMetadata(): Promise<void> {
 }
 
 
-// ── Scan ─────────────────────────────────────────────────────────────
+// ── Jobs ─────────────────────────────────────────────────────────────
+//
+// Two ways to get hOCR onto a page: recognise the image, or take the text out
+// of the PDF it was rendered from. They have the same job shape -- progress,
+// cancel, per-page results, the same 409 when a page has unsaved edits -- so
+// the machinery below is shared and only the endpoint and the body differ.
+// The backend refuses to run both at once, since both rewrite `original.html`.
+type JobKind = 'scan' | 'pdf-text';
+
+const activeJob = ref<JobKind>('scan');
+
+function jobUrl(kind: JobKind): string {
+  return `/api/projects/${props.machineName}/pages/${kind}`;
+}
+
+/**
+ * Say how many of the selected pages this can actually act on, so a disabled
+ * button explains itself instead of just looking broken.
+ */
+function takeFromPdfLabel(pages: Page[]): string {
+  const n = pdfBackedPages(pages).length;
+  if (!pages.length) return 'Take from PDF';
+  if (!n) return 'No PDF behind these pages';
+  if (n === pages.length) return 'Take from PDF';
+  return `Take from PDF (${n} of ${pages.length})`;
+}
+
+/** Pages that came from a PDF, and so have a text layer to go back to. */
+function pdfBackedPages(pages: Page[]): Page[] {
+  return pages.filter(p => !!p.pdf_source);
+}
+
+/**
+ * Fetch one job's status without touching any shared state.
+ *
+ * Kept separate from `pollJobStatus` because startup probes both kinds across
+ * awaits: if that probe assigned `activeJob` directly it could overwrite a job
+ * the user started meanwhile, and the poll would then follow the wrong
+ * endpoint and sit forever on a stale "Running".
+ */
+async function probeJob(kind: JobKind): Promise<ScanJobStatus | null> {
+  try {
+    const resp = await fetch(jobUrl(kind));
+    return resp.ok ? await resp.json() as ScanJobStatus : null;
+  } catch (e) {
+    console.error('Job probe failed:', e);
+    return null;
+  }
+}
+
 async function pollJobStatus() {
   try {
-    const resp = await fetch(`/api/projects/${props.machineName}/pages/scan`);
+    const resp = await fetch(jobUrl(activeJob.value));
     if (resp.ok) {
       const data = await resp.json() as ScanJobStatus;
       jobStatus.value = data;
@@ -204,7 +278,7 @@ function stopPolling() {
 
 async function cancelJob() {
   try {
-    const resp = await fetch(`/api/projects/${props.machineName}/pages/scan`, {
+    const resp = await fetch(jobUrl(activeJob.value), {
       method: 'DELETE'
     });
     if (resp.ok) {
@@ -217,12 +291,20 @@ async function cancelJob() {
   }
 }
 
-async function scanPages(pagesToScan: Page[], force = false): Promise<void> {
+function scanPages(pagesToScan: Page[], force = false): Promise<void> {
+  return runJob('scan', pagesToScan, force);
+}
+
+/** Rebuild hOCR from the source PDF's own characters, not from recognition. */
+function takeFromPdf(pages: Page[], force = false): Promise<void> {
+  return runJob('pdf-text', pdfBackedPages(pages), force);
+}
+
+async function runJob(kind: JobKind, pagesToScan: Page[], force = false): Promise<void> {
   const indices = pagesToScan.map(p => p.index);
   if (!indices.length) return;
 
-  const language = ocrLanguage.value;
-
+  activeJob.value = kind;
   isScanning.value = true;
   scanError.value = '';
   if (!force) {
@@ -230,18 +312,30 @@ async function scanPages(pagesToScan: Page[], force = false): Promise<void> {
     jobStatus.value = null;
   }
 
+  const body = kind === 'scan'
+      ? {indices, force, language: ocrLanguage.value}
+      : {indices, force, ignore_dropcaps: ignoreDropcaps.value};
+
   try {
-    const resp = await fetch(`/api/projects/${props.machineName}/pages/scan`, {
+    const resp = await fetch(jobUrl(kind), {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({indices, force, language}),
+      body: JSON.stringify(body),
     });
 
     if (resp.status === 409) {
-      const conflict = await resp.json() as ScanConflict;
+      const payload = await resp.json() as ScanConflict & { error?: string };
       isScanning.value = false;
-      const msg = `${conflict.pages.length} page(s) have unsaved edits:\n${conflict.pages.join(', ')}\n\nRescanning will overwrite their originals. Continue?`;
-      if (window.confirm(msg)) await scanPages(pagesToScan, true);
+      // A 409 is either "another job is running" or "these pages have edits".
+      if (!payload.pages) {
+        const msg = payload.error ?? 'Another job is already running.';
+        scanError.value = msg;
+        showError?.(msg);
+        return;
+      }
+      const what = kind === 'scan' ? 'Rescanning' : 'Taking the text from the PDF';
+      const msg = `${payload.pages.length} page(s) have unsaved edits:\n${payload.pages.join(', ')}\n\n${what} will overwrite their originals. Continue?`;
+      if (window.confirm(msg)) await runJob(kind, pagesToScan, true);
       return;
     }
 
@@ -254,7 +348,7 @@ async function scanPages(pagesToScan: Page[], force = false): Promise<void> {
       } catch (e) {
         // Not JSON
       }
-      const finalMsg = errorMsg || `Scan failed: ${resp.statusText}`;
+      const finalMsg = errorMsg || `Job failed: ${resp.statusText}`;
       scanError.value = finalMsg;
       showError?.(finalMsg);
       isScanning.value = false;
@@ -274,9 +368,29 @@ async function scanPages(pagesToScan: Page[], force = false): Promise<void> {
 onMounted(async () => {
   setActivePanels(panels);
   void fetchProjectMetadata();
-  // Check if a job is already running
-  await pollJobStatus();
-  if (jobStatus.value?.status === 'Running') {
+
+  // Either kind of job may have been left running by a reload, and the two
+  // keep separate histories, so look for a live one before falling back to
+  // whichever last reported.
+  const seen: [JobKind, ScanJobStatus | null][] = [
+    ['scan', await probeJob('scan')],
+    ['pdf-text', await probeJob('pdf-text')],
+  ];
+
+  // The user may have started something while those were in flight; if so it
+  // owns the panel and this probe must not touch it.
+  if (isScanning.value) return;
+
+  const live = seen.find(([, st]) => st?.status === 'Running');
+  const chosen = live ?? seen.find(([, st]) => st !== null);
+  if (!chosen) return;
+
+  const [kind, status] = chosen;
+  activeJob.value = kind;
+  jobStatus.value = status;
+  scanResults.value = status?.results ?? [];
+  if (live) {
+    isScanning.value = true;
     startPolling();
   }
 });
@@ -288,6 +402,22 @@ onUnmounted(() => {
 </script>
 
 <style>
+
+.pdf-text-tool {
+  margin-top: 0.75rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--sl-color-neutral-200, #e5e7eb);
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+}
+
+.tool-note {
+  margin: 0;
+  color: var(--sl-color-neutral-500, #6b7280);
+  font-size: 0.75rem;
+  line-height: 1.35;
+}
 
 .job-progress {
   margin-bottom: 0.75rem;

@@ -19,6 +19,17 @@ export interface Page {
     import_order: number;
     crop_edges: CropEdges;
     hints?: Hint[];
+
+    /**
+     * Where this page came from, when it was rasterised out of a PDF. Absent
+     * on a page uploaded as a scan, which is the normal case. Without these
+     * there is no way back to the PDF to take its text later.
+     */
+    pdf_source?: string;
+    /** Zero-based page index within that PDF. */
+    pdf_page?: number;
+    /** The resolution the scan was actually rendered at. */
+    pdf_dpi?: number;
 }
 
 export interface PageDb {

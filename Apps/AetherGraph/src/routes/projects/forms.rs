@@ -1,4 +1,4 @@
-use crate::app_settings::OcrCommandFormat;
+use crate::app_settings::{LocalTesseractSettings, OcrBackend};
 use crate::ocr_poll::ServerStatus;
 use serde::{Deserialize, Serialize};
 use crate::hocr_parser::{HocrBbox, AddBlockType, DetectionThresholds};
@@ -15,7 +15,11 @@ pub struct OcrSettingsUpdate {
     pub server_1: Option<OcrServerData>,
     #[serde(default)]
     pub server_2: Option<OcrServerData>,
-    pub command_format: OcrCommandFormat,
+    /// Which backend actually runs recognition.
+    #[serde(default)]
+    pub backend: OcrBackend,
+    #[serde(default)]
+    pub local: LocalTesseractSettings,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -26,6 +30,8 @@ pub struct SettingsUpdate {
     pub perplexity_api_key: Option<String>,
     #[serde(default)]
     pub ocr: Option<OcrSettingsUpdate>,
+    #[serde(default)]
+    pub pdf: Option<crate::app_settings::PdfSettings>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -34,9 +40,30 @@ pub struct SettingsResponse {
     pub perplexity_api_key_set: bool,
     pub ocr_server_1: Option<OcrServerData>,
     pub ocr_server_2: Option<OcrServerData>,
-    pub ocr_command_format: OcrCommandFormat,
+    pub ocr_backend: OcrBackend,
+    pub ocr_local: LocalTesseractSettings,
     pub ocr_server_1_status: ServerStatus,
     pub ocr_server_2_status: ServerStatus,
+    pub pdf: crate::app_settings::PdfSettings,
+}
+
+/// Whether the configured local Tesseract can actually be run, so a missing
+/// install or a typo in the path shows up in Settings rather than on the first
+/// scan. The sibling of [`PdfAvailability`].
+#[derive(Serialize)]
+pub struct OcrLocalAvailability {
+    pub available: bool,
+    /// The binary that was probed, after defaulting to `tesseract`.
+    pub command: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// Where Tesseract keeps its language data, so it is clear where a missing
+    /// language pack would have to go.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tessdata_dir: Option<String>,
+    pub languages: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 
@@ -173,4 +200,161 @@ pub struct AgentFocusResponse {
     pub mode: String,
     pub seq: u64,
     pub age_seconds: u64,
+}
+
+// ── PDF ingestion ────────────────────────────────────────────────────────
+
+/// Whether PDF import can run at all, so the UI can disable it with a reason
+/// instead of failing at the first click.
+#[derive(Serialize)]
+pub struct PdfAvailability {
+    pub available: bool,
+    /// Platform filename of the shared library, e.g. `libpdfium.so`.
+    pub library: String,
+    /// The pdfium-binaries release these bindings are pinned to.
+    pub pinned_release: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// A source PDF stored in the project, ready to probe and import from.
+#[derive(Deserialize, Serialize, Clone)]
+pub struct PdfSourceResponse {
+    /// Filename as stored under `pages/sources/`.
+    pub name: String,
+    pub size_bytes: u64,
+    pub page_count: u16,
+}
+
+#[derive(Deserialize)]
+pub struct PdfProbeQuery {
+    pub dpi: Option<u32>,
+}
+
+/// Everything the import dialog needs to show before committing.
+#[derive(Serialize)]
+pub struct PdfProbeResponse {
+    pub name: String,
+    pub page_count: u16,
+    pub has_text_layer: bool,
+    /// What *sort* of text layer, so the UI can say whether this is the
+    /// typesetter's own text or somebody else's OCR painted over a scan.
+    pub text_layer: crate::pdf::TextLayerKind,
+    pub pages: Vec<crate::pdf::PdfProbePage>,
+    pub dpi: u32,
+    /// Filename to prefill the "first page filename" field with: continues
+    /// the project's existing numbering when there is one.
+    pub suggested_first_filename: String,
+}
+
+#[derive(Deserialize)]
+pub struct PdfPreviewQuery {
+    pub page: u16,
+    pub dpi: Option<u32>,
+    pub grayscale: Option<bool>,
+}
+
+#[derive(Deserialize)]
+pub struct PdfTextQuery {
+    pub page: u16,
+}
+
+#[derive(Serialize)]
+pub struct PdfTextResponse {
+    pub page: u16,
+    pub text: String,
+    pub has_text: bool,
+}
+
+/// Ask for the names a given set of options would produce, without importing.
+/// Lets the dialog echo the first and last filename as the user types.
+#[derive(Deserialize)]
+pub struct PdfNamePreviewRequest {
+    pub source: String,
+    #[serde(default)]
+    pub first_page_filename: String,
+    #[serde(default)]
+    pub from_page: Option<u16>,
+    #[serde(default)]
+    pub to_page: Option<u16>,
+    #[serde(default)]
+    pub format: Option<crate::pdf::PdfImageFormat>,
+}
+
+#[derive(Serialize)]
+pub struct PdfNamePreviewResponse {
+    pub count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last: Option<String>,
+    /// Names that already exist in the project; non-empty means the import
+    /// would be refused.
+    pub conflicts: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct PdfImportRequest {
+    /// Filename of a source previously uploaded to `pages/sources/`.
+    pub source: String,
+    /// Inclusive, zero-based page range. Omitted means the whole document.
+    #[serde(default)]
+    pub from_page: Option<u16>,
+    #[serde(default)]
+    pub to_page: Option<u16>,
+    /// Filename for the first imported page, e.g. `side-437`.
+    pub first_page_filename: String,
+    #[serde(default)]
+    pub dpi: Option<u32>,
+    #[serde(default)]
+    pub format: Option<crate::pdf::PdfImageFormat>,
+    #[serde(default)]
+    pub grayscale: Option<bool>,
+    /// Also turn the PDF's text layer into hOCR as each page is rendered.
+    ///
+    /// Whole-page only: a page being imported has no crop and no hints yet, so
+    /// there is nothing to respect. Rerun it from Recognise once the book has
+    /// been through Crop and Hint.
+    #[serde(default)]
+    pub import_text: bool,
+    /// Insert position, mirroring [`IngestQuery`]. Both set is a bad request;
+    /// neither appends.
+    #[serde(default)]
+    pub after: Option<usize>,
+    #[serde(default)]
+    pub before: Option<usize>,
+}
+
+#[derive(Deserialize, Serialize, Clone)]
+pub struct PdfImportPageResult {
+    /// Zero-based page index within the source PDF.
+    pub pdf_page: u16,
+    pub scan: String,
+    pub success: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Progress of a PDF import.
+///
+/// A sibling of [`ScanJobStatus`] rather than a reuse of it: that type's
+/// `results` are OCR outcomes keyed by scan name, which says nothing about
+/// which PDF page a row came from.
+#[derive(Deserialize, Serialize, Clone)]
+pub struct PdfImportJobStatus {
+    pub source: String,
+    pub total_pages: usize,
+    pub processed_pages: usize,
+    pub status: JobState,
+    pub results: Vec<PdfImportPageResult>,
+    pub error: Option<String>,
+}
+
+/// Returned with 409 when the requested names overlap existing scans.
+#[derive(Serialize)]
+pub struct PdfImportConflict {
+    pub error: String,
+    pub conflicts: Vec<String>,
 }
