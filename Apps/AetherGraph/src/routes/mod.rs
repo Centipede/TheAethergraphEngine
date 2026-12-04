@@ -96,6 +96,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/projects/{machine_name}/pages/append",                                 post(handlers_api::post_append_images).layer(DefaultBodyLimit::disable()))
         .route("/projects/{machine_name}/pages/insert",                                 post(handlers_api::post_append_images).layer(DefaultBodyLimit::disable()))
         .route("/projects/{machine_name}/pages/remove",                                 post(handlers_api::post_remove_images))
+        .route("/ocr/local/availability",                                               get(handlers_api::ocr_local_availability_get))
         .route("/pdf/availability",                                                     get(handlers_api_pdf::pdf_availability_get))
         .route("/projects/{machine_name}/pdf/sources",                                  get(handlers_api_pdf::pdf_sources_get).post(handlers_api_pdf::pdf_source_post).layer(DefaultBodyLimit::disable()))
         .route("/projects/{machine_name}/pdf/sources/{name}",                           delete(handlers_api_pdf::pdf_source_delete))

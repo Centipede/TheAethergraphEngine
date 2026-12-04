@@ -135,6 +135,31 @@ Dropcaps and images are then reinserted as best as possible after receiving the 
 Select pages and send to Tesseract.
 Set up ocr services and command line tools in Settings.
 
+Recognition runs in one of two places, chosen in Settings and never mixed:
+
+- **Local Tesseract.** AetherGraph runs an installed `tesseract` itself, as a
+  straight command: `<binary> <image> stdout -l <language> <config>`. Settings
+  takes the binary (blank means whatever `tesseract` resolves to on the path)
+  and, optionally, a parameter file. With no parameter file AetherGraph writes
+  its own, asserting `tessedit_create_hocr 1`, `hocr_font_info 0` and
+  `user_defined_dpi 320` — the same three the microservice writes, so a page
+  recognised here and a page recognised there come back shaped alike.
+- **OCR microservice.** Pages go over HTTP to a server, with a second server
+  used only while the first is unreachable. This is the route for a machine
+  with more CPU than the one running AetherGraph.
+
+The choice is exclusive on purpose: a local run never quietly becomes a remote
+one, and a configured server is never bypassed. If the selected backend cannot
+be used the scan refuses and says why, rather than silently recognising
+somewhere else.
+
+Running Tesseract under Docker, podman, or anything else that is not a straight
+command is the microservice's business, not AetherGraph's. The microservice
+already generalises the invocation into a command template
+(`config_examples/tesseract_native.toml` and `tesseract_docker.toml`);
+duplicating that here would mean two places to configure one thing and no clear
+answer about which of them ran.
+
 ### Mode: Assist - intelligent editing
 
 A toolset for working on multiple pages at a time.

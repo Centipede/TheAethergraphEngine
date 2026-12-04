@@ -1,4 +1,4 @@
-use crate::app_settings::{AppSettings, OcrServerConfig};
+use crate::app_settings::{AppSettings, OcrBackend, OcrServerConfig};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, RwLock};
 use tokio::time::{Duration, interval};
@@ -25,10 +25,19 @@ pub fn spawn_poller(settings: Arc<RwLock<AppSettings>>, status: Arc<RwLock<OcrSe
         let mut ticker = interval(Duration::from_secs(POLL_INTERVAL_SECS));
         loop {
             ticker.tick().await;
-            let (s1, s2) = {
+            let (backend, s1, s2) = {
                 let s = settings.read().unwrap();
-                (s.ocr_server_1.clone(), s.ocr_server_2.clone())
+                (s.ocr_backend, s.ocr_server_1.clone(), s.ocr_server_2.clone())
             };
+
+            // While OCR runs locally the servers are nobody's business: polling
+            // them would open a socket a second to a machine this install has
+            // chosen not to use.
+            if backend == OcrBackend::Local {
+                *status.write().unwrap() = OcrServerStatus::default();
+                continue;
+            }
+
             let new_status = OcrServerStatus {
                 server_1: probe(s1).await,
                 server_2: probe(s2).await,

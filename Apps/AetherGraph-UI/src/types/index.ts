@@ -1,7 +1,7 @@
 export type { Page, PageDb, CropEdges, PixelRect, HintType, Hint, ZoomMode, ZoomRequest } from './page';
 export type { SectionHeadline, SubsectionType, SectionKind, Section, Headline, StructureDb } from './structure';
 export type { Project, FlowSchema, LayoutSchema, ColorSpecification } from './project';
-export type { OcrCommandFormat, OcrServer, OcrServerStatus, OcrSettingsUpdate, SettingsForm, SettingsStatus } from './settings';
+export type { OcrBackend, OcrLocalAvailability, OcrLocalSettings, OcrServer, OcrServerStatus, OcrSettingsUpdate, SettingsStatus } from './settings';
 export type { PdfImageFormat, PdfRenderBackend, PdfSettings, PdfAvailability, PdfSource, PdfProbePage, PdfProbe, PdfTextResponse, PdfNamePreview, PdfImportPageResult, PdfImportJobStatus, TextLayerKind } from './pdf';
 export { PDF_DPI_MIN, PDF_DPI_MAX } from './pdf';
 export type { PanelId, PanelVisibility } from './panels';

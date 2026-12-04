@@ -1,4 +1,4 @@
-use crate::app_settings::OcrCommandFormat;
+use crate::app_settings::{LocalTesseractSettings, OcrBackend};
 use crate::ocr_poll::ServerStatus;
 use serde::{Deserialize, Serialize};
 use crate::hocr_parser::{HocrBbox, AddBlockType, DetectionThresholds};
@@ -15,7 +15,11 @@ pub struct OcrSettingsUpdate {
     pub server_1: Option<OcrServerData>,
     #[serde(default)]
     pub server_2: Option<OcrServerData>,
-    pub command_format: OcrCommandFormat,
+    /// Which backend actually runs recognition.
+    #[serde(default)]
+    pub backend: OcrBackend,
+    #[serde(default)]
+    pub local: LocalTesseractSettings,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -36,10 +40,30 @@ pub struct SettingsResponse {
     pub perplexity_api_key_set: bool,
     pub ocr_server_1: Option<OcrServerData>,
     pub ocr_server_2: Option<OcrServerData>,
-    pub ocr_command_format: OcrCommandFormat,
+    pub ocr_backend: OcrBackend,
+    pub ocr_local: LocalTesseractSettings,
     pub ocr_server_1_status: ServerStatus,
     pub ocr_server_2_status: ServerStatus,
     pub pdf: crate::app_settings::PdfSettings,
+}
+
+/// Whether the configured local Tesseract can actually be run, so a missing
+/// install or a typo in the path shows up in Settings rather than on the first
+/// scan. The sibling of [`PdfAvailability`].
+#[derive(Serialize)]
+pub struct OcrLocalAvailability {
+    pub available: bool,
+    /// The binary that was probed, after defaulting to `tesseract`.
+    pub command: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// Where Tesseract keeps its language data, so it is clear where a missing
+    /// language pack would have to go.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tessdata_dir: Option<String>,
+    pub languages: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 

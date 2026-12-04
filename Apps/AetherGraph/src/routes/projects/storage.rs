@@ -167,7 +167,8 @@ pub fn read_settings(state: &AppState) -> SettingsResponse {
         perplexity_api_key_set: secrets.perplexity_is_set(),
         ocr_server_1: settings.ocr_server_1.as_ref().map(|s| OcrServerData { host: s.host.clone(), port: s.port }),
         ocr_server_2: settings.ocr_server_2.as_ref().map(|s| OcrServerData { host: s.host.clone(), port: s.port }),
-        ocr_command_format: settings.ocr_command_format.clone(),
+        ocr_backend: settings.ocr_backend,
+        ocr_local: settings.ocr_local.clone(),
         ocr_server_1_status: ocr_status.server_1.clone(),
         ocr_server_2_status: ocr_status.server_2.clone(),
         pdf: settings.pdf.clone(),
@@ -199,7 +200,8 @@ pub fn write_settings(state: &AppState, payload: &SettingsUpdate) -> std::io::Re
         let mut settings = state.settings.write().unwrap();
         settings.ocr_server_1 = ocr.server_1.as_ref().map(|s| OcrServerConfig { host: s.host.clone(), port: s.port });
         settings.ocr_server_2 = ocr.server_2.as_ref().map(|s| OcrServerConfig { host: s.host.clone(), port: s.port });
-        settings.ocr_command_format = ocr.command_format.clone();
+        settings.ocr_backend = ocr.backend;
+        settings.ocr_local = ocr.local.clone();
         crate::app_settings::save(&settings)?;
     }
 

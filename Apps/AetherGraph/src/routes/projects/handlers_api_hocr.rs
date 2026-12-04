@@ -12,7 +12,6 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use serde_json::json;
 use std::path::PathBuf;
-use crate::ocr_poll::ServerStatus;
 use serde::Serialize;
 // ── HELPERS ──────────────────────────────────────────────────────────
 
@@ -281,24 +280,19 @@ pub async fn carea_rescan(
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
     };
 
-    // 7. Send the resulting image bytes to ocr_client::ocr_image_hocr
-    // Pick the first online OCR server (priority 1 → 2)
-    let server = {
-        let settings = state.settings.read().unwrap();
-        let ocr_status = state.ocr_status.read().unwrap();
-        if matches!(ocr_status.server_1, ServerStatus::Online) {
-            settings.ocr_server_1.clone()
-        } else if matches!(ocr_status.server_2, ServerStatus::Online) {
-            settings.ocr_server_2.clone()
-        } else {
-            None
+    // 7. Recognise the resulting image with whichever backend Settings selects.
+    let target = match crate::ocr::resolve(&state) {
+        Ok(target) => target,
+        Err(e) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({"error": e})),
+            )
+                .into_response();
         }
     };
-    let Some(server_config) = server else {
-        return (StatusCode::SERVICE_UNAVAILABLE, "OCR server not configured").into_response();
-    };
 
-    let ocr_results = match crate::ocr_client::call_ocr_service(&server_config, vec![("rescan.png".to_string(), processed_bytes)], &payload.language).await {
+    let ocr_results = match crate::ocr::run(&target, vec![("rescan.png".to_string(), processed_bytes)], &payload.language).await {
         Ok(r) => r,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
     };
@@ -1186,24 +1180,20 @@ pub async fn word_rescan(
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
     };
 
-    // 6. Call OCR service
-    let server = {
-        let settings = state.settings.read().unwrap();
-        let ocr_status = state.ocr_status.read().unwrap();
-        if matches!(ocr_status.server_1, ServerStatus::Online) {
-            settings.ocr_server_1.clone()
-        } else if matches!(ocr_status.server_2, ServerStatus::Online) {
-            settings.ocr_server_2.clone()
-        } else {
-            None
+    // 6. Recognise with whichever backend Settings selects.
+    let target = match crate::ocr::resolve(&state) {
+        Ok(target) => target,
+        Err(e) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({"error": e})),
+            )
+                .into_response();
         }
     };
-    let Some(server_config) = server else {
-        return (StatusCode::SERVICE_UNAVAILABLE, "OCR server not configured").into_response();
-    };
 
-    let ocr_results = match crate::ocr_client::call_ocr_service(
-        &server_config,
+    let ocr_results = match crate::ocr::run(
+        &target,
         vec![("rescan.png".to_string(), processed_bytes)],
         &payload.language,
     )

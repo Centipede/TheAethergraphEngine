@@ -1,7 +1,6 @@
-use crate::ocr_poll::ServerStatus;
 use crate::routes::projects::forms::{
     CreateProject, IngestQuery, RemoveRequest, ScanConflict, ScanPageResult, ScanRequest,
-    SettingsUpdate, AutoAssistRequest, AutoBridgeRequest,
+    SettingsUpdate, AutoAssistRequest, AutoBridgeRequest, OcrLocalAvailability,
     ScanJobStatus, JobState, AgentFocusResponse,
 };
 use crate::routes::projects::models::{IMPORT_ORDER_GAP, Page, PageDb, StructureDb, HintType};
@@ -21,6 +20,25 @@ pub async fn settings_service_status_get(State(state): State<AppState>) -> impl 
 
 pub async fn settings_get(State(state): State<AppState>) -> impl IntoResponse {
     Json(storage::read_settings(&state))
+}
+
+/// Probe the configured local Tesseract, so a missing install or a mistyped
+/// path is visible in Settings instead of failing the first scan.
+///
+/// No `spawn_blocking`, unlike the PDFium probe: spawning a process is already
+/// asynchronous, and nothing here occupies a worker thread.
+pub async fn ocr_local_availability_get(State(state): State<AppState>) -> impl IntoResponse {
+    let settings = state.settings.read().unwrap().ocr_local.clone();
+    let probed = crate::ocr_local::availability(&settings).await;
+
+    Json(OcrLocalAvailability {
+        available: probed.available,
+        command: probed.command,
+        version: probed.version,
+        tessdata_dir: probed.tessdata_dir,
+        languages: probed.languages,
+        error: probed.error,
+    })
 }
 
 pub async fn settings_post(
@@ -377,7 +395,7 @@ async fn run_scan_job(
     pages: Vec<Page>,
     language: String,
     processing_settings: Option<crate::routes::projects::models::ProcessingSettings>,
-    server: crate::app_settings::OcrServerConfig,
+    target: crate::ocr::OcrTarget,
 ) {
     let projects_dir = state.projects_dir();
     let total_pages = pages.len();
@@ -445,8 +463,8 @@ async fn run_scan_job(
         };
 
         // Call OCR for THIS page
-        let ocr_result = crate::ocr_client::call_ocr_service(
-            &server,
+        let ocr_result = crate::ocr::run(
+            &target,
             vec![(page.scan.clone(), bytes)],
             &language,
         )
@@ -639,25 +657,16 @@ pub async fn scan_pages_post(
         }
     }
 
-    // Pick the first online OCR server (priority 1 → 2)
-    let server = {
-        let settings = state.settings.read().unwrap();
-        let ocr_status = state.ocr_status.read().unwrap();
-        if matches!(ocr_status.server_1, ServerStatus::Online) {
-            settings.ocr_server_1.clone()
-        } else if matches!(ocr_status.server_2, ServerStatus::Online) {
-            settings.ocr_server_2.clone()
-        } else {
-            None
+    // Whichever backend Settings says, resolved once for the whole job.
+    let target = match crate::ocr::resolve(&state) {
+        Ok(target) => target,
+        Err(e) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(serde_json::json!({"error": e})),
+            )
+                .into_response();
         }
-    };
-
-    let Some(server) = server else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({"error": "no OCR server available"})),
-        )
-            .into_response();
     };
 
     // Load project metadata to get processing settings
@@ -682,7 +691,7 @@ pub async fn scan_pages_post(
         pages,
         payload.language,
         processing_settings,
-        server,
+        target,
     ));
 
     // Store handle

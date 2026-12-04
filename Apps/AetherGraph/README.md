@@ -7,6 +7,26 @@ sudo apt update
 sudo apt install pkg-config libssl-dev
 ```
 
+### Tesseract, for local OCR (optional)
+
+Recognition runs either through a locally installed Tesseract or through the
+OCR microservice, whichever is chosen in Settings. Only the local route needs
+anything installed here; if you use the microservice, skip this.
+
+```bash
+sudo apt install tesseract-ocr
+sudo apt install tesseract-ocr-dan     # one package per language you scan
+```
+
+`tesseract --list-langs` shows what is installed and where the language data
+lives. Settings takes the path to the binary — leave it blank to use whatever
+`tesseract` resolves to on the path — and reports the version and the languages
+it found, so a missing install shows up there rather than on the first scan.
+
+AetherGraph runs Tesseract as a straight command. To run it under Docker, or on
+another machine, use the OCR microservice in `Apps/OcrMicroService/` and
+configure the invocation there.
+
 ### PDFium, for PDF import (optional)
 
 Importing pages from a PDF needs the PDFium shared library. Everything else
