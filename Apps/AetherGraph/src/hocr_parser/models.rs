@@ -241,9 +241,21 @@ pub struct FlowSchema {
     pub color: Option<ColorSpecification>,
 }
 
+/// A named recurring area of a page, such as a column or a margin.
+///
+/// `description` is the user's own prose account of where the area sits, written in
+/// the project Overview. It is what an agent reads to decide which layout a carea
+/// belongs to, so it is deliberately free text rather than coordinates: the geometric
+/// description of a layout has not been designed yet.
+///
+/// `description` is declared before `color` on purpose. `color` serialises as a
+/// sub-table inside `[[layouts]]`, and TOML rejects a plain value written after a
+/// table, so a scalar field added below it would fail to save the project.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LayoutSchema {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     pub color: Option<ColorSpecification>,
 }
 

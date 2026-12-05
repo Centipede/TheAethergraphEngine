@@ -4,7 +4,11 @@ use super::pages::{self, ResolveError};
 use crate::hocr_parser::{
     HocrBbox, HocrBlock, HocrBlockKind, HocrCarea, HocrLine, HocrPage, HocrWord,
 };
-use crate::routes::projects::models::{Author, EditorPalette, Page, Project};
+use crate::routes::projects::models::{
+    Author, CropEdges, EditorPalette, Page, PageDb, Project,
+};
+use crate::routes::projects::storage;
+use rmcp::handler::server::wrapper::Parameters;
 use time::Month;
 
 // ── HELPERS ──────────────────────────────────────────────────────────────────
@@ -614,7 +618,15 @@ fn page_view_echoes_both_page_names_and_keeps_scan_coordinates() {
         scan: "prolog-5.jpg".to_string(),
     };
 
-    let view = dto::page_view("other-project", &page_ref, false, &page, &[], false);
+    let view = dto::page_view(
+        "other-project",
+        &page_ref,
+        false,
+        &page,
+        CropEdges::default(),
+        &[],
+        false,
+    );
 
     assert_eq!(view.stem, "prolog-5");
     assert_eq!(view.name, "vi");
@@ -1034,10 +1046,12 @@ fn only_blocks_can_be_retyped_and_the_error_says_what_was_passed_instead() {
     )]);
 
     let err = hocr_edit::resolve_blocks(&page, &["block_1_1".to_string()])
+        .map(|_| ())
         .expect_err("a carea is not a block");
     assert!(err.contains("not a block"));
 
     let err = hocr_edit::resolve_blocks(&page, &["par_9_9".to_string()])
+        .map(|_| ())
         .expect_err("no such id");
     assert!(err.contains("No element"));
 }
@@ -1112,4 +1126,608 @@ fn a_books_own_numbering_in_front_of_a_title_still_scores_as_a_match() {
     let best = found.first().expect("the heading, numbered as the book sets it");
     assert_eq!(best.block_ids, vec!["par_1_1"]);
     assert!(best.score > 0.82, "a short prefix must not sink it: {}", best.score);
+}
+
+// ── LAYOUTS ──────────────────────────────────────────────────────────────────
+
+/// Minimal scratch projects directory, removed on drop.
+///
+/// Same shape as the one in `structure_sync::tests`: a dev-dependency on tempfile buys
+/// too little to be worth adding.
+struct Scratch(std::path::PathBuf);
+
+impl Scratch {
+    fn new(tag: &str) -> Self {
+        let mut path = std::env::temp_dir();
+        path.push(format!(
+            "aethergraph-mcp-{tag}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        Scratch(path)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn layout(name: &str, description: Option<&str>) -> crate::hocr_parser::LayoutSchema {
+    crate::hocr_parser::LayoutSchema {
+        name: name.to_string(),
+        description: description.map(|d| d.to_string()),
+        color: None,
+    }
+}
+
+/// A two-column page, neither column assigned to a layout yet.
+fn two_column_hocr() -> HocrPage {
+    hocr_page(vec![
+        carea("block_1_1", 100, 900, vec![paragraph("par_1_1", 200, 3, 60, 48.0)]),
+        carea("block_1_2", 1100, 1900, vec![paragraph("par_1_2", 200, 3, 60, 48.0)]),
+    ])
+}
+
+/// Write a one-page project to disk and return state pointed at it.
+///
+/// The page is written as `original.html`, so a tool that writes produces `edited.html`
+/// beside it and the two can be told apart.
+fn scratch_project(
+    scratch: &Scratch,
+    layouts: Vec<crate::hocr_parser::LayoutSchema>,
+    page: &HocrPage,
+) -> crate::state::AppState {
+    let projects_dir = scratch.0.clone();
+    let mut proj = project("book", "A Book");
+    proj.layouts = layouts;
+    storage::write_project(&projects_dir, "book", &proj).unwrap();
+
+    let db = PageDb {
+        pages: vec![Page {
+            index: 0,
+            name: "11".to_string(),
+            scan: "side-011.jpg".to_string(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let pagedb = storage::pagedb_path(&projects_dir, "book");
+    std::fs::create_dir_all(pagedb.parent().unwrap()).unwrap();
+    storage::save_page_db(&pagedb, &db).unwrap();
+
+    storage::save_hocr_original(&projects_dir, "book", "side-011.jpg", &page.to_hocr_html())
+        .unwrap();
+
+    crate::state::AppState::for_tests(projects_dir)
+}
+
+fn assignment(carea_id: &str, layout: &str) -> super::LayoutAssignment {
+    super::LayoutAssignment {
+        carea_id: carea_id.to_string(),
+        layout: layout.to_string(),
+    }
+}
+
+fn assign_args(assignments: Vec<super::LayoutAssignment>, reassign: Option<bool>) -> super::AssignLayoutsArgs {
+    super::AssignLayoutsArgs {
+        machine_name: "book".to_string(),
+        page: "side-011".to_string(),
+        assignments,
+        reassign,
+    }
+}
+
+/// The layout each carea carries, as it stands on disk.
+fn layouts_on_disk(state: &crate::state::AppState) -> Vec<Option<String>> {
+    let path = storage::hocr_active_path(&state.projects_dir, "book", "side-011").unwrap();
+    let html = std::fs::read_to_string(path).unwrap();
+    let page = crate::hocr_parser::parse(&html, crate::hocr_parser::ParserConfig::default())
+        .expect("the page we just wrote");
+    page.careas.into_iter().map(|c| c.layout).collect()
+}
+
+#[test]
+fn get_project_hands_the_agent_each_layouts_description() {
+    let mut proj = project("book", "A Book");
+    proj.layouts = vec![
+        layout("column1", Some("the left column of the text block")),
+        // Clearing the field in the UI leaves "" behind rather than removing the key.
+        layout("column2", Some("   ")),
+        layout("left_margin", None),
+    ];
+
+    let detail = dto::detail(proj, 1, 1);
+
+    assert_eq!(detail.layouts.len(), 3);
+    assert_eq!(detail.layouts[0].name, "column1");
+    assert_eq!(
+        detail.layouts[0].description.as_deref(),
+        Some("the left column of the text block")
+    );
+    assert_eq!(
+        detail.layouts[1].description, None,
+        "a blank description must look the same as none, or the agent treats whitespace \
+         as an area description"
+    );
+    assert_eq!(detail.layouts[2].description, None);
+}
+
+#[test]
+fn a_page_reports_its_crop_rectangle_so_position_is_judged_against_the_printed_page() {
+    let page = two_column_hocr();
+    let page_ref = pages::PageRef {
+        stem: "side-011".to_string(),
+        name: "11".to_string(),
+        scan: "side-011.jpg".to_string(),
+    };
+
+    let uncropped = dto::page_view(
+        "book",
+        &page_ref,
+        false,
+        &page,
+        CropEdges::default(),
+        &[],
+        false,
+    );
+    assert_eq!(
+        uncropped.crop, None,
+        "no crop set must stay distinguishable from a crop covering the whole scan"
+    );
+
+    let cropped = dto::page_view(
+        "book",
+        &page_ref,
+        false,
+        &page,
+        CropEdges { left: 50, top: 30, right: 100, bottom: 60 },
+        &[],
+        false,
+    );
+    assert_eq!(cropped.page_bbox, [0, 0, 2000, 3000]);
+    assert_eq!(
+        cropped.crop,
+        Some([50, 30, 1900, 2940]),
+        "insets must come back as absolute coordinates in the same space as the bboxes"
+    );
+}
+
+#[test]
+fn crop_insets_that_swallow_the_page_report_nothing_rather_than_an_inverted_rectangle() {
+    let page = two_column_hocr();
+    let page_ref = pages::PageRef {
+        stem: "side-011".to_string(),
+        name: "11".to_string(),
+        scan: "side-011.jpg".to_string(),
+    };
+
+    let view = dto::page_view(
+        "book",
+        &page_ref,
+        false,
+        &page,
+        CropEdges { left: 1500, top: 0, right: 1500, bottom: 0 },
+        &[],
+        false,
+    );
+
+    assert_eq!(view.crop, None);
+}
+
+#[tokio::test]
+async fn assigning_layouts_writes_them_onto_the_careas() {
+    let scratch = Scratch::new("assign");
+    let state = scratch_project(
+        &scratch,
+        vec![layout("column1", Some("left column")), layout("column2", Some("right column"))],
+        &two_column_hocr(),
+    );
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let result = mcp
+        .assign_layouts(Parameters(assign_args(
+            vec![
+                assignment("block_1_1", "column1"),
+                assignment("block_1_2", "column2"),
+            ],
+            None,
+        )))
+        .await
+        .expect("both careas match a layout")
+        .0;
+
+    assert!(result.changed);
+    assert_eq!(result.assigned.len(), 2);
+    assert!(result.skipped.is_empty());
+    assert!(
+        result.unassigned_carea_ids.is_empty(),
+        "a page with every carea assigned is finished"
+    );
+    assert_eq!(result.name, "11", "talk to the user in printed page numbers");
+    assert_eq!(
+        layouts_on_disk(&state),
+        vec![Some("column1".to_string()), Some("column2".to_string())]
+    );
+}
+
+#[tokio::test]
+async fn a_carea_left_undecided_comes_back_named_as_unassigned() {
+    let scratch = Scratch::new("partial");
+    let state = scratch_project(
+        &scratch,
+        vec![layout("column1", Some("left column"))],
+        &two_column_hocr(),
+    );
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let result = mcp
+        .assign_layouts(Parameters(assign_args(
+            vec![assignment("block_1_1", "column1")],
+            None,
+        )))
+        .await
+        .expect("assigning one carea is allowed")
+        .0;
+
+    assert!(result.changed);
+    assert_eq!(result.unassigned_carea_ids, vec!["block_1_2"]);
+    assert!(
+        result.warnings.iter().any(|w| w.contains("not finished")),
+        "the agent must be told the page is not done: {:?}",
+        result.warnings
+    );
+}
+
+#[tokio::test]
+async fn an_existing_layout_is_left_alone_by_default() {
+    // The user assigns layouts by hand too, so the default must not be able to undo
+    // their work. This is the test that matters most in this file.
+    let scratch = Scratch::new("keep");
+    let mut page = two_column_hocr();
+    page.careas[0].layout = Some("left_margin".to_string());
+    let state = scratch_project(
+        &scratch,
+        vec![
+            layout("column1", Some("left column")),
+            layout("left_margin", Some("marginal notes")),
+        ],
+        &page,
+    );
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let result = mcp
+        .assign_layouts(Parameters(assign_args(
+            vec![assignment("block_1_1", "column1")],
+            None,
+        )))
+        .await
+        .expect("a clash with an existing layout is reported, not refused")
+        .0;
+
+    assert!(!result.changed, "nothing may be written");
+    assert!(result.assigned.is_empty());
+    assert_eq!(result.skipped.len(), 1);
+    assert_eq!(result.skipped[0].carea_id, "block_1_1");
+    assert_eq!(result.skipped[0].kept, "left_margin");
+    assert_eq!(result.skipped[0].requested.as_deref(), Some("column1"));
+    assert_eq!(
+        layouts_on_disk(&state)[0],
+        Some("left_margin".to_string()),
+        "the user's own assignment must survive the run"
+    );
+}
+
+#[tokio::test]
+async fn reassign_replaces_an_existing_layout() {
+    let scratch = Scratch::new("reassign");
+    let mut page = two_column_hocr();
+    page.careas[0].layout = Some("left_margin".to_string());
+    let state = scratch_project(
+        &scratch,
+        vec![
+            layout("column1", Some("left column")),
+            layout("left_margin", Some("marginal notes")),
+        ],
+        &page,
+    );
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let result = mcp
+        .assign_layouts(Parameters(assign_args(
+            vec![assignment("block_1_1", "column1")],
+            Some(true),
+        )))
+        .await
+        .expect("the user asked for existing assignments to be changed")
+        .0;
+
+    assert!(result.changed);
+    assert!(result.skipped.is_empty());
+    assert_eq!(layouts_on_disk(&state)[0], Some("column1".to_string()));
+}
+
+#[tokio::test]
+async fn clearing_an_assigned_carea_also_needs_reassign() {
+    let scratch = Scratch::new("clear");
+    let mut page = two_column_hocr();
+    page.careas[0].layout = Some("column1".to_string());
+    let state = scratch_project(
+        &scratch,
+        vec![layout("column1", Some("left column"))],
+        &page,
+    );
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let kept = mcp
+        .assign_layouts(Parameters(assign_args(
+            vec![assignment("block_1_1", "")],
+            None,
+        )))
+        .await
+        .expect("clearing is reported like any other clash")
+        .0;
+
+    assert!(!kept.changed, "clearing is a change like any other");
+    assert_eq!(kept.skipped.len(), 1);
+    assert_eq!(kept.skipped[0].requested, None);
+    assert_eq!(layouts_on_disk(&state)[0], Some("column1".to_string()));
+
+    let cleared = mcp
+        .assign_layouts(Parameters(assign_args(
+            vec![assignment("block_1_1", "")],
+            Some(true),
+        )))
+        .await
+        .expect("with reassign the clear goes through")
+        .0;
+
+    assert!(cleared.changed);
+    assert_eq!(cleared.assigned[0].layout, None);
+    assert_eq!(layouts_on_disk(&state)[0], None);
+}
+
+#[tokio::test]
+async fn assigning_the_layout_a_carea_already_has_writes_nothing() {
+    // A second pass over a page that is already right should look quiet, not contested:
+    // the carea is neither changed nor in the way.
+    let scratch = Scratch::new("noop");
+    let mut page = two_column_hocr();
+    page.careas[0].layout = Some("column1".to_string());
+    page.careas[1].layout = Some("column2".to_string());
+    let state = scratch_project(
+        &scratch,
+        vec![layout("column1", Some("left column")), layout("column2", Some("right column"))],
+        &page,
+    );
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let result = mcp
+        .assign_layouts(Parameters(assign_args(
+            vec![
+                assignment("block_1_1", "column1"),
+                assignment("block_1_2", "column2"),
+            ],
+            None,
+        )))
+        .await
+        .expect("re-stating what is already true is not an error")
+        .0;
+
+    assert!(!result.changed);
+    assert!(result.assigned.is_empty());
+    assert!(
+        result.skipped.is_empty(),
+        "asking for the layout a carea already has is not a clash"
+    );
+    assert!(result.unassigned_carea_ids.is_empty());
+    assert!(
+        !storage::hocr_edited_path(&state.projects_dir, "book", "side-011").exists(),
+        "a no-op must not create an edited copy, which would read as unsaved edits"
+    );
+}
+
+#[tokio::test]
+async fn an_invented_layout_name_is_refused_with_the_real_ones() {
+    let scratch = Scratch::new("badname");
+    let state = scratch_project(
+        &scratch,
+        vec![layout("column1", Some("left column")), layout("column2", Some("right column"))],
+        &two_column_hocr(),
+    );
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let err = mcp
+        .assign_layouts(Parameters(assign_args(
+            vec![assignment("block_1_1", "middle_column")],
+            None,
+        )))
+        .await
+        .map(|_| ())
+        .expect_err("layout names are the user's own and cannot be invented");
+
+    let message = err.message.to_string();
+    assert!(message.contains("middle_column"), "{message}");
+    assert!(message.contains("column1"), "name the real ones: {message}");
+    assert!(message.contains("column2"), "{message}");
+    assert_eq!(
+        layouts_on_disk(&state),
+        vec![None, None],
+        "a refused call must change nothing"
+    );
+}
+
+#[tokio::test]
+async fn one_bad_carea_id_leaves_the_whole_page_untouched() {
+    let scratch = Scratch::new("badid");
+    let state = scratch_project(
+        &scratch,
+        vec![layout("column1", Some("left column")), layout("column2", Some("right column"))],
+        &two_column_hocr(),
+    );
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let err = mcp
+        .assign_layouts(Parameters(assign_args(
+            vec![
+                assignment("block_1_1", "column1"),
+                assignment("block_9_9", "column2"),
+            ],
+            None,
+        )))
+        .await
+        .map(|_| ())
+        .expect_err("an id that is not on the page is the caller's mistake");
+
+    let message = err.message.to_string();
+    assert!(message.contains("block_9_9"), "name the offending id: {message}");
+    assert_eq!(
+        layouts_on_disk(&state),
+        vec![None, None],
+        "half a page assigned is worse than none"
+    );
+}
+
+#[tokio::test]
+async fn a_block_id_is_refused_as_not_being_a_carea() {
+    let scratch = Scratch::new("blockid");
+    let state = scratch_project(
+        &scratch,
+        vec![layout("column1", Some("left column"))],
+        &two_column_hocr(),
+    );
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let err = mcp
+        .assign_layouts(Parameters(assign_args(
+            vec![assignment("par_1_1", "column1")],
+            None,
+        )))
+        .await
+        .map(|_| ())
+        .expect_err("layouts belong to careas, not blocks");
+
+    let message = err.message.to_string();
+    assert!(message.contains("par_1_1"), "{message}");
+    assert!(message.contains("not a carea"), "{message}");
+}
+
+#[tokio::test]
+async fn the_same_carea_twice_is_refused_as_ambiguous() {
+    let scratch = Scratch::new("dup");
+    let state = scratch_project(
+        &scratch,
+        vec![layout("column1", Some("left column")), layout("column2", Some("right column"))],
+        &two_column_hocr(),
+    );
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let err = mcp
+        .assign_layouts(Parameters(assign_args(
+            vec![
+                assignment("block_1_1", "column1"),
+                assignment("block_1_1", "column2"),
+            ],
+            None,
+        )))
+        .await
+        .map(|_| ())
+        .expect_err("two layouts for one carea has no obvious winner");
+
+    assert!(err.message.to_string().contains("block_1_1"));
+    assert_eq!(layouts_on_disk(&state), vec![None, None]);
+}
+
+#[tokio::test]
+async fn a_project_without_layouts_sends_the_agent_back_to_the_user() {
+    let scratch = Scratch::new("nolayouts");
+    let state = scratch_project(&scratch, vec![], &two_column_hocr());
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let err = mcp
+        .assign_layouts(Parameters(assign_args(
+            vec![assignment("block_1_1", "column1")],
+            None,
+        )))
+        .await
+        .map(|_| ())
+        .expect_err("there is nothing to assign careas to");
+
+    let message = err.message.to_string();
+    assert!(message.contains("no layouts"), "{message}");
+    assert!(
+        message.contains("Overview"),
+        "say where the user sets them up: {message}"
+    );
+}
+
+#[tokio::test]
+async fn assigning_a_page_points_the_users_view_at_it() {
+    let scratch = Scratch::new("focus");
+    let state = scratch_project(
+        &scratch,
+        vec![layout("column1", Some("left column"))],
+        &two_column_hocr(),
+    );
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let result = mcp
+        .assign_layouts(Parameters(assign_args(
+            vec![assignment("block_1_1", "column1")],
+            None,
+        )))
+        .await
+        .expect("one carea assigned")
+        .0;
+
+    let focus = state.agent_focus.read().unwrap().clone().expect("a focus was set");
+    assert_eq!(focus.stem, "side-011");
+    assert_eq!(
+        focus.mode, "assist",
+        "assist is the mode built for layout work across pages"
+    );
+    assert_eq!(result.folio_url, "/projects/book/folios/assist/side-011");
+}
+
+#[test]
+fn a_layout_description_survives_a_toml_round_trip() {
+    // project.toml is TOML, where a plain value may not follow a table inside the same
+    // [[layouts]] entry. Declaring description after color would serialise but fail to
+    // write, so this guards the field order rather than the serde attributes.
+    let mut proj = project("book", "A Book");
+    proj.layouts = vec![
+        layout("column1", Some("the left column of the text block")),
+        layout("column2", None),
+    ];
+
+    let text = toml::to_string(&proj).expect("a project with described layouts must save");
+    let back: Project = toml::from_str(&text).expect("and load again");
+
+    assert_eq!(
+        back.layouts[0].description.as_deref(),
+        Some("the left column of the text block")
+    );
+    assert_eq!(back.layouts[1].description, None);
+}
+
+#[test]
+fn a_project_toml_written_before_descriptions_existed_still_loads() {
+    let text = "\
+name = \"A Book\"
+machine_name = \"book\"
+
+[[layouts]]
+name = \"column1\"
+
+[layouts.color]
+base_color = \"#ff0000\"
+";
+
+    let proj: Project = toml::from_str(text).expect("old projects must keep opening");
+
+    assert_eq!(proj.layouts[0].name, "column1");
+    assert_eq!(proj.layouts[0].description, None);
 }

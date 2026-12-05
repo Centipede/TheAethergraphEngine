@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 ## Unreleased
 
 ### Features
+- **Layout descriptions and MCP-assisted assignment**: Each named layout now carries a
+  prose description, written in the project Overview, saying which area of the page it
+  occupies. A new MCP tool, `assign_layouts`, lets an agent read those descriptions,
+  look at a page's CAREA boxes and assign them, working through a range of pages one at
+  a time with the user's view following along. CAREAs that already have a layout are
+  left untouched unless the user has asked for existing assignments to be changed, so an
+  agent run cannot quietly undo hand-assigned work, and the agent stops at the first
+  page whose CAREAs need fixing by hand rather than guessing. `get_page` also reports
+  the page's crop rectangle, so positions are judged against the printed page rather
+  than the raw scan.
 - **Local Tesseract OCR**: Recognition can now run against a locally installed
   `tesseract` instead of the OCR microservice, chosen in Settings. Takes the
   path to the binary and, optionally, a Tesseract parameter file to use in place

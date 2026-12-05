@@ -171,7 +171,27 @@ Tools:
 These are essential to get out of the way before manually editing single pages.
 
 Go to Overview to set up the book's layouts and flows.
-Note: These have not been planned yet.
+
+#### Layouts: described in prose, assigned over MCP
+
+2026-12-05: Each layout now carries a **description** alongside its name, written by
+the user in the project Overview: plain prose saying which area of the page the layout
+occupies. Assigning CAREAs to layouts is done by an agent over the MCP server, which
+reads those descriptions, looks at the page's CAREA boxes, and assigns them one page at
+a time while this screen follows along. The agent leaves CAREAs that already have a
+layout alone unless told otherwise, so the user and the agent can ping-pong through a
+book. When a page cannot be assigned — usually because one CAREA has grabbed a margin
+and a column at once — the agent stops there and shows the page in Edit mode rather than
+guessing.
+
+This replaces, for now, the planned JSON description of where a layout sits
+horizontally and vertically. Prose plus an agent's judgement is far cheaper to build,
+and the point of doing it this way first is to find out how far it gets us before
+committing to a geometric system.
+
+Still unplanned: the geometric layout description and the UI tools to adjust it, and the
+same treatment for flows, which are harder and will need more user interaction. The
+*Auto-assign layout* button is a stub, left in place for that later system.
 
 ### Mode: Edit - manual editing
 

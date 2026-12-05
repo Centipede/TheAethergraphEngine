@@ -19,6 +19,12 @@ export interface FlowSchema {
 
 export interface LayoutSchema {
     name: string;
+    /**
+     * Prose account of which area of the page this layout occupies, written by the
+     * user. It is what the MCP agent reads to decide which layout a CAREA belongs to,
+     * so it is free text rather than coordinates.
+     */
+    description?: string | null;
     color?: ColorSpecification;
 }
 

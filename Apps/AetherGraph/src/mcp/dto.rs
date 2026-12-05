@@ -20,7 +20,7 @@ use crate::hocr_parser::{HocrBlockMetrics, HocrCarea, HocrPage};
 use crate::mcp::features::{self, BlockFeatures, PageStats};
 use crate::mcp::headings::{self, Candidate};
 use crate::mcp::pages::PageRef;
-use crate::routes::projects::models::Project;
+use crate::routes::projects::models::{CropEdges, Project};
 
 // ── PROJECTS ─────────────────────────────────────────────────────────────────
 
@@ -53,6 +53,20 @@ pub struct ProjectList {
     pub projects: Vec<ProjectSummary>,
 }
 
+/// A layout: a named area of a page that recurs throughout the book, such as a column
+/// or a margin. Every carea belongs to one.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct LayoutView {
+    /// The layout's name, which is also its identity. Pass this exact string when
+    /// assigning a carea to it; the names are the user's own and cannot be invented.
+    pub name: String,
+    /// The user's own prose description of where on the page this area sits, written by
+    /// them in the project Overview. This is what to match a carea's bbox against.
+    /// `null` means they have not described it yet — ask them to, rather than guessing
+    /// from the name.
+    pub description: Option<String>,
+}
+
 /// One project in detail, including the flows and layouts it declares.
 #[derive(serde::Serialize, schemars::JsonSchema)]
 pub struct ProjectDetail {
@@ -62,8 +76,8 @@ pub struct ProjectDetail {
     /// reading stream through the book: body text, footnotes and callouts are separate
     /// flows, so a footnote does not interrupt the sentence it hangs off.
     pub flows: Vec<String>,
-    /// Names of the layouts defined for this project.
-    pub layouts: Vec<String>,
+    /// The layouts defined for this project, with the user's description of each.
+    pub layouts: Vec<LayoutView>,
     /// Total number of pages registered for this project.
     pub page_count: usize,
     /// How many of those pages have been OCR'd and so have hOCR to inspect. Pages
@@ -116,7 +130,14 @@ pub fn summarise(projects: Vec<Project>) -> ProjectList {
 
 pub fn detail(project: Project, page_count: usize, pages_with_hocr: usize) -> ProjectDetail {
     let flows = project.flows.iter().map(|f| f.name.clone()).collect();
-    let layouts = project.layouts.iter().map(|l| l.name.clone()).collect();
+    let layouts = project
+        .layouts
+        .iter()
+        .map(|l| LayoutView {
+            name: l.name.clone(),
+            description: non_empty(l.description.clone()),
+        })
+        .collect();
     ProjectDetail {
         summary: summarise_one(project),
         flows,
@@ -284,8 +305,21 @@ pub struct PageView {
     pub name: String,
     pub scan: String,
     pub has_unsaved_edits: bool,
-    /// The page's own bounding box `[left, top, right, bottom]` in scan pixels.
+    /// The page's own bounding box `[left, top, right, bottom]` in scan pixels. This is
+    /// the whole scan, including anything outside the printed page, so judge positions
+    /// against `crop` instead whenever there is one.
     pub page_bbox: [i32; 4],
+    /// The user's crop rectangle `[left, top, right, bottom]` in scan pixels: the part
+    /// of the scan that holds the printed page, with scanning edges and neighbouring
+    /// page excluded. `null` when no crop is set, in which case `page_bbox` is the best
+    /// frame available.
+    ///
+    /// Cropping does not move anything: the area outside it is whitened before OCR, so
+    /// the scan keeps its full size and every coordinate here stays in scan pixels. That
+    /// is why this matters — "in the left margin" or "the left-hand column" is a
+    /// statement about the printed page, and measuring it against `page_bbox` on a scan
+    /// with wide edges puts every box further right than it really is.
+    pub crop: Option<[i32; 4]>,
     /// Median baseline-to-baseline distance of this page's body text, in scan pixels.
     /// The reference that `rel_leading` and `gap_above` are measured in.
     pub body_leading: Option<f32>,
@@ -368,12 +402,42 @@ fn carea_view(
     }
 }
 
+/// Turn the crop insets into an absolute rectangle in the page's own coordinate space.
+///
+/// `CropEdges` measures inwards from each edge of the scan, which is awkward to compare
+/// against a carea bbox, so hand the agent plain coordinates in the space the bboxes are
+/// already in. The hOCR page bbox is the scan's own frame: cropping whitens rather than
+/// trims, so the image Tesseract saw kept the scan's dimensions.
+///
+/// An uncropped page reports `None` rather than a rectangle equal to the whole scan, so
+/// "the user has not cropped this" stays distinguishable from "the crop happens to be
+/// the whole scan".
+fn crop_rect(page_bbox: [i32; 4], crop: CropEdges) -> Option<[i32; 4]> {
+    if crop.left == 0 && crop.top == 0 && crop.right == 0 && crop.bottom == 0 {
+        return None;
+    }
+    let [left, top, right, bottom] = page_bbox;
+    let rect = [
+        left + crop.left as i32,
+        top + crop.top as i32,
+        right - crop.right as i32,
+        bottom - crop.bottom as i32,
+    ];
+    // Insets that meet or cross leave no page to describe; say nothing rather than hand
+    // back an inverted rectangle an agent would reason from.
+    if rect[0] >= rect[2] || rect[1] >= rect[3] {
+        return None;
+    }
+    Some(rect)
+}
+
 /// Build the agent-facing view of a parsed page.
 pub fn page_view(
     machine_name: &str,
     page_ref: &PageRef,
     has_unsaved_edits: bool,
     page: &HocrPage,
+    crop_edges: CropEdges,
     neighbours: &[HocrPage],
     include_lines: bool,
 ) -> PageView {
@@ -387,6 +451,7 @@ pub fn page_view(
         scan: page_ref.scan.clone(),
         has_unsaved_edits,
         page_bbox: page.bbox.0,
+        crop: crop_rect(page.bbox.0, crop_edges),
         body_leading: stats.body_leading,
         median_line_height: stats.median_line_height,
         careas: page
@@ -482,6 +547,52 @@ pub struct HeadingSearch {
     pub searched: Vec<String>,
     /// One entry per target, in the order you gave them.
     pub results: Vec<TargetMatches>,
+}
+
+// ── LAYOUTS ──────────────────────────────────────────────────────────────────
+
+/// A carea that now carries a layout.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct AssignedLayout {
+    pub carea_id: String,
+    /// The layout it now has. `null` means the assignment was cleared.
+    pub layout: Option<String>,
+}
+
+/// A carea that was left alone because it already had a layout.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct SkippedLayout {
+    pub carea_id: String,
+    /// The layout it kept. Nothing was written for this carea.
+    pub kept: String,
+    /// What you asked for, which was not applied. `null` if you asked to clear it.
+    pub requested: Option<String>,
+}
+
+/// What `assign_layouts` did to the page.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct AssignLayoutsResult {
+    pub machine_name: String,
+    pub stem: String,
+    /// The page number as printed in the book.
+    pub name: String,
+    /// The careas that were changed, with the layout each now has.
+    pub assigned: Vec<AssignedLayout>,
+    /// The careas that already had a layout and were therefore left untouched. Empty
+    /// when you passed `reassign: true`. If this is not empty and you meant to replace
+    /// those layouts, ask the user before calling again with `reassign` — somebody chose
+    /// them, quite possibly by hand.
+    pub skipped: Vec<SkippedLayout>,
+    /// Careas on this page that still have no layout, by id. The page is only finished
+    /// when this is empty. A carea that stays here because no layout describes it is the
+    /// signal to stop: show the user the page in `edit` mode and ask them to rework it.
+    pub unassigned_carea_ids: Vec<String>,
+    /// False when nothing needed changing and no file was written.
+    pub changed: bool,
+    /// Anything the user should know about what just happened.
+    pub warnings: Vec<String>,
+    /// Where to look at the result in the user's browser.
+    pub folio_url: String,
 }
 
 /// What `mark_heading` did to the book.

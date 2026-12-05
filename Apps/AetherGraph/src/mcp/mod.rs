@@ -8,10 +8,16 @@
 //! Adding a tool means adding one `#[tool]` fn to the `impl AetherGraphMcp` block below.
 //!
 //! Almost everything here is read-only. The exceptions are `set_focus`/`release_focus`,
-//! which touch in-memory session state and never a book, and `mark_heading`, which is the
-//! one tool that edits a page. It writes through `hocr_edit`, the same path the REST
-//! handlers use, so there is no second way for an edit to reach the filesystem and
-//! nowhere else that could forget to reconcile the structure database.
+//! which touch in-memory session state and never a book, and `mark_heading` and
+//! `assign_layouts`, the two tools that edit a page. Both write through `hocr_edit`, the
+//! same path the REST handlers use, so there is no second way for an edit to reach the
+//! filesystem and nowhere else that could forget to reconcile the structure database.
+//!
+//! A tool that writes leaves anything the user has already decided alone by default.
+//! They correct by hand what an agent could not place, and a run whose default overwrote
+//! that would undo their work silently; a wrong value is much harder to find later than
+//! a missing one. `assign_layouts` therefore skips careas that already carry a layout
+//! unless explicitly told not to.
 
 pub mod dto;
 pub mod features;
@@ -146,6 +152,36 @@ pub struct MarkHeadingArgs {
     /// When given, the mark is refused if the blocks do not actually say that — a guard
     /// against ids that went stale earlier in the loop.
     pub expect_text: Option<String>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct LayoutAssignment {
+    /// The carea to assign, by id, as `get_page` reported it (`block_1_1`).
+    pub carea_id: String,
+    /// The name of one of the project's layouts, spelled exactly as `get_project` gave
+    /// it. The empty string means "no layout", which clears an assignment.
+    pub layout: String,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct AssignLayoutsArgs {
+    /// The project's `machine_name`.
+    pub machine_name: String,
+    /// The page to assign, by stem or printed name.
+    pub page: String,
+    /// What each carea on the page belongs to. Pass every carea you have decided about
+    /// in one call: a page's layout is a single decision, and the result then tells you
+    /// which careas you left undecided.
+    pub assignments: Vec<LayoutAssignment>,
+    /// Whether careas that already have a layout may be changed. Defaults to false,
+    /// which leaves every such carea exactly as it is and reports it as skipped.
+    ///
+    /// Only pass true when the user has said so. "Find the careas without layouts and
+    /// assign them one" is the default; "assign layouts to all careas, including the
+    /// ones that already have one" is the only kind of request that warrants true. The
+    /// user assigns layouts by hand as well, and a run that overwrites their work
+    /// quietly is worse than one that does too little.
+    pub reassign: Option<bool>,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -453,6 +489,7 @@ impl AetherGraphMcp {
             &page_ref,
             unsaved,
             &parsed,
+            page.crop_edges,
             &neighbours,
             args.include_lines.unwrap_or(false),
         )))
@@ -874,6 +911,198 @@ impl AetherGraphMcp {
     }
 
     #[tool(
+        description = "Assign careas on one page to the project's layouts. A layout is a \
+                       named area that recurs through the book -- a column, a margin, a \
+                       page-wide band -- named by the user, who describes each one in \
+                       prose that get_project returns. Match a carea's bbox against those \
+                       descriptions, judging position against the page's crop rectangle \
+                       rather than the whole scan, and pass every carea you have decided \
+                       about in one call. CAREAS THAT ALREADY HAVE A LAYOUT ARE LEFT \
+                       ALONE unless you pass reassign true, which you should only do if \
+                       the user has asked for existing assignments to be changed: they \
+                       assign layouts by hand too, and this tool must not quietly undo \
+                       that. The result lists the careas still without a layout; the page \
+                       is only finished when that list is empty. Do not guess at a carea \
+                       no layout describes -- that usually means the scan is at fault, \
+                       with one box holding both a margin and a column, so stop, show the \
+                       user the page with set_focus in edit mode, and ask them to rework \
+                       it. This tool writes the page's edited hOCR, so has_unsaved_edits \
+                       reads true for that page from then on."
+    )]
+    async fn assign_layouts(
+        &self,
+        Parameters(args): Parameters<AssignLayoutsArgs>,
+    ) -> Result<Json<dto::AssignLayoutsResult>, McpError> {
+        if args.assignments.is_empty() {
+            return Err(McpError::invalid_params(
+                "No assignments given. Pass one entry per carea you have decided about."
+                    .to_string(),
+                None,
+            ));
+        }
+
+        let project = self.project(&args.machine_name)?;
+        if project.layouts.is_empty() {
+            return Err(McpError::invalid_params(
+                format!(
+                    "Project '{}' declares no layouts, so there is nothing to assign \
+                     careas to. Layouts are the user's own naming system for the \
+                     recurring areas of their book; ask them to set them up in the \
+                     project Overview, with a description of each, before assigning any.",
+                    args.machine_name
+                ),
+                None,
+            ));
+        }
+        let known: Vec<&str> = project.layouts.iter().map(|l| l.name.as_str()).collect();
+
+        // Validate every name and id before touching the page, so a single bad entry
+        // cannot leave half a page assigned.
+        let mut seen: Vec<&str> = Vec::with_capacity(args.assignments.len());
+        for a in &args.assignments {
+            let wanted = a.layout.trim();
+            if !wanted.is_empty() && !known.contains(&wanted) {
+                return Err(McpError::invalid_params(
+                    format!(
+                        "'{}' is not a layout in this project, and nothing was changed. \
+                         The layouts are: {}. The names are the user's own and cannot be \
+                         invented; if none of them describes this carea, say so rather \
+                         than inventing one.",
+                        a.layout,
+                        known.join(", ")
+                    ),
+                    None,
+                ));
+            }
+            if seen.contains(&a.carea_id.as_str()) {
+                return Err(McpError::invalid_params(
+                    format!(
+                        "Carea '{}' appears twice in assignments, so it is unclear which \
+                         layout you meant. Nothing was changed.",
+                        a.carea_id
+                    ),
+                    None,
+                ));
+            }
+            seen.push(a.carea_id.as_str());
+        }
+
+        let (page_ref, _page) = self.resolve(&args.machine_name, &args.page)?;
+
+        // Move the user's view first, so they watch the page change. Assist is the mode
+        // built for layout work across pages. A view that will not move is no reason to
+        // refuse the edit.
+        let _ = self.focus_on(&args.machine_name, &page_ref.stem, "assist");
+
+        let mut parsed = self.parse_page(&args.machine_name, &page_ref.stem)?;
+
+        let mut resolved = Vec::with_capacity(args.assignments.len());
+        for a in &args.assignments {
+            let idx = hocr_edit::resolve_carea(&parsed, &a.carea_id).map_err(|e| {
+                McpError::invalid_params(
+                    format!(
+                        "{e} Nothing was changed. Carea ids come from get_page for this \
+                         page; they change when careas are merged or split."
+                    ),
+                    None,
+                )
+            })?;
+            resolved.push((idx, a));
+        }
+
+        let reassign = args.reassign.unwrap_or(false);
+        let mut assigned: Vec<dto::AssignedLayout> = Vec::new();
+        let mut skipped: Vec<dto::SkippedLayout> = Vec::new();
+
+        for (idx, a) in resolved {
+            let wanted = Some(a.layout.trim().to_string()).filter(|l| !l.is_empty());
+            let current = parsed.careas[idx]
+                .layout
+                .clone()
+                .filter(|l| !l.trim().is_empty());
+
+            // Asking for the layout a carea already has is a no-op either way, so it is
+            // neither a change nor a conflict worth reporting. A re-run over a page that
+            // is already right should look quiet, not contested.
+            if current == wanted {
+                continue;
+            }
+
+            if let Some(kept) = &current {
+                if !reassign {
+                    skipped.push(dto::SkippedLayout {
+                        carea_id: a.carea_id.clone(),
+                        kept: kept.clone(),
+                        requested: wanted,
+                    });
+                    continue;
+                }
+            }
+
+            parsed.change_carea_layout(idx, wanted.clone());
+            assigned.push(dto::AssignedLayout {
+                carea_id: a.carea_id.clone(),
+                layout: wanted,
+            });
+        }
+
+        let unassigned_carea_ids: Vec<String> = parsed
+            .careas
+            .iter()
+            .filter(|c| c.layout.as_ref().map_or(true, |l| l.trim().is_empty()))
+            .map(|c| c.id.clone())
+            .collect();
+
+        let mut warnings = Vec::new();
+        if !skipped.is_empty() {
+            warnings.push(format!(
+                "{} carea(s) already had a layout and were left as they are. Somebody \
+                 chose those, quite possibly the user by hand. Ask before calling again \
+                 with reassign true.",
+                skipped.len()
+            ));
+        }
+        if !unassigned_carea_ids.is_empty() {
+            warnings.push(format!(
+                "Page '{}' still has carea(s) with no layout: {}. The page is not \
+                 finished. If no layout describes one of them, the scan is usually at \
+                 fault -- stop here, show the user this page in edit mode, and ask them \
+                 to rework it rather than guessing.",
+                page_ref.name,
+                unassigned_carea_ids.join(", ")
+            ));
+        }
+
+        let changed = !assigned.is_empty();
+        if !changed {
+            warnings.push(
+                "Nothing needed changing, so the page was not written.".to_string(),
+            );
+        } else {
+            parsed.page_id = page_ref.stem.clone();
+            hocr_edit::persist(
+                &parsed,
+                &self.state.projects_dir,
+                &args.machine_name,
+                &page_ref.stem,
+            )
+            .map_err(|e| McpError::internal_error(e, None))?;
+        }
+
+        Ok(Json(dto::AssignLayoutsResult {
+            machine_name: args.machine_name.clone(),
+            stem: page_ref.stem.clone(),
+            name: page_ref.name.clone(),
+            assigned,
+            skipped,
+            unassigned_carea_ids,
+            changed,
+            warnings,
+            folio_url: Self::folio_url(&args.machine_name, "assist", &page_ref.stem),
+        }))
+    }
+
+    #[tool(
         description = "Stop steering the user's browser and clear the 'agent is driving' \
                        indicator. Call this when you have finished a run of page work."
     )]
@@ -976,7 +1205,46 @@ impl ServerHandler for AetherGraphMcp {
                  Keep a list of the entries you could not place, with the reason for \
                  each, and give the user that list at the end: an honest miss list is \
                  worth more than a guess, because a wrong heading is harder to find \
-                 later than a missing one."
+                 later than a missing one.\n\n\
+                 Assigning layouts to a range of pages goes like this. A layout is a \
+                 named area that recurs through the book -- a column, a margin, a \
+                 page-wide band. The names are the user's own system, decided by looking \
+                 through the physical book, and get_project returns each one with the \
+                 user's prose description of where it sits. That description is what you \
+                 match careas against. If a layout has no description, or one too vague \
+                 to tell its area from another's, ask the user to write it in the \
+                 project Overview before you start; do not infer an area from a name.\n\n\
+                 Judge a carea's position against the page's crop rectangle, which \
+                 get_page returns as `crop`, and not against page_bbox: the crop is the \
+                 printed page, while page_bbox includes the scanning edges. Printed page \
+                 names very typically run even for left-hand pages and odd for \
+                 right-hand ones, so a description that treats the two sides \
+                 differently can be applied from the printed name -- but it is a \
+                 convention, not a guarantee, so say which way you are reading it and \
+                 let the user correct you.\n\n\
+                 Before starting, settle one thing with the user and say it back: \
+                 whether careas that already have a layout may be changed. 'Find the \
+                 careas without layouts and assign them one' means leaving them alone, \
+                 which is what assign_layouts does by default. Only a request as \
+                 explicit as 'assign layouts to all careas, including the ones that \
+                 already have one' warrants reassign true. The user assigns layouts by \
+                 hand as well, and overwriting their work quietly is worse than doing \
+                 too little.\n\n\
+                 Then, for each page in order: set_focus on it, get_page, decide which \
+                 layout each carea belongs to, looking at anything ambiguous with \
+                 get_block_image first, and call assign_layouts once with every carea \
+                 you have decided about. The result lists the careas still without a \
+                 layout; the page is done only when that list is empty.\n\n\
+                 Stop at the first page you cannot finish. Scans are imperfect, and the \
+                 usual reason a carea fits no layout is that the box itself is wrong -- \
+                 one carea holding both a margin and a column, or text from two columns \
+                 at once. No layout describes that, and a guess would be worse than \
+                 stopping. Do not skip the page and carry on either. Call set_focus on \
+                 it in edit mode so the user is looking straight at the problem, name \
+                 the carea and say what is wrong with it, and ask them to rework it by \
+                 hand -- sometimes that means deleting the page and rescanning it under \
+                 controlled conditions. Wait for them, then resume from that page. \
+                 Working this way the two of you can ping-pong through a book."
                     .to_string(),
             )
     }

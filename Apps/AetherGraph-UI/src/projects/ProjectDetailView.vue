@@ -340,12 +340,21 @@
             <div v-if="mode === 'view'">
               <h4 class="sub-heading">Layouts</h4>
               <ul v-if="project.layouts.length > 0" class="schema-list">
-                <li v-for="layout in project.layouts" :key="layout.name">
-                  <span
-                    class="color-swatch"
-                    :style="{ backgroundColor: getEffectiveColor(layout.color) }"
-                  ></span>
-                  {{ layout.name }}
+                <li v-for="layout in project.layouts" :key="layout.name" class="schema-item">
+                  <div class="schema-item-head">
+                    <span
+                      class="color-swatch"
+                      :style="{ backgroundColor: getEffectiveColor(layout.color) }"
+                    ></span>
+                    {{ layout.name }}
+                  </div>
+                  <p v-if="layout.description?.trim()" class="schema-item-description">
+                    {{ layout.description }}
+                  </p>
+                  <p v-else class="schema-item-description muted">
+                    Not described yet — the agent cannot place CAREAs in this layout
+                    until it is.
+                  </p>
                 </li>
               </ul>
               <p v-else class="muted">No layouts defined.</p>
@@ -392,6 +401,12 @@
                       ×
                     </button>
                   </div>
+                  <textarea
+                    v-model="layout.description"
+                    class="schema-description"
+                    rows="2"
+                    placeholder="Where is this area on the page? e.g. the left-hand column of the text block, from the left margin to the gutter."
+                  ></textarea>
                   <div v-if="layout.color" class="color-details">
                     <div class="shift-group">
                       <label>Hue</label>
@@ -599,6 +614,7 @@ function addLayout(): void {
   const base = draft.value.editor_palette.careaOverlayColor;
   draft.value.layouts.push({
     name: '',
+    description: '',
     color: {
       base_color: base,
       hue_shift: 0,
@@ -660,6 +676,7 @@ function copyProject(source: Project): Project {
     editor_palette: palette,
     layouts: source.layouts.map(layout => ({
       ...layout,
+      description: layout.description ?? '',
       color: layout.color ? {
         base_color: layout.color.base_color || undefined,
         hue_shift: layout.color.hue_shift || 0,
@@ -982,10 +999,45 @@ h2 {
   border: 1px solid rgba(0, 0, 0, 0.1);
 }
 
+/* Layouts carry a description, so their rows stack instead of sitting on one line. */
+.schema-list li.schema-item {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.25rem;
+}
+
+.schema-item-head {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.schema-item-description {
+  margin: 0;
+  padding-left: 2rem;
+  font-size: 0.875rem;
+  line-height: 1.4;
+}
+
 .schema-edit-list {
   display: grid;
   gap: 0.75rem;
   margin-bottom: 1rem;
+}
+
+.schema-description {
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 0.375rem;
+  padding: 0.5rem;
+  font: inherit;
+  font-size: 0.875rem;
+  line-height: 1.4;
+  resize: vertical;
+  color: var(--color-text);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 0.375rem;
 }
 
 .schema-row {

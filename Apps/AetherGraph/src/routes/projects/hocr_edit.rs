@@ -36,6 +36,20 @@ pub fn resolve_blocks(page: &HocrPage, ids: &[String]) -> Result<Vec<(usize, usi
     Ok(out)
 }
 
+/// Resolve a carea id to its index, rejecting anything that is not a carea.
+///
+/// Like [`resolve_blocks`], the error names the id and says what it actually is, because
+/// the caller is often an agent working from ids it read a moment ago.
+pub fn resolve_carea(page: &HocrPage, id: &str) -> Result<usize, String> {
+    match crate::hocr_parser::find_node(page, id) {
+        Some(HocrPath::Carea { carea }) => Ok(carea),
+        Some(_) => Err(format!(
+            "'{id}' is not a carea. Careas are the content areas of a page, with ids              like block_1_1; blocks (par_1_7), lines (line_1_4) and words cannot carry              a layout."
+        )),
+        None => Err(format!("No element '{id}' on this page.")),
+    }
+}
+
 /// Merge the given blocks into the first of them, if there is more than one, and set the
 /// surviving block's kind. Returns the surviving block's id.
 ///
