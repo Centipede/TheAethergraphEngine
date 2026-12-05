@@ -1526,7 +1526,7 @@ async fn assigning_the_layout_a_carea_already_has_writes_nothing() {
     assert!(result.unassigned_carea_ids.is_empty());
     assert!(
         !storage::hocr_edited_path(&state.projects_dir, "book", "side-011").exists(),
-        "a no-op must not create an edited copy, which would read as unsaved edits"
+        "a no-op must not create an edited copy, which would make the page read as edited"
     );
 }
 
@@ -1730,4 +1730,40 @@ base_color = \"#ff0000\"
 
     assert_eq!(proj.layouts[0].name, "column1");
     assert_eq!(proj.layouts[0].description, None);
+}
+
+#[test]
+fn has_edits_is_about_differing_from_the_ocr_output_not_about_being_unwritten() {
+    // Both files it compares are on disk. The name used to say "unsaved", which this
+    // pins as wrong: nothing here is pending, and an edited copy identical to the
+    // original counts as no edits at all.
+    let scratch = Scratch::new("hasedits");
+    let state = scratch_project(
+        &scratch,
+        vec![layout("col1", Some("left column"))],
+        &two_column_hocr(),
+    );
+    let dir = &state.projects_dir;
+
+    assert!(
+        !storage::has_edits(dir, "book", "side-011.jpg"),
+        "a page straight out of OCR has no edits"
+    );
+
+    let original =
+        std::fs::read_to_string(storage::hocr_original_path(dir, "book", "side-011.jpg")).unwrap();
+    storage::save_hocr_edited(dir, "book", "side-011.jpg", &original).unwrap();
+    assert!(
+        !storage::has_edits(dir, "book", "side-011.jpg"),
+        "an edited copy identical to the original is not an edit, which is what makes \
+         restoring a page clear the flag"
+    );
+
+    let changed = original.replace("bbox 1100 200 1900 360", "bbox 1100 200 1900 400");
+    assert_ne!(changed, original, "the fixture must actually differ");
+    storage::save_hocr_edited(dir, "book", "side-011.jpg", &changed).unwrap();
+    assert!(
+        storage::has_edits(dir, "book", "side-011.jpg"),
+        "a page that differs from its OCR output has edits"
+    );
 }

@@ -164,8 +164,9 @@ pub struct PageSummary {
     /// Whether this page has been OCR'd. Without hOCR there are no blocks to inspect or
     /// retype, though `get_page_image` still works.
     pub has_hocr: bool,
-    /// Whether this page has edits that differ from the original OCR output.
-    pub has_unsaved_edits: bool,
+    /// Whether this page has been edited away from the OCR output. It does not mean
+    /// anything is unwritten: both versions are on disk, and this compares them.
+    pub has_edits: bool,
 }
 
 /// The pages of one project, in reading order.
@@ -304,7 +305,9 @@ pub struct PageView {
     /// The page number as printed in the book. A label, not a number.
     pub name: String,
     pub scan: String,
-    pub has_unsaved_edits: bool,
+    /// Whether this page has been edited away from the OCR output. It does not mean
+    /// anything is unwritten: both versions are on disk, and this compares them.
+    pub has_edits: bool,
     /// The page's own bounding box `[left, top, right, bottom]` in scan pixels. This is
     /// the whole scan, including anything outside the printed page, so judge positions
     /// against `crop` instead whenever there is one.
@@ -435,7 +438,7 @@ fn crop_rect(page_bbox: [i32; 4], crop: CropEdges) -> Option<[i32; 4]> {
 pub fn page_view(
     machine_name: &str,
     page_ref: &PageRef,
-    has_unsaved_edits: bool,
+    has_edits: bool,
     page: &HocrPage,
     crop_edges: CropEdges,
     neighbours: &[HocrPage],
@@ -449,7 +452,7 @@ pub fn page_view(
         stem: page_ref.stem.clone(),
         name: page_ref.name.clone(),
         scan: page_ref.scan.clone(),
-        has_unsaved_edits,
+        has_edits,
         page_bbox: page.bbox.0,
         crop: crop_rect(page.bbox.0, crop_edges),
         body_leading: stats.body_leading,

@@ -328,7 +328,7 @@ Content-Type: application/json
 }
 
 ### Take the text again later, once the pages have a crop and hints.
-### Refused with 409 and a list of pages if any have unsaved edits.
+### Refused with 409 and a list of pages if any have been edited.
 POST {{host}}/api/projects/{{project}}/pages/pdf-text
 Content-Type: application/json
 

@@ -193,7 +193,7 @@ async function fetchProjectMetadata(): Promise<void> {
 //
 // Two ways to get hOCR onto a page: recognise the image, or take the text out
 // of the PDF it was rendered from. They have the same job shape -- progress,
-// cancel, per-page results, the same 409 when a page has unsaved edits -- so
+// cancel, per-page results, the same 409 when a page has been edited -- so
 // the machinery below is shared and only the endpoint and the body differ.
 // The backend refuses to run both at once, since both rewrite `original.html`.
 type JobKind = 'scan' | 'pdf-text';
@@ -334,7 +334,7 @@ async function runJob(kind: JobKind, pagesToScan: Page[], force = false): Promis
         return;
       }
       const what = kind === 'scan' ? 'Rescanning' : 'Taking the text from the PDF';
-      const msg = `${payload.pages.length} page(s) have unsaved edits:\n${payload.pages.join(', ')}\n\n${what} will overwrite their originals. Continue?`;
+      const msg = `${payload.pages.length} page(s) have edits:\n${payload.pages.join(', ')}\n\n${what} will overwrite their originals. Continue?`;
       if (window.confirm(msg)) await runJob(kind, pagesToScan, true);
       return;
     }

@@ -89,7 +89,7 @@ pub async fn pdf_text_post(
     if !payload.force {
         let conflicts: Vec<String> = pages
             .iter()
-            .filter(|p| storage::has_unsaved_edits(&projects_dir, &machine_name, &p.scan))
+            .filter(|p| storage::has_edits(&projects_dir, &machine_name, &p.scan))
             .map(|p| if p.name.is_empty() { p.scan.clone() } else { p.name.clone() })
             .collect();
         if !conflicts.is_empty() {

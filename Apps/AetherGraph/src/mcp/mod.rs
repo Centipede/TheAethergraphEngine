@@ -442,7 +442,7 @@ impl AetherGraphMcp {
                 let stem = pages::stem_of(&p.scan);
                 dto::PageSummary {
                     has_hocr: self.has_hocr(&args.machine_name, &stem),
-                    has_unsaved_edits: storage::has_unsaved_edits(
+                    has_edits: storage::has_edits(
                         &self.state.projects_dir,
                         &args.machine_name,
                         &p.scan,
@@ -478,7 +478,7 @@ impl AetherGraphMcp {
         let (page_ref, page) = self.resolve(&args.machine_name, &args.page)?;
         let parsed = self.parse_page(&args.machine_name, &page_ref.stem)?;
         let neighbours = self.neighbour_pages(&args.machine_name, &page_ref.stem);
-        let unsaved = storage::has_unsaved_edits(
+        let has_edits = storage::has_edits(
             &self.state.projects_dir,
             &args.machine_name,
             &page.scan,
@@ -487,7 +487,7 @@ impl AetherGraphMcp {
         Ok(Json(dto::page_view(
             &args.machine_name,
             &page_ref,
-            unsaved,
+            has_edits,
             &parsed,
             page.crop_edges,
             &neighbours,
@@ -754,9 +754,8 @@ impl AetherGraphMcp {
         description = "Mark one or more blocks as a heading of a given level, merging \
                        them into a single block first when you pass more than one. \
                        This is the only tool that changes a book. It writes the page's \
-                       edited hOCR, so has_unsaved_edits reads true for that page from \
-                       then on -- that flag means 'differs from the original scan's OCR', \
-                       not 'not saved'. The heading is recorded in the structure database \
+                       edited hOCR, so has_edits reads true for that page from then on. \
+                       The heading is recorded in the structure database \
                        automatically; turning it into a numbered section is the user's \
                        job in the interface. To undo one mark, call again with kind \
                        'paragraph'; to undo everything on a page, the user can restore it \
@@ -926,7 +925,7 @@ impl AetherGraphMcp {
                        no layout describes -- that usually means the scan is at fault, \
                        with one box holding both a margin and a column, so stop, show the \
                        user the page with set_focus in edit mode, and ask them to rework \
-                       it. This tool writes the page's edited hOCR, so has_unsaved_edits \
+                       it. This tool writes the page's edited hOCR, so has_edits \
                        reads true for that page from then on."
     )]
     async fn assign_layouts(

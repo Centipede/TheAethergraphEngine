@@ -634,11 +634,11 @@ pub async fn scan_pages_post(
             .into_response();
     }
 
-    // Conflict check: pages with unsaved edits block a forced re-scan
+    // Conflict check: pages that have been edited block a forced re-scan
     if !payload.force {
         let conflicts: Vec<String> = pages
             .iter()
-            .filter(|p| storage::has_unsaved_edits(&state.projects_dir, &machine_name, &p.scan))
+            .filter(|p| storage::has_edits(&state.projects_dir, &machine_name, &p.scan))
             .map(|p| {
                 if p.name.is_empty() {
                     p.scan.clone()
