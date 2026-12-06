@@ -62,6 +62,14 @@
             layout&rdquo;</em> if you want it to overwrite them.
           </li>
           <li>
+            It can also <strong>merge</strong> CAREAs as it assigns them, the way the
+            <em>merge</em> tick does in Edit mode — ask for it, for example
+            <em>&ldquo;and consolidate each column into one CAREA&rdquo;</em>. It sees
+            which CAREAs share a column and how far apart they sit, and it will tell you
+            what it means to merge before it does. It refuses rather than guessing when
+            merging would discard a layout or a flow you set, or would reorder the page.
+          </li>
+          <li>
             It stops at the first page it cannot finish and shows you that page in
             <strong>Edit</strong> mode. That normally means one CAREA has grabbed two
             areas at once — a margin together with a column, say. Fix the CAREAs by hand,

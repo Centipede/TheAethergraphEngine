@@ -404,6 +404,28 @@ impl HocrBbox {
         let overlapping_other = (intersection.area() as f32 / other.area() as f32) * 100.0;
         Overlap{overlapping_self_pct: overlapping_me, overlapping_other_pct: overlapping_other}
     }
+
+    /// Width of the two boxes' horizontal overlap; 0 when they are disjoint.
+    ///
+    /// Computed directly rather than as `self.intersection(other).width()`. The two are
+    /// numerically identical, because `width()` clamps, but the intersection route hands
+    /// back a box whose top and bottom are inverted and meaningless, and sooner or later
+    /// somebody reuses that box. This also never touches `overlap_percentage`, whose
+    /// division by a possibly-zero area is relied on elsewhere and must stay as it is.
+    pub fn x_overlap(self, other: HocrBbox) -> i32 {
+        (std::cmp::min(self.right(), other.right())
+            - std::cmp::max(self.left(), other.left()))
+        .max(0)
+    }
+
+    /// Vertical distance from the bottom of `self` down to the top of `other`.
+    ///
+    /// Negative when the two overlap vertically, so the sign carries information and the
+    /// caller decides what to make of it. This is the bbox-level form of the free
+    /// function `operations::y_advance`, which does the same arithmetic on two blocks.
+    pub fn y_gap_to(self, other: HocrBbox) -> i32 {
+        other.top() - self.bottom()
+    }
 }
 
 impl HocrPath {

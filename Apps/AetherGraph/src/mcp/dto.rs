@@ -16,6 +16,7 @@ use std::collections::HashSet;
 // rmcp re-exports schemars, so the derives resolve without a direct dependency.
 use rmcp::schemars;
 
+use crate::hocr_parser::horizontal_tb::{self, HorizontalTbCluster, HorizontalTbGap};
 use crate::hocr_parser::{HocrBlockMetrics, HocrCarea, HocrPage};
 use crate::mcp::features::{self, BlockFeatures, PageStats};
 use crate::mcp::headings::{self, Candidate};
@@ -296,6 +297,68 @@ pub struct CareaView {
     pub blocks: Vec<BlockView>,
 }
 
+/// The geometry between two careas that sit one above the other.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct CareaGapView {
+    /// Vertical distance in scan pixels, from the bottom of the upper carea to the top
+    /// of the lower one. Negative means the two overlap vertically, which usually means
+    /// one of the boxes is wrong rather than that the text does.
+    pub gap_px: i32,
+    /// `gap_px` as a multiple of this page's `body_leading`. About one line means a
+    /// single column the recogniser cut in two; several lines means two separate areas.
+    /// `null` on a page with no measurable body leading — then judge `gap_px` yourself,
+    /// remembering that `median_line_height` is a smaller figure than a leading.
+    pub gap_leading: Option<f32>,
+    /// How much horizontal space the two share, as a fraction of the narrower one: 1.0
+    /// for one directly above the other, 0.0 for two side by side.
+    pub x_overlap: f32,
+    /// Difference in left edge, in scan pixels. Near zero is strong evidence of one
+    /// column: columns are set to a measure, and separate areas rarely line up by
+    /// accident.
+    pub left_delta: i32,
+    /// Difference in right edge, in scan pixels.
+    pub right_delta: i32,
+}
+
+/// One group of careas that share horizontal space — in practice, one column of the
+/// page, or the page-wide bands collected together.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct CareaClusterView {
+    /// `bands`, or `cluster1`, `cluster2`, … Columns are listed left to right across the
+    /// page; in a right-to-left book read that list backwards, as the order is a
+    /// reporting choice and says nothing about reading order.
+    pub label: String,
+    /// The group on one line, as `cluster1: block_1_1 <1.2x> block_1_3`. The figure
+    /// between two careas is the vertical gap between them in multiples of this page's
+    /// body leading — `<86px>` where the page has none to measure against,
+    /// `<overlap-0.2x>` where the two boxes overlap vertically. A convenience view of
+    /// the fields below; read those when a judgement is close.
+    pub summary: String,
+    /// `column` for an ordinary column; `band` for careas spanning more than one column,
+    /// such as a running head or a page-wide heading; `narrow` for a strip too thin to
+    /// be a column, usually a folio number in the margin or a sliver of scanning edge.
+    ///
+    /// A single carea coming back as a `band` when nothing else does is usually a broken
+    /// box — one carea that has grabbed a margin and a column at once — rather than
+    /// something genuinely page-wide. That is a page to show the user, not to assign.
+    pub kind: String,
+    /// The careas in this group, top to bottom.
+    pub carea_ids: Vec<String>,
+    /// The group's own bounding box `[left, top, right, bottom]` in scan pixels.
+    pub bbox: [i32; 4],
+    /// Whether these careas form an unbroken run in document order. ONLY a contiguous
+    /// group can be merged: `assign_layouts` with `merge` refuses the whole call
+    /// otherwise, and says what is in the way.
+    pub contiguous: bool,
+    /// The careas that sit between this group's members in document order. Empty when
+    /// `contiguous`. To merge the group anyway, either take these careas into it or ask
+    /// the user to move them in the Folios editor first.
+    pub between: Vec<String>,
+    /// One entry per consecutive pair: `gaps[i]` lies between `carea_ids[i]` and
+    /// `carea_ids[i + 1]`.
+    pub gaps: Vec<CareaGapView>,
+}
+
 /// One page's structure, with visual measurements for every block.
 #[derive(serde::Serialize, schemars::JsonSchema)]
 pub struct PageView {
@@ -328,6 +391,12 @@ pub struct PageView {
     pub body_leading: Option<f32>,
     /// Median line height across the page, in scan pixels.
     pub median_line_height: Option<f32>,
+    /// The page's careas grouped by the horizontal space they share — in practice, by
+    /// column — with the vertical gap between each pair. This is what to read when
+    /// careas obviously belong together and ought to be merged into one, which is common:
+    /// the recogniser routinely cuts a single column into several careas. A group holding
+    /// one carea is already whole.
+    pub carea_clusters: Vec<CareaClusterView>,
     /// Content areas in document order. On a multi-column page, reading order runs down
     /// each carea in turn, NOT across the page — so do not order blocks by their `top`
     /// coordinate across different careas.
@@ -434,6 +503,29 @@ fn crop_rect(page_bbox: [i32; 4], crop: CropEdges) -> Option<[i32; 4]> {
     Some(rect)
 }
 
+fn carea_gap_view(gap: &HorizontalTbGap) -> CareaGapView {
+    CareaGapView {
+        gap_px: gap.gap_px,
+        gap_leading: gap.gap_leading,
+        x_overlap: gap.x_overlap,
+        left_delta: gap.left_delta,
+        right_delta: gap.right_delta,
+    }
+}
+
+fn carea_cluster_view(cluster: &HorizontalTbCluster) -> CareaClusterView {
+    CareaClusterView {
+        label: cluster.label.clone(),
+        summary: cluster.summary.clone(),
+        kind: cluster.kind.name().to_string(),
+        carea_ids: cluster.ids.clone(),
+        bbox: cluster.bbox.0,
+        contiguous: cluster.contiguous,
+        between: cluster.between.clone(),
+        gaps: cluster.gaps.iter().map(carea_gap_view).collect(),
+    }
+}
+
 /// Build the agent-facing view of a parsed page.
 pub fn page_view(
     machine_name: &str,
@@ -447,6 +539,9 @@ pub fn page_view(
     let stats = features::page_stats(page);
     let repeats = features::repeating_block_ids(page, neighbours);
 
+    let items = horizontal_tb::carea_items(page);
+    let clusters = horizontal_tb::cluster(&items, stats.body_leading, &Default::default());
+
     PageView {
         machine_name: machine_name.to_string(),
         stem: page_ref.stem.clone(),
@@ -457,6 +552,7 @@ pub fn page_view(
         crop: crop_rect(page.bbox.0, crop_edges),
         body_leading: stats.body_leading,
         median_line_height: stats.median_line_height,
+        carea_clusters: clusters.iter().map(carea_cluster_view).collect(),
         careas: page
             .careas
             .iter()
@@ -572,6 +668,28 @@ pub struct SkippedLayout {
     pub requested: Option<String>,
 }
 
+/// A group of careas that became one.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct MergedCareas {
+    /// The carea that survives and now carries the layout: the first of the group in
+    /// document order, which is not necessarily the first id you passed. The others no
+    /// longer exist.
+    pub carea_id: String,
+    /// The careas that were merged into `carea_id` and are gone. Any ids you were
+    /// holding for them are stale — call `get_page` again before using them.
+    pub merged_from: Vec<String>,
+    /// The layout `carea_id` now has. `null` means the group was left without one.
+    pub layout: Option<String>,
+    /// Layouts the merged-away careas carried, which the merge discarded. Not empty only
+    /// when you passed `reassign: true`, since otherwise the merge would have been
+    /// refused.
+    pub dropped_layouts: Vec<String>,
+    /// Flows the merged-away careas carried, which the merge discarded. A flow is the
+    /// reading stream a carea belongs to: if one of these mattered, set it again on
+    /// `carea_id` in the Folios editor.
+    pub dropped_flows: Vec<String>,
+}
+
 /// What `assign_layouts` did to the page.
 #[derive(serde::Serialize, schemars::JsonSchema)]
 pub struct AssignLayoutsResult {
@@ -579,8 +697,13 @@ pub struct AssignLayoutsResult {
     pub stem: String,
     /// The page number as printed in the book.
     pub name: String,
-    /// The careas that were changed, with the layout each now has.
+    /// The careas that were changed without being merged, with the layout each now has.
+    /// A group that was merged reports its own layout under `merged` instead, so nothing
+    /// appears in both.
     pub assigned: Vec<AssignedLayout>,
+    /// The groups of careas that were merged into one. Every id listed in a group's
+    /// `merged_from` no longer exists.
+    pub merged: Vec<MergedCareas>,
     /// The careas that already had a layout and were therefore left untouched. Empty
     /// when you passed `reassign: true`. If this is not empty and you meant to replace
     /// those layouts, ask the user before calling again with `reassign` — somebody chose

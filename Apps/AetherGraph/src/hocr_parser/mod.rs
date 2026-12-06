@@ -4,6 +4,7 @@ pub mod parser;
 pub mod html;
 pub mod utils;
 pub mod navigation;
+pub mod horizontal_tb;
 
 pub use models::*;
 #[allow(unused_imports)]
@@ -61,3 +62,5 @@ impl crate::hocr_parser::navigation::HocrPageProvider for FileSystemPageProvider
 mod tests;
 #[cfg(test)]
 mod tests_auto_detection;
+#[cfg(test)]
+mod tests_horizontal_tb;

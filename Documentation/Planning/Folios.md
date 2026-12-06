@@ -189,6 +189,28 @@ horizontally and vertically. Prose plus an agent's judgement is far cheaper to b
 and the point of doing it this way first is to find out how far it gets us before
 committing to a geometric system.
 
+2026-12-06: The agent can now also **merge** CAREAs while assigning them, which is the
+other half of the same decision — the recogniser routinely cuts one column into several
+CAREAs, and the user doing this by hand selects them, ticks *merge* and presses the
+layout key in one action. Each assignment is now a group of CAREAs plus the layout they
+become.
+
+To judge which CAREAs belong together the agent is given geometry rather than left to
+guess. `get_page` reports `carea_clusters`: the page's CAREAs grouped by the horizontal
+space they share, with page-wide bands held apart from the columns, each vertical gap
+expressed in multiples of the page's body leading, and a flag for whether a group is
+consecutive in document order. The same thing is available over
+`GET /api/projects/{machine_name}/pages/{stem}/hocr/careas/clusters`, with the thresholds
+as query parameters, which is how to look at a page that clusters oddly.
+
+Merging is held to a stricter rule than assigning, because it cannot be undone except by
+restoring the whole page from its OCR output and because it keeps only the first CAREA's
+id, flow and layout. A merge that would discard a layout or a flow somebody chose is
+refused outright rather than skipped, and a group that is not consecutive in document
+order fails the whole call rather than leaving the page half-way through a decision. The
+commonest reason a column is not consecutive is that a heading spans it, in which case
+the honest result is two CAREAs both carrying that layout.
+
 Still unplanned: the geometric layout description and the UI tools to adjust it, and the
 same treatment for flows, which are harder and will need more user interaction. The
 *Auto-assign layout* button is a stub, left in place for that later system.

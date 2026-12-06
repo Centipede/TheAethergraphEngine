@@ -2,6 +2,7 @@ use crate::app_settings::{LocalTesseractSettings, OcrBackend};
 use crate::ocr_poll::ServerStatus;
 use serde::{Deserialize, Serialize};
 use crate::hocr_parser::{HocrBbox, AddBlockType, DetectionThresholds};
+use crate::hocr_parser::horizontal_tb::{HorizontalTbCluster, HorizontalTbOptions};
 
 #[derive(Deserialize, Serialize, Clone)]
 pub struct OcrServerData {
@@ -174,6 +175,19 @@ pub struct MorphRequest {
     pub turn_into: String,
     #[serde(default)]
     pub merge: bool,
+}
+
+/// What the carea clusters endpoint answers with.
+///
+/// The clusters are the parser's own types rather than a shape of this layer's own: the
+/// agent-facing views in `mcp::dto` carry the schema an MCP tool contracts on, and
+/// mirroring them here would be two descriptions of one thing, drifting apart.
+/// `options` is echoed back so that a sweep over the thresholds documents itself.
+#[derive(Serialize)]
+pub struct CareaClustersResponse {
+    pub body_leading: Option<f32>,
+    pub options: HorizontalTbOptions,
+    pub clusters: Vec<HorizontalTbCluster>,
 }
 
 #[derive(Deserialize, Serialize)]

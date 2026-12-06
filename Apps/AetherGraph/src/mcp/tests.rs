@@ -652,6 +652,102 @@ fn every_block_kind_round_trips_through_its_json_name() {
     }
 }
 
+// ── CAREA CLUSTERS ───────────────────────────────────────────────────────────
+
+/// The agent-facing view of a page, with no filesystem in the way.
+fn view_of(page: &HocrPage) -> dto::PageView {
+    let page_ref = pages::PageRef {
+        stem: "side-011".to_string(),
+        name: "11".to_string(),
+        scan: "side-011.jpg".to_string(),
+    };
+    dto::page_view(
+        "book",
+        &page_ref,
+        false,
+        page,
+        CropEdges::default(),
+        &[],
+        false,
+    )
+}
+
+#[test]
+fn page_view_reports_the_carea_clusters_an_agent_merges_from() {
+    // The left column cut in two, the right column whole: the commonest thing on a page
+    // and the reason this field exists.
+    let page = hocr_page(vec![
+        carea("block_1_1", 100, 900, vec![paragraph("par_1_1", 200, 3, 60, 48.0)]),
+        carea("block_1_2", 100, 900, vec![paragraph("par_1_2", 420, 3, 60, 48.0)]),
+        carea("block_1_3", 1100, 1900, vec![paragraph("par_1_3", 200, 6, 60, 48.0)]),
+    ]);
+
+    let view = view_of(&page);
+
+    assert_eq!(view.carea_clusters.len(), 2);
+    let left = &view.carea_clusters[0];
+    assert_eq!(left.label, "cluster1");
+    assert_eq!(left.kind, "column");
+    assert_eq!(left.carea_ids, vec!["block_1_1", "block_1_2"]);
+    assert!(left.contiguous, "they can be merged in one operation");
+    assert!(left.between.is_empty());
+    assert_eq!(left.gaps.len(), 1);
+    // Flush left and right, one line's leading apart: one column, not two areas.
+    assert_eq!(left.gaps[0].left_delta, 0);
+    assert_eq!(left.gaps[0].right_delta, 0);
+    assert_eq!(left.gaps[0].x_overlap, 1.0);
+    assert_eq!(left.gaps[0].gap_leading, Some(1.0));
+
+    assert_eq!(view.carea_clusters[1].carea_ids, vec!["block_1_3"]);
+}
+
+#[test]
+fn a_band_is_reported_apart_from_the_columns_it_crosses() {
+    let page = hocr_page(vec![
+        carea("band", 100, 1900, vec![paragraph("par_0", 100, 1, 60, 48.0)]),
+        carea("left", 100, 900, vec![paragraph("par_1", 300, 3, 60, 48.0)]),
+        carea("right", 1100, 1900, vec![paragraph("par_2", 300, 3, 60, 48.0)]),
+    ]);
+
+    let view = view_of(&page);
+
+    let labels: Vec<&str> = view
+        .carea_clusters
+        .iter()
+        .map(|c| c.label.as_str())
+        .collect();
+    assert_eq!(labels, vec!["bands", "cluster1", "cluster2"]);
+    assert_eq!(view.carea_clusters[0].kind, "band");
+    assert_eq!(view.carea_clusters[0].carea_ids, vec!["band"]);
+    // Without the band held apart, these two would be one cluster.
+    assert_eq!(view.carea_clusters[1].carea_ids, vec!["left"]);
+    assert_eq!(view.carea_clusters[2].carea_ids, vec!["right"]);
+}
+
+#[test]
+fn a_cluster_interrupted_in_document_order_says_so_in_its_summary() {
+    // The right column's carea was emitted between the left column's two, so the left
+    // column cannot be merged without reordering the page. The summary has to carry
+    // that, since it is the one line an agent may read on its own.
+    let page = hocr_page(vec![
+        carea("left_top", 100, 900, vec![paragraph("par_1", 200, 3, 60, 48.0)]),
+        carea("right", 1100, 1900, vec![paragraph("par_2", 200, 3, 60, 48.0)]),
+        carea("left_bottom", 100, 900, vec![paragraph("par_3", 500, 3, 60, 48.0)]),
+    ]);
+
+    let view = view_of(&page);
+    let left = &view.carea_clusters[0];
+
+    assert_eq!(left.carea_ids, vec!["left_top", "left_bottom"]);
+    assert!(!left.contiguous);
+    assert_eq!(left.between, vec!["right"]);
+    assert!(
+        left.summary.contains("not contiguous"),
+        "the one-line form must not hide it: {}",
+        left.summary
+    );
+}
+
 // ── HEADING MATCHING ─────────────────────────────────────────────────────────
 
 use super::headings::{self, Action, MatchOpts};
@@ -1205,10 +1301,17 @@ fn scratch_project(
     crate::state::AppState::for_tests(projects_dir)
 }
 
+/// One carea, assigned on its own: the shape most of these tests want.
 fn assignment(carea_id: &str, layout: &str) -> super::LayoutAssignment {
+    group(&[carea_id], layout, false)
+}
+
+/// A group of careas, optionally merged into one.
+fn group(carea_ids: &[&str], layout: &str, merge: bool) -> super::LayoutAssignment {
     super::LayoutAssignment {
-        carea_id: carea_id.to_string(),
+        carea_ids: carea_ids.iter().map(|id| id.to_string()).collect(),
         layout: layout.to_string(),
+        merge: Some(merge),
     }
 }
 
@@ -1219,6 +1322,31 @@ fn assign_args(assignments: Vec<super::LayoutAssignment>, reassign: Option<bool>
         assignments,
         reassign,
     }
+}
+
+/// A two-column page whose left column the recogniser cut in two: the shape a merge is
+/// for. Document order runs down the left column, then the right.
+fn split_column_hocr() -> HocrPage {
+    hocr_page(vec![
+        carea("block_1_1", 100, 900, vec![paragraph("par_1_1", 200, 3, 60, 48.0)]),
+        carea("block_1_2", 100, 900, vec![paragraph("par_1_2", 420, 3, 60, 48.0)]),
+        carea("block_1_3", 1100, 1900, vec![paragraph("par_1_3", 200, 6, 60, 48.0)]),
+    ])
+}
+
+/// Which careas are left on the page, by id and in document order.
+fn careas_on_disk(state: &crate::state::AppState) -> Vec<String> {
+    let path = storage::hocr_active_path(&state.projects_dir, "book", "side-011").unwrap();
+    let html = std::fs::read_to_string(path).unwrap();
+    let page = crate::hocr_parser::parse(&html, crate::hocr_parser::ParserConfig::default())
+        .expect("the page we just wrote");
+    page.careas.into_iter().map(|c| c.id).collect()
+}
+
+/// Has anything been written? `scratch_project` writes only `original.html`, so an
+/// `edited.html` appearing is proof a tool wrote.
+fn has_been_written(state: &crate::state::AppState) -> bool {
+    storage::has_edits(&state.projects_dir, "book", "side-011.jpg")
 }
 
 /// The layout each carea carries, as it stands on disk.
@@ -1766,4 +1894,346 @@ fn has_edits_is_about_differing_from_the_ocr_output_not_about_being_unwritten() 
         storage::has_edits(dir, "book", "side-011.jpg"),
         "a page that differs from its OCR output has edits"
     );
+}
+
+// ── MERGING WHILE ASSIGNING ──────────────────────────────────────────────────
+
+#[tokio::test]
+async fn merging_a_column_leaves_one_carea_carrying_the_layout() {
+    let scratch = Scratch::new("merge-column");
+    let state = scratch_project(
+        &scratch,
+        vec![layout("column1", Some("left column")), layout("column2", Some("right column"))],
+        &split_column_hocr(),
+    );
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let result = mcp
+        .assign_layouts(Parameters(assign_args(
+            vec![
+                group(&["block_1_1", "block_1_2"], "column1", true),
+                group(&["block_1_3"], "column2", false),
+            ],
+            None,
+        )))
+        .await
+        .expect("the two left careas are consecutive")
+        .0;
+
+    assert!(result.changed);
+    assert_eq!(result.merged.len(), 1);
+    let merged = &result.merged[0];
+    assert_eq!(merged.carea_id, "block_1_1", "the first in document order survives");
+    assert_eq!(merged.merged_from, vec!["block_1_2"]);
+    assert_eq!(merged.layout, Some("column1".to_string()));
+    assert!(merged.dropped_layouts.is_empty());
+    assert!(merged.dropped_flows.is_empty());
+
+    // The merged group reports itself under `merged`, so it must not also show up here.
+    assert_eq!(result.assigned.len(), 1);
+    assert_eq!(result.assigned[0].carea_id, "block_1_3");
+
+    assert_eq!(careas_on_disk(&state), vec!["block_1_1", "block_1_3"]);
+    assert_eq!(
+        layouts_on_disk(&state),
+        vec![Some("column1".to_string()), Some("column2".to_string())]
+    );
+    assert!(
+        result.unassigned_carea_ids.is_empty(),
+        "unassigned is counted after the merge, not before"
+    );
+}
+
+#[tokio::test]
+async fn a_merge_warns_that_the_ids_it_consumed_are_now_stale() {
+    let scratch = Scratch::new("merge-stale");
+    let state = scratch_project(
+        &scratch,
+        vec![layout("column1", Some("left column"))],
+        &split_column_hocr(),
+    );
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let result = mcp
+        .assign_layouts(Parameters(assign_args(
+            vec![group(&["block_1_1", "block_1_2"], "column1", true)],
+            None,
+        )))
+        .await
+        .expect("a consecutive group")
+        .0;
+
+    // Stale ids are the way an agent loop goes wrong on this codebase, so the result has
+    // to say it out loud rather than leaving it to be inferred from merged_from.
+    assert!(
+        result.warnings.iter().any(|w| w.contains("stale")),
+        "warnings: {:?}",
+        result.warnings
+    );
+}
+
+#[tokio::test]
+async fn a_group_that_is_not_consecutive_refuses_the_whole_call_and_names_what_is_between() {
+    let scratch = Scratch::new("merge-gap");
+    let state = scratch_project(
+        &scratch,
+        vec![layout("column1", Some("left column"))],
+        &split_column_hocr(),
+    );
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    // block_1_3 is emitted between them, so merging these two would reorder the page.
+    let err = mcp
+        .assign_layouts(Parameters(assign_args(
+            vec![group(&["block_1_1", "block_1_3"], "column1", true)],
+            None,
+        )))
+        .await
+        .map(|_| ())
+        .expect_err("block_1_2 sits between them");
+
+    let message = err.message.to_string();
+    assert!(message.contains("consecutive"), "must say why: {message}");
+    assert!(
+        message.contains("block_1_2"),
+        "must name what is in the way, which is what lets an agent correct itself: \
+         {message}"
+    );
+    assert!(!has_been_written(&state), "a refused call writes nothing");
+}
+
+#[tokio::test]
+async fn one_bad_group_leaves_an_earlier_mergeable_group_untouched() {
+    // The atomicity test. The first entry is a perfectly good merge; the second is not.
+    // Nothing at all may reach the disk, or the agent is left looking at a page that is
+    // half-way through a decision it did not make.
+    let scratch = Scratch::new("merge-atomic");
+    let state = scratch_project(
+        &scratch,
+        vec![layout("column1", Some("left")), layout("column2", Some("right"))],
+        &hocr_page(vec![
+            carea("block_1_1", 100, 900, vec![paragraph("par_1_1", 200, 3, 60, 48.0)]),
+            carea("block_1_2", 100, 900, vec![paragraph("par_1_2", 420, 3, 60, 48.0)]),
+            carea("block_1_3", 1100, 1900, vec![paragraph("par_1_3", 200, 3, 60, 48.0)]),
+            carea("block_1_4", 1100, 1900, vec![paragraph("par_1_4", 620, 3, 60, 48.0)]),
+        ]),
+    );
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let err = mcp
+        .assign_layouts(Parameters(assign_args(
+            vec![
+                group(&["block_1_1", "block_1_2"], "column1", true),
+                group(&["block_1_2", "block_1_4"], "column2", true),
+            ],
+            None,
+        )))
+        .await
+        .map(|_| ())
+        .expect_err("block_1_2 is claimed twice");
+
+    assert!(err.message.contains("twice"), "{}", err.message);
+    assert!(!has_been_written(&state), "the good merge must not have happened");
+}
+
+#[tokio::test]
+async fn careas_merged_in_one_group_do_not_disturb_a_later_groups_ids() {
+    // The index-shift test. Merging the left column removes a carea and shifts every
+    // index after it, so the second group must be resolved by id against the page as it
+    // stands, not against the indices read at the start.
+    let scratch = Scratch::new("merge-shift");
+    let state = scratch_project(
+        &scratch,
+        vec![layout("column1", Some("left")), layout("column2", Some("right"))],
+        &hocr_page(vec![
+            carea("block_1_1", 100, 900, vec![paragraph("par_1_1", 200, 3, 60, 48.0)]),
+            carea("block_1_2", 100, 900, vec![paragraph("par_1_2", 420, 3, 60, 48.0)]),
+            carea("block_1_3", 1100, 1900, vec![paragraph("par_1_3", 200, 3, 60, 48.0)]),
+            carea("block_1_4", 1100, 1900, vec![paragraph("par_1_4", 620, 3, 60, 48.0)]),
+        ]),
+    );
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let result = mcp
+        .assign_layouts(Parameters(assign_args(
+            vec![
+                group(&["block_1_1", "block_1_2"], "column1", true),
+                group(&["block_1_3", "block_1_4"], "column2", true),
+            ],
+            None,
+        )))
+        .await
+        .expect("both groups are consecutive")
+        .0;
+
+    assert_eq!(result.merged.len(), 2);
+    assert_eq!(careas_on_disk(&state), vec!["block_1_1", "block_1_3"]);
+    assert_eq!(
+        layouts_on_disk(&state),
+        vec![Some("column1".to_string()), Some("column2".to_string())],
+        "the second group's layout landed on the right carea despite the shift"
+    );
+}
+
+#[tokio::test]
+async fn a_member_carrying_a_different_layout_refuses_the_merge_unless_reassign_is_passed() {
+    let scratch = Scratch::new("merge-conflict");
+    let mut page = split_column_hocr();
+    // Somebody — quite possibly the user, by hand — already placed this one elsewhere.
+    page.careas[1].layout = Some("column2".to_string());
+    let state = scratch_project(
+        &scratch,
+        vec![layout("column1", Some("left")), layout("column2", Some("right"))],
+        &page,
+    );
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let err = mcp
+        .assign_layouts(Parameters(assign_args(
+            vec![group(&["block_1_1", "block_1_2"], "column1", true)],
+            None,
+        )))
+        .await
+        .map(|_| ())
+        .expect_err("the merge would discard column2");
+
+    let message = err.message.to_string();
+    assert!(message.contains("block_1_2"), "{message}");
+    assert!(message.contains("column2"), "{message}");
+    assert!(!has_been_written(&state));
+
+    // Said explicitly, it goes through, and reports what it threw away.
+    let result = mcp
+        .assign_layouts(Parameters(assign_args(
+            vec![group(&["block_1_1", "block_1_2"], "column1", true)],
+            Some(true),
+        )))
+        .await
+        .expect("reassign authorises it")
+        .0;
+
+    assert_eq!(result.merged[0].dropped_layouts, vec!["column2"]);
+    assert_eq!(careas_on_disk(&state), vec!["block_1_1", "block_1_3"]);
+}
+
+#[tokio::test]
+async fn members_in_different_flows_refuse_the_merge_unless_reassign_is_passed() {
+    let scratch = Scratch::new("merge-flows");
+    let mut page = split_column_hocr();
+    page.careas[0].flow = Some("main".to_string());
+    page.careas[1].flow = Some("notes".to_string());
+    let state = scratch_project(
+        &scratch,
+        vec![layout("column1", Some("left"))],
+        &page,
+    );
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let err = mcp
+        .assign_layouts(Parameters(assign_args(
+            vec![group(&["block_1_1", "block_1_2"], "column1", true)],
+            None,
+        )))
+        .await
+        .map(|_| ())
+        .expect_err("two reading streams are not one area");
+
+    let message = err.message.to_string();
+    assert!(message.contains("notes"), "name the flows at stake: {message}");
+    assert!(!has_been_written(&state));
+
+    let result = mcp
+        .assign_layouts(Parameters(assign_args(
+            vec![group(&["block_1_1", "block_1_2"], "column1", true)],
+            Some(true),
+        )))
+        .await
+        .expect("reassign authorises it")
+        .0;
+
+    // The survivor keeps `main`; `notes` is gone and has to be said out loud.
+    assert_eq!(result.merged[0].dropped_flows, vec!["notes"]);
+    assert!(
+        result.warnings.iter().any(|w| w.contains("notes")),
+        "warnings: {:?}",
+        result.warnings
+    );
+}
+
+#[tokio::test]
+async fn a_group_without_merge_assigns_the_layout_to_every_carea_in_it() {
+    let scratch = Scratch::new("group-no-merge");
+    let state = scratch_project(
+        &scratch,
+        vec![layout("column1", Some("left column"))],
+        &split_column_hocr(),
+    );
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let result = mcp
+        .assign_layouts(Parameters(assign_args(
+            vec![group(&["block_1_1", "block_1_2"], "column1", false)],
+            None,
+        )))
+        .await
+        .expect("assigning several careas at once is not a merge")
+        .0;
+
+    assert!(result.merged.is_empty());
+    assert_eq!(result.assigned.len(), 2);
+    assert_eq!(
+        careas_on_disk(&state),
+        vec!["block_1_1", "block_1_2", "block_1_3"],
+        "nothing was merged"
+    );
+}
+
+#[tokio::test]
+async fn a_single_carea_group_with_merge_true_is_just_an_assignment() {
+    let scratch = Scratch::new("merge-of-one");
+    let state = scratch_project(
+        &scratch,
+        vec![layout("column1", Some("left column"))],
+        &split_column_hocr(),
+    );
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let result = mcp
+        .assign_layouts(Parameters(assign_args(
+            vec![group(&["block_1_1"], "column1", true)],
+            None,
+        )))
+        .await
+        .expect("one carea has nothing to merge with")
+        .0;
+
+    assert!(result.merged.is_empty());
+    assert_eq!(result.assigned.len(), 1);
+    assert_eq!(careas_on_disk(&state).len(), 3);
+}
+
+#[tokio::test]
+async fn an_entry_naming_no_careas_is_refused_before_the_page_is_read() {
+    let scratch = Scratch::new("empty-group");
+    let state = scratch_project(
+        &scratch,
+        vec![layout("column1", Some("left column"))],
+        &split_column_hocr(),
+    );
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let err = mcp
+        .assign_layouts(Parameters(assign_args(
+            vec![
+                assignment("block_1_1", "column1"),
+                group(&[], "column1", false),
+            ],
+            None,
+        )))
+        .await
+        .map(|_| ())
+        .expect_err("an entry about no careas says nothing");
+
+    assert!(err.message.contains("no careas"), "{}", err.message);
+    assert!(!has_been_written(&state));
 }

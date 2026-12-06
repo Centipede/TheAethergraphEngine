@@ -1,6 +1,7 @@
 use crate::hocr_parser;
+use crate::hocr_parser::horizontal_tb::{self, HorizontalTbOptions};
 use crate::hocr_parser::{HocrBlockKind, HocrPage, HocrPath, ParserConfig};
-use crate::routes::projects::forms::{AddRequest, MorphRequest, MergeItemsRequest, MergeRequest, SplitRequest, RescanRequest};
+use crate::routes::projects::forms::{AddRequest, CareaClustersResponse, MorphRequest, MergeItemsRequest, MergeRequest, SplitRequest, RescanRequest};
 use crate::routes::projects::handlers_api::get_hocr_json;
 use crate::routes::projects::hocr_edit;
 use crate::routes::projects::storage;
@@ -499,6 +500,37 @@ pub async fn carea_change_layout_bulk(
     }
 
     save_and_report(&page, &state.projects_dir, &machine_name, &stem, None).into_response()
+}
+
+/// The page's careas grouped by the horizontal space they share, with the vertical gaps
+/// inside each group: which careas look like one column, and whether they could be
+/// merged into one.
+///
+/// Read-only, hence GET -- the rest of this family is POST only because the rest of it
+/// mutates. The thresholds are query parameters so a page that clusters oddly can be
+/// examined without a rebuild.
+pub async fn careas_clusters(
+    State(state): State<AppState>,
+    Path((machine_name, stem)): Path<(String, String)>,
+    Query(options): Query<HorizontalTbOptions>,
+) -> impl IntoResponse {
+    let page = match parse_page(&state.projects_dir, &machine_name, &stem).await {
+        Ok(page) => page,
+        Err(status_code) => return status_code.into_response(),
+    };
+
+    // The one page metric both this and the MCP view must agree on, so it is read from
+    // the same place rather than worked out again here.
+    let body_leading = crate::mcp::features::body_leading(&page);
+    let items = horizontal_tb::carea_items(&page);
+    let clusters = horizontal_tb::cluster(&items, body_leading, &options);
+
+    Json(CareaClustersResponse {
+        body_leading,
+        options,
+        clusters,
+    })
+    .into_response()
 }
 
 // ── BLOCK ────────────────────────────────────────────────────────────

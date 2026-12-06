@@ -15,6 +15,23 @@ All notable changes to this project will be documented in this file.
   page whose CAREAs need fixing by hand rather than guessing. `get_page` also reports
   the page's crop rectangle, so positions are judged against the printed page rather
   than the raw scan.
+- **CAREA clustering and merging over MCP**: `assign_layouts` can now merge a group of
+  CAREAs into one as it assigns them — the same action as selecting several CAREAs in
+  Edit mode, ticking *merge* and pressing a layout key — because consolidating a column
+  the recogniser cut into several CAREAs is part of the same decision as naming it. To
+  judge which CAREAs belong together, the agent is given geometry rather than left to
+  guess: `get_page` now groups the page's CAREAs by the horizontal space they share,
+  holding page-wide bands apart from the columns so that one band crossing the page
+  cannot chain every column together, and reports each vertical gap in multiples of the
+  page's body leading, how the edges of each pair line up, and whether a group is
+  consecutive in document order. The same grouping is available on its own over
+  `GET /api/projects/{machine_name}/pages/{stem}/hocr/careas/clusters`, with the
+  clustering thresholds as query parameters. Merging is held to a stricter rule than
+  assigning, because it keeps only the first CAREA's id, flow and layout and cannot be
+  undone except by restoring the whole page from its OCR output: a merge that would
+  discard a layout or a flow somebody chose is refused outright rather than skipped, and
+  a group that is not consecutive in document order fails the whole call and names the
+  CAREA that is in the way, rather than leaving the page half-way through a decision.
 - **Local Tesseract OCR**: Recognition can now run against a locally installed
   `tesseract` instead of the OCR microservice, chosen in Settings. Takes the
   path to the binary and, optionally, a Tesseract parameter file to use in place
@@ -47,6 +64,11 @@ All notable changes to this project will be documented in this file.
 - **Keyboard-Aligned Layout**: Rearranged various buttons to better match their corresponding physical keyboard placement.
 - **Contextual Tools**: Added a 'page' OCR tool that displays Restore options only when in page mode.
 - **UI Consolidation**: Condensed several interface elements to improve workspace efficiency.
+
+### Functional Changes
+- `has_unsaved_edits` is now **`has_edits`**, in the API, the MCP tools and the
+  interface. The flag compares a page against its OCR output, so the old name suggested
+  a pending save that has never existed: both copies are always on disk.
 
 ---
 
