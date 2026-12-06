@@ -163,4 +163,22 @@ impl AppState {
             agent_focus: Arc::new(RwLock::new(None)),
         }
     }
+
+    /// State over a scratch projects directory, for tests.
+    ///
+    /// Not `from_env`: that reads the developer's own settings and secrets and spawns the
+    /// OCR poller, so a test using it would depend on the machine it runs on and need a
+    /// Tokio runtime to construct state it never asks a question of.
+    #[cfg(test)]
+    pub fn for_tests(projects_dir: PathBuf) -> Self {
+        Self {
+            projects_dir: Arc::new(projects_dir),
+            templates: Arc::new(build_template_reloader()),
+            secrets: Arc::new(RwLock::new(AppSecrets::default())),
+            settings: Arc::new(RwLock::new(AppSettings::default())),
+            ocr_status: Arc::new(RwLock::new(OcrServerStatus::default())),
+            active_jobs: Arc::new(RwLock::new(HashMap::new())),
+            agent_focus: Arc::new(RwLock::new(None)),
+        }
+    }
 }

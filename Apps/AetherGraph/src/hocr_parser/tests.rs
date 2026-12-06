@@ -1316,8 +1316,9 @@ const STRAY_MARKUP_PAGE: &str = r#"<!DOCTYPE html>
 
 /// Each carea's `unknowns` used to be collected with `(page_el, &sel_carea)`,
 /// so every carea carried a copy of the page-level unknown set instead of its
-/// own non-block children. `merge_careas` appends them, so the duplicates
-/// multiplied with each merge.
+/// own non-block children, and the duplicates multiplied with each merge.
+/// (`merge_careas` does not append them; it drops them, as
+/// `test_merge_careas_keeps_only_the_survivors_metadata` records.)
 #[test]
 fn test_carea_unknowns_are_scoped_to_their_carea() {
     let page = parse(STRAY_MARKUP_PAGE, ParserConfig::default()).unwrap();
@@ -1375,4 +1376,69 @@ fn test_carea_unknowns_survive_roundtrip() {
 
     // And the blocks are untouched by the extra markup.
     assert_eq!(signature(&page2), signature(&page));
+}
+
+#[test]
+fn x_overlap_is_never_negative_and_zero_for_disjoint_boxes() {
+    let a = HocrBbox::new(100, 0, 900, 100);
+    let b = HocrBbox::new(700, 0, 1500, 100);
+    let apart = HocrBbox::new(1000, 0, 1200, 100);
+
+    assert_eq!(a.x_overlap(b), 200);
+    assert_eq!(b.x_overlap(a), 200);
+    assert_eq!(a.x_overlap(apart), 0);
+    // Vertical position is irrelevant: this measures one dimension only.
+    assert_eq!(a.x_overlap(HocrBbox::new(700, 5000, 1500, 5100)), 200);
+}
+
+#[test]
+fn y_gap_to_is_negative_when_the_boxes_overlap_vertically() {
+    let above = HocrBbox::new(0, 100, 100, 300);
+    let below = HocrBbox::new(0, 360, 100, 500);
+    let into = HocrBbox::new(0, 280, 100, 500);
+
+    assert_eq!(above.y_gap_to(below), 60);
+    assert_eq!(above.y_gap_to(into), -20);
+    // Not symmetric: it is a directed measurement, bottom of one to top of the other.
+    assert_eq!(below.y_gap_to(above), -400);
+}
+
+/// What a merge keeps and what it throws away.
+///
+/// The MCP `assign_layouts` tool refuses a merge that would discard a layout or a flow
+/// somebody chose, and those rules are only correct as long as this is what happens. If
+/// this test ever has to change, that refusal has to be revisited with it.
+#[test]
+fn test_merge_careas_keeps_only_the_survivors_metadata() {
+    let mut page = parse(SAMPLE_3CAREAS, ParserConfig::default()).unwrap();
+
+    page.careas[0].flow = Some("main".to_string());
+    page.careas[0].layout = Some("column1".to_string());
+    page.careas[1].flow = Some("notes".to_string());
+    page.careas[1].layout = Some("column2".to_string());
+    page.careas[1].unknowns.push(HocrUnknown {
+        string: "<hr class=\"separator\"/>".to_string(),
+    });
+
+    page.merge_careas(&mut vec![0, 1]).unwrap();
+
+    assert_eq!(page.careas.len(), 2);
+    let survivor = &page.careas[0];
+
+    // The lowest index survives and keeps its own identity wholesale.
+    assert_eq!(survivor.id, "carea_1");
+    assert_eq!(survivor.flow.as_deref(), Some("main"));
+    assert_eq!(survivor.layout.as_deref(), Some("column1"));
+
+    // Blocks are the only thing carried over.
+    assert_eq!(survivor.blocks.len(), 2);
+    assert_eq!(survivor.blocks[0].id, "par_1");
+    assert_eq!(survivor.blocks[1].id, "par_2");
+
+    // The absorbed carea's layout, flow and unrecognised markup are simply gone. This
+    // is why an agent merging careas has to be told what it is about to lose.
+    assert!(
+        survivor.unknowns.is_empty(),
+        "the absorbed carea's markup is dropped, not appended"
+    );
 }

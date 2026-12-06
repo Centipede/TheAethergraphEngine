@@ -86,7 +86,7 @@ There are two ways in, because they are good at different moments:
 Either way the result is an ordinary `original.html`, indistinguishable from a
 Tesseract run except that the characters are exact and carry a confidence of
 100. Running it again replaces the page's hOCR, and refuses without `force`
-when there are unsaved edits — the same bargain as a rescan. Only one of the
+when a page has been edited — the same bargain as a rescan. Only one of the
 two may run at a time, since both rewrite the same file.
 
 **Which text a PDF carries is reported, not assumed.** Text drawn on the page

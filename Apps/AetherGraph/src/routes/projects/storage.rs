@@ -303,7 +303,17 @@ pub fn save_hocr_edited(projects_dir: &PathBuf, machine_name: &str, scan: &str, 
     fs::write(dir.join("edited.html"), hocr)
 }
 
-pub fn has_unsaved_edits(projects_dir: &PathBuf, machine_name: &str, scan: &str) -> bool {
+/// Whether a page has been edited away from what OCR produced.
+///
+/// True when the page's `edited.html` exists and differs from its `original.html`.
+/// Both files are on disk: there is no pending or in-memory state anywhere in
+/// AetherGraph, and this says nothing about anything being unwritten. It answers
+/// "has somebody worked on this page", which is why a forced rescan consults it
+/// before overwriting the original.
+///
+/// An edited file byte-identical to the original counts as no edits, so restoring a
+/// page from its original clears the flag without deleting anything.
+pub fn has_edits(projects_dir: &PathBuf, machine_name: &str, scan: &str) -> bool {
     let edited = hocr_edited_path(projects_dir, machine_name, scan);
     let original = hocr_original_path(projects_dir, machine_name, scan);
     match (fs::read_to_string(&edited), fs::read_to_string(&original)) {

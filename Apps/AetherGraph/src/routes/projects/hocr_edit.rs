@@ -36,6 +36,28 @@ pub fn resolve_blocks(page: &HocrPage, ids: &[String]) -> Result<Vec<(usize, usi
     Ok(out)
 }
 
+/// Resolve a carea id to its index, rejecting anything that is not a carea.
+///
+/// Like [`resolve_blocks`], the error names the id and says what it actually is, because
+/// the caller is often an agent working from ids it read a moment ago.
+pub fn resolve_carea(page: &HocrPage, id: &str) -> Result<usize, String> {
+    match crate::hocr_parser::find_node(page, id) {
+        Some(HocrPath::Carea { carea }) => Ok(carea),
+        Some(_) => Err(format!(
+            "'{id}' is not a carea. Careas are the content areas of a page, with ids              like block_1_1; blocks (par_1_7), lines (line_1_4) and words cannot carry              a layout."
+        )),
+        None => Err(format!("No element '{id}' on this page.")),
+    }
+}
+
+/// Resolve several carea ids to their indices, rejecting anything that is not a carea.
+pub fn resolve_careas(page: &HocrPage, ids: &[String]) -> Result<Vec<usize>, String> {
+    if ids.is_empty() {
+        return Err("No carea ids given.".to_string());
+    }
+    ids.iter().map(|id| resolve_carea(page, id)).collect()
+}
+
 /// Merge the given blocks into the first of them, if there is more than one, and set the
 /// surviving block's kind. Returns the surviving block's id.
 ///
@@ -60,6 +82,41 @@ pub fn merge_and_retype(
     let (carea, block) = blocks[0];
     page.change_block_kind(carea, block, kind);
     Ok(page.careas[carea].blocks[block].id.clone())
+}
+
+/// Merge the given careas into the first of them, if there is more than one, and set the
+/// surviving carea's layout. Returns the surviving carea's id.
+///
+/// The carea-level twin of [`merge_and_retype`], and the one place a caller should reach
+/// for when a layout decision and a merge are the same decision.
+pub fn merge_and_relayout(
+    page: &mut HocrPage,
+    ids: &[String],
+    layout: Option<String>,
+) -> Result<String, String> {
+    let mut careas = resolve_careas(page, ids)?;
+
+    if careas.len() > 1 {
+        // For careas, document order IS index order, so this check catches nothing
+        // merge_careas would let through. Its whole job is the message: merge_careas
+        // reports non-consecutive careas as raw indices, which mean nothing to a caller
+        // that only knows ids. Do not "simplify" it away.
+        check_careas_consecutive(page, ids)?;
+        page.merge_careas(&mut careas)?;
+    }
+
+    // merge_careas sorted and deduped the vec in place, so the lowest index is the
+    // survivor -- and the cleanup_carea at the end of it REMOVES that carea when the
+    // whole group held no blocks between them, which is why this is a get().
+    let index = careas[0];
+    if page.careas.get(index).is_none() {
+        return Err(format!(
+            "Careas {ids:?} hold no blocks between them, so nothing survived the merge."
+        ));
+    }
+
+    page.change_carea_layout(index, layout);
+    Ok(page.careas[index].id.clone())
 }
 
 /// Write a page back and keep the structure database truthful.
@@ -89,9 +146,16 @@ fn document_order(page: &HocrPage) -> Vec<String> {
         .collect()
 }
 
-/// Verify the blocks form an unbroken run, and say what is in the way when they do not.
-fn check_consecutive(page: &HocrPage, ids: &[String]) -> Result<(), String> {
-    let order = document_order(page);
+/// Every carea id on the page, in document order.
+fn carea_order(page: &HocrPage) -> Vec<String> {
+    page.careas.iter().map(|c| c.id.clone()).collect()
+}
+
+/// The ids that sit between `ids` in `order`, or `None` when they form an unbroken run.
+///
+/// Shared by the block and the carea check. The wording of each refusal stays with its
+/// own caller, because what the caller should do about it differs.
+fn between(order: &[String], ids: &[String]) -> Option<Vec<String>> {
     let mut positions: Vec<usize> = ids
         .iter()
         .filter_map(|id| order.iter().position(|o| o == id))
@@ -99,17 +163,24 @@ fn check_consecutive(page: &HocrPage, ids: &[String]) -> Result<(), String> {
     positions.sort_unstable();
     positions.dedup();
 
-    let (Some(&first), Some(&last)) = (positions.first(), positions.last()) else {
-        return Ok(());
-    };
+    let (&first, &last) = (positions.first()?, positions.last()?);
     if last - first + 1 == positions.len() {
-        return Ok(());
+        return None;
     }
 
-    let between: Vec<&str> = (first..=last)
-        .filter(|i| !positions.contains(i))
-        .map(|i| order[i].as_str())
-        .collect();
+    Some(
+        (first..=last)
+            .filter(|i| !positions.contains(i))
+            .map(|i| order[i].clone())
+            .collect(),
+    )
+}
+
+/// Verify the blocks form an unbroken run, and say what is in the way when they do not.
+fn check_consecutive(page: &HocrPage, ids: &[String]) -> Result<(), String> {
+    let Some(between) = between(&document_order(page), ids) else {
+        return Ok(());
+    };
 
     let verb = if between.len() == 1 { "sits" } else { "sit" };
     Err(format!(
@@ -117,6 +188,27 @@ fn check_consecutive(page: &HocrPage, ids: &[String]) -> Result<(), String> {
          Merging them would pull that text into the heading. Reading order runs down \
          each carea in turn, not across the page. Pass a run that \
          find_heading_candidates reported, or mark the blocks separately.",
+        between.join(", ")
+    ))
+}
+
+/// Verify the careas form an unbroken run, and say what is in the way when they do not.
+///
+/// Public, unlike its block-level twin, because a caller doing several merges in one go
+/// has to check every one of them before it mutates anything: a call that merged two
+/// groups and then refused a third would leave the page half-way through a decision.
+pub fn check_careas_consecutive(page: &HocrPage, ids: &[String]) -> Result<(), String> {
+    let Some(between) = between(&carea_order(page), ids) else {
+        return Ok(());
+    };
+
+    let verb = if between.len() == 1 { "sits" } else { "sit" };
+    Err(format!(
+        "Careas {ids:?} are not consecutive: {} {verb} between them in document order, \
+         and merging across them would reorder the page. A carea that interrupts a \
+         column this way is usually a heading or a band spanning it; get_page reports \
+         the same thing as a cluster that is not contiguous. Either take the careas in \
+         between into the group, or leave the column as the two parts it is.",
         between.join(", ")
     ))
 }

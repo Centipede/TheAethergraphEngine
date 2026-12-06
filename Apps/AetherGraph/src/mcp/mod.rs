@@ -8,10 +8,24 @@
 //! Adding a tool means adding one `#[tool]` fn to the `impl AetherGraphMcp` block below.
 //!
 //! Almost everything here is read-only. The exceptions are `set_focus`/`release_focus`,
-//! which touch in-memory session state and never a book, and `mark_heading`, which is the
-//! one tool that edits a page. It writes through `hocr_edit`, the same path the REST
-//! handlers use, so there is no second way for an edit to reach the filesystem and
-//! nowhere else that could forget to reconcile the structure database.
+//! which touch in-memory session state and never a book, and `mark_heading` and
+//! `assign_layouts`, the two tools that edit a page. Both write through `hocr_edit`, the
+//! same path the REST handlers use, so there is no second way for an edit to reach the
+//! filesystem and nowhere else that could forget to reconcile the structure database.
+//!
+//! A tool that writes leaves anything the user has already decided alone by default.
+//! They correct by hand what an agent could not place, and a run whose default overwrote
+//! that would undo their work silently; a wrong value is much harder to find later than
+//! a missing one. `assign_layouts` therefore skips careas that already carry a layout
+//! unless explicitly told not to.
+//!
+//! Merging careas, which `assign_layouts` also does, is held to a stricter version of the
+//! same rule. A merge keeps only the first carea's id, flow and layout and drops the
+//! rest in silence, and there is no undoing it short of restoring the whole page from its
+//! OCR output. So a merge that would discard a layout or a flow somebody chose is refused
+//! outright rather than skipped, and a group of careas that is not consecutive in
+//! document order fails the entire call: a page left half-way through one decision is
+//! worse than a page the agent has not touched.
 
 pub mod dto;
 pub mod features;
@@ -146,6 +160,47 @@ pub struct MarkHeadingArgs {
     /// When given, the mark is refused if the blocks do not actually say that — a guard
     /// against ids that went stale earlier in the loop.
     pub expect_text: Option<String>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct LayoutAssignment {
+    /// The careas this entry is about, by id, as `get_page` reported them
+    /// (`block_1_1`). With `merge` left off this is simply the careas that share a
+    /// layout, each assigned on its own. With `merge` true it is ONE group that becomes
+    /// ONE carea.
+    pub carea_ids: Vec<String>,
+    /// The name of one of the project's layouts, spelled exactly as `get_project` gave
+    /// it. The empty string means "no layout", which clears an assignment.
+    pub layout: String,
+    /// Merge these careas into a single carea, which then carries the layout. This is
+    /// how to consolidate a column the recogniser cut into several careas.
+    ///
+    /// The careas must be consecutive in document order; `get_page`'s `carea_clusters`
+    /// says whether they are. A merge cannot be undone except by restoring the whole
+    /// page from its OCR output, so pass true only for careas that plainly belong
+    /// together, and tell the user what you are about to merge before you do it.
+    pub merge: Option<bool>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct AssignLayoutsArgs {
+    /// The project's `machine_name`.
+    pub machine_name: String,
+    /// The page to assign, by stem or printed name.
+    pub page: String,
+    /// What the careas on the page belong to, one entry per group. Pass every carea you
+    /// have decided about in one call: a page's layout is a single decision, and the
+    /// result then tells you which careas you left undecided.
+    pub assignments: Vec<LayoutAssignment>,
+    /// Whether careas that already have a layout may be changed. Defaults to false,
+    /// which leaves every such carea exactly as it is and reports it as skipped.
+    ///
+    /// Only pass true when the user has said so. "Find the careas without layouts and
+    /// assign them one" is the default; "assign layouts to all careas, including the
+    /// ones that already have one" is the only kind of request that warrants true. The
+    /// user assigns layouts by hand as well, and a run that overwrites their work
+    /// quietly is worse than one that does too little.
+    pub reassign: Option<bool>,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -406,7 +461,7 @@ impl AetherGraphMcp {
                 let stem = pages::stem_of(&p.scan);
                 dto::PageSummary {
                     has_hocr: self.has_hocr(&args.machine_name, &stem),
-                    has_unsaved_edits: storage::has_unsaved_edits(
+                    has_edits: storage::has_edits(
                         &self.state.projects_dir,
                         &args.machine_name,
                         &p.scan,
@@ -442,7 +497,7 @@ impl AetherGraphMcp {
         let (page_ref, page) = self.resolve(&args.machine_name, &args.page)?;
         let parsed = self.parse_page(&args.machine_name, &page_ref.stem)?;
         let neighbours = self.neighbour_pages(&args.machine_name, &page_ref.stem);
-        let unsaved = storage::has_unsaved_edits(
+        let has_edits = storage::has_edits(
             &self.state.projects_dir,
             &args.machine_name,
             &page.scan,
@@ -451,8 +506,9 @@ impl AetherGraphMcp {
         Ok(Json(dto::page_view(
             &args.machine_name,
             &page_ref,
-            unsaved,
+            has_edits,
             &parsed,
+            page.crop_edges,
             &neighbours,
             args.include_lines.unwrap_or(false),
         )))
@@ -717,9 +773,8 @@ impl AetherGraphMcp {
         description = "Mark one or more blocks as a heading of a given level, merging \
                        them into a single block first when you pass more than one. \
                        This is the only tool that changes a book. It writes the page's \
-                       edited hOCR, so has_unsaved_edits reads true for that page from \
-                       then on -- that flag means 'differs from the original scan's OCR', \
-                       not 'not saved'. The heading is recorded in the structure database \
+                       edited hOCR, so has_edits reads true for that page from then on. \
+                       The heading is recorded in the structure database \
                        automatically; turning it into a numbered section is the user's \
                        job in the interface. To undo one mark, call again with kind \
                        'paragraph'; to undo everything on a page, the user can restore it \
@@ -874,6 +929,375 @@ impl AetherGraphMcp {
     }
 
     #[tool(
+        description = "Assign careas on one page to the project's layouts. A layout is a \
+                       named area that recurs through the book -- a column, a margin, a \
+                       page-wide band -- named by the user, who describes each one in \
+                       prose that get_project returns. Match a carea's bbox against those \
+                       descriptions, judging position against the page's crop rectangle \
+                       rather than the whole scan, and pass every carea you have decided \
+                       about in one call. \
+                       One entry is one group: `carea_ids` plus the layout they belong \
+                       to. With `merge` true the group is merged into a single carea \
+                       which then carries the layout -- that is how to consolidate a \
+                       column the recogniser cut into several careas. Without `merge`, \
+                       each carea in the group simply gets the layout. The evidence for \
+                       merging is in `get_page`: `carea_clusters` groups the page's \
+                       careas by the horizontal space they share, keeps page-wide bands \
+                       apart from the columns, gives each vertical gap in multiples of \
+                       the page's body leading, and says whether a group is contiguous. \
+                       Careas about a line apart whose left and right edges line up are \
+                       one column; careas several lines apart, or edges that do not line \
+                       up, are separate areas. Only merge when the user has asked for \
+                       careas to be consolidated, and say which ones you are about to \
+                       merge first: a merge is undone only by restoring the whole page \
+                       from its OCR output. A group that is not contiguous in document \
+                       order cannot be merged, and this tool then refuses the WHOLE call \
+                       and names the careas in the way. A merge keeps only the first \
+                       carea's id, flow and layout, so it also refuses a group whose \
+                       careas carry a different layout, or different flows, unless you \
+                       pass reassign true. CAREAS THAT ALREADY HAVE A LAYOUT ARE LEFT \
+                       ALONE unless you pass reassign true, which you should only do if \
+                       the user has asked for existing assignments to be changed: they \
+                       assign layouts by hand too, and this tool must not quietly undo \
+                       that. The result lists the careas still without a layout; the page \
+                       is only finished when that list is empty. Do not guess at a carea \
+                       no layout describes -- that usually means the scan is at fault, \
+                       with one box holding both a margin and a column, so stop, show the \
+                       user the page with set_focus in edit mode, and ask them to rework \
+                       it. This tool writes the page's edited hOCR, so has_edits \
+                       reads true for that page from then on."
+    )]
+    async fn assign_layouts(
+        &self,
+        Parameters(args): Parameters<AssignLayoutsArgs>,
+    ) -> Result<Json<dto::AssignLayoutsResult>, McpError> {
+        // Nothing below writes to disk until the single `persist` at the end, so every
+        // `?` on the way there leaves the page exactly as it was. That is what makes a
+        // refused call cost nothing; do not move the write inside a loop.
+        if args.assignments.is_empty() {
+            return Err(McpError::invalid_params(
+                "No assignments given. Pass one entry per group of careas you have \
+                 decided about."
+                    .to_string(),
+                None,
+            ));
+        }
+
+        let project = self.project(&args.machine_name)?;
+        if project.layouts.is_empty() {
+            return Err(McpError::invalid_params(
+                format!(
+                    "Project '{}' declares no layouts, so there is nothing to assign \
+                     careas to. Layouts are the user's own naming system for the \
+                     recurring areas of their book; ask them to set them up in the \
+                     project Overview, with a description of each, before assigning any.",
+                    args.machine_name
+                ),
+                None,
+            ));
+        }
+        let known: Vec<&str> = project.layouts.iter().map(|l| l.name.as_str()).collect();
+
+        // Validate everything that needs no page first, cheapest and most likely wrong
+        // first, so a single bad entry cannot leave half a page assigned.
+        let mut seen: Vec<&str> = Vec::new();
+        for (position, a) in args.assignments.iter().enumerate() {
+            if a.carea_ids.is_empty() {
+                return Err(McpError::invalid_params(
+                    format!(
+                        "Assignment {} names no careas. Each entry is one group: give at \
+                         least one carea_id. Nothing was changed.",
+                        position + 1
+                    ),
+                    None,
+                ));
+            }
+            let wanted = a.layout.trim();
+            if !wanted.is_empty() && !known.contains(&wanted) {
+                return Err(McpError::invalid_params(
+                    format!(
+                        "'{}' is not a layout in this project, and nothing was changed. \
+                         The layouts are: {}. The names are the user's own and cannot be \
+                         invented; if none of them describes this carea, say so rather \
+                         than inventing one.",
+                        a.layout,
+                        known.join(", ")
+                    ),
+                    None,
+                ));
+            }
+            for id in &a.carea_ids {
+                if seen.contains(&id.as_str()) {
+                    return Err(McpError::invalid_params(
+                        format!(
+                            "Carea '{id}' appears twice in assignments, so it is unclear \
+                             which layout you meant. Nothing was changed."
+                        ),
+                        None,
+                    ));
+                }
+                seen.push(id.as_str());
+            }
+        }
+
+        let (page_ref, _page) = self.resolve(&args.machine_name, &args.page)?;
+
+        // Move the user's view first, so they watch the page change. Assist is the mode
+        // built for layout work across pages. A view that will not move is no reason to
+        // refuse the edit.
+        let _ = self.focus_on(&args.machine_name, &page_ref.stem, "assist");
+
+        let mut parsed = self.parse_page(&args.machine_name, &page_ref.stem)?;
+        let reassign = args.reassign.unwrap_or(false);
+
+        // Every id has to resolve before anything moves, since one stale id in the last
+        // entry would otherwise be found only after the earlier ones had been merged.
+        for a in &args.assignments {
+            for id in &a.carea_ids {
+                hocr_edit::resolve_carea(&parsed, id).map_err(|e| {
+                    McpError::invalid_params(
+                        format!(
+                            "{e} Nothing was changed. Carea ids come from get_page for \
+                             this page; they change when careas are merged or split."
+                        ),
+                        None,
+                    )
+                })?;
+            }
+        }
+
+        // Then check every merge, all against the original page. That is sound even
+        // though a merge shifts what follows it: the groups are disjoint, so if a member
+        // of one group sat between two members of another, that other group was already
+        // broken and is refused here too.
+        for a in &args.assignments {
+            if !merges(a) {
+                continue;
+            }
+            hocr_edit::check_careas_consecutive(&parsed, &a.carea_ids)
+                .map_err(|e| McpError::invalid_params(format!("{e} Nothing was changed."), None))?;
+
+            // A merge keeps only the first carea's id, flow and layout and drops the
+            // rest without a word, so refuse before it happens when that would lose
+            // something somebody chose. The user assigns layouts by hand too.
+            let wanted = layout_of(a);
+            for id in &a.carea_ids {
+                let index = hocr_edit::resolve_carea(&parsed, id)
+                    .map_err(|e| McpError::internal_error(e, None))?;
+                let current = non_empty(parsed.careas[index].layout.clone());
+                if let Some(kept) = current {
+                    if Some(&kept) != wanted.as_ref() && !reassign {
+                        return Err(McpError::invalid_params(
+                            format!(
+                                "Carea '{id}' already has the layout '{kept}', and \
+                                 merging it into this group would discard that. Nothing \
+                                 was changed. Somebody chose it, quite possibly the user \
+                                 by hand -- ask before calling again with reassign true, \
+                                 or leave this carea out of the group."
+                            ),
+                            None,
+                        ));
+                    }
+                }
+            }
+
+            let mut flows: Vec<String> = Vec::new();
+            for id in &a.carea_ids {
+                let index = hocr_edit::resolve_carea(&parsed, id)
+                    .map_err(|e| McpError::internal_error(e, None))?;
+                if let Some(flow) = non_empty(parsed.careas[index].flow.clone()) {
+                    if !flows.contains(&flow) {
+                        flows.push(flow);
+                    }
+                }
+            }
+            if flows.len() > 1 && !reassign {
+                return Err(McpError::invalid_params(
+                    format!(
+                        "The careas {:?} belong to different flows ({}), and a merge \
+                         would keep only the first. Nothing was changed. Careas in \
+                         different reading streams are usually not one area; if they \
+                         really are, call again with reassign true and set the flow \
+                         afterwards.",
+                        a.carea_ids,
+                        flows.join(", ")
+                    ),
+                    None,
+                ));
+            }
+        }
+
+        let mut assigned: Vec<dto::AssignedLayout> = Vec::new();
+        let mut skipped: Vec<dto::SkippedLayout> = Vec::new();
+        let mut merged: Vec<dto::MergedCareas> = Vec::new();
+        let mut lost_unknowns: Vec<String> = Vec::new();
+
+        for a in &args.assignments {
+            let wanted = layout_of(a);
+
+            if merges(a) {
+                // What the merge is about to discard, read before it happens.
+                let mut before: Vec<(String, Option<String>, Option<String>, usize)> =
+                    Vec::with_capacity(a.carea_ids.len());
+                for id in &a.carea_ids {
+                    let index = hocr_edit::resolve_carea(&parsed, id)
+                        .map_err(|e| McpError::internal_error(e, None))?;
+                    let carea = &parsed.careas[index];
+                    before.push((
+                        carea.id.clone(),
+                        non_empty(carea.layout.clone()),
+                        non_empty(carea.flow.clone()),
+                        carea.unknowns.len(),
+                    ));
+                }
+
+                let survivor =
+                    hocr_edit::merge_and_relayout(&mut parsed, &a.carea_ids, wanted.clone())
+                        .map_err(|e| McpError::invalid_params(e, None))?;
+
+                let gone: Vec<&(String, Option<String>, Option<String>, usize)> =
+                    before.iter().filter(|(id, ..)| *id != survivor).collect();
+
+                lost_unknowns.extend(
+                    gone.iter()
+                        .filter(|(_, _, _, unknowns)| *unknowns > 0)
+                        .map(|(id, ..)| id.clone()),
+                );
+
+                merged.push(dto::MergedCareas {
+                    carea_id: survivor,
+                    merged_from: gone.iter().map(|(id, ..)| id.clone()).collect(),
+                    layout: wanted.clone(),
+                    dropped_layouts: gone
+                        .iter()
+                        .filter_map(|(_, layout, _, _)| layout.clone())
+                        .filter(|layout| Some(layout) != wanted.as_ref())
+                        .collect(),
+                    dropped_flows: gone
+                        .iter()
+                        .filter_map(|(_, _, flow, _)| flow.clone())
+                        .collect(),
+                });
+                continue;
+            }
+
+            for id in &a.carea_ids {
+                // Resolved here rather than up front because an earlier group's merge
+                // has shifted every index after it. Ids are stable; indices are not.
+                let index = hocr_edit::resolve_carea(&parsed, id)
+                    .map_err(|e| McpError::internal_error(e, None))?;
+                let current = non_empty(parsed.careas[index].layout.clone());
+
+                // Asking for the layout a carea already has is a no-op either way, so it
+                // is neither a change nor a conflict worth reporting. A re-run over a
+                // page that is already right should look quiet, not contested.
+                if current == wanted {
+                    continue;
+                }
+
+                if let Some(kept) = &current {
+                    if !reassign {
+                        skipped.push(dto::SkippedLayout {
+                            carea_id: id.clone(),
+                            kept: kept.clone(),
+                            requested: wanted.clone(),
+                        });
+                        continue;
+                    }
+                }
+
+                parsed.change_carea_layout(index, wanted.clone());
+                assigned.push(dto::AssignedLayout {
+                    carea_id: id.clone(),
+                    layout: wanted.clone(),
+                });
+            }
+        }
+
+        let unassigned_carea_ids: Vec<String> = parsed
+            .careas
+            .iter()
+            .filter(|c| c.layout.as_ref().map_or(true, |l| l.trim().is_empty()))
+            .map(|c| c.id.clone())
+            .collect();
+
+        let mut warnings = Vec::new();
+        if !merged.is_empty() {
+            warnings.push(format!(
+                "{} group(s) of careas were merged into one. The ids of the careas that \
+                 are gone are now stale; call get_page again before acting on this page \
+                 further.",
+                merged.len()
+            ));
+        }
+        let dropped_flows: Vec<String> = merged
+            .iter()
+            .flat_map(|m| m.dropped_flows.iter().cloned())
+            .collect();
+        if !dropped_flows.is_empty() {
+            warnings.push(format!(
+                "The merge discarded the flow(s) {} from careas that no longer exist. \
+                 Tell the user, and check the surviving carea's flow.",
+                dropped_flows.join(", ")
+            ));
+        }
+        if !lost_unknowns.is_empty() {
+            warnings.push(format!(
+                "Carea(s) {} carried hOCR markup this editor does not understand, and it \
+                 was lost in the merge.",
+                lost_unknowns.join(", ")
+            ));
+        }
+        if !skipped.is_empty() {
+            warnings.push(format!(
+                "{} carea(s) already had a layout and were left as they are. Somebody \
+                 chose those, quite possibly the user by hand. Ask before calling again \
+                 with reassign true.",
+                skipped.len()
+            ));
+        }
+        if !unassigned_carea_ids.is_empty() {
+            warnings.push(format!(
+                "Page '{}' still has carea(s) with no layout: {}. The page is not \
+                 finished. If no layout describes one of them, the scan is usually at \
+                 fault -- stop here, show the user this page in edit mode, and ask them \
+                 to rework it rather than guessing.",
+                page_ref.name,
+                unassigned_carea_ids.join(", ")
+            ));
+        }
+
+        let changed = !assigned.is_empty() || !merged.is_empty();
+        if !changed {
+            warnings.push(
+                "Nothing needed changing, so the page was not written.".to_string(),
+            );
+        } else {
+            parsed.page_id = page_ref.stem.clone();
+            hocr_edit::persist(
+                &parsed,
+                &self.state.projects_dir,
+                &args.machine_name,
+                &page_ref.stem,
+            )
+            .map_err(|e| McpError::internal_error(e, None))?;
+        }
+
+        Ok(Json(dto::AssignLayoutsResult {
+            machine_name: args.machine_name.clone(),
+            stem: page_ref.stem.clone(),
+            name: page_ref.name.clone(),
+            assigned,
+            merged,
+            skipped,
+            unassigned_carea_ids,
+            changed,
+            warnings,
+            folio_url: Self::folio_url(&args.machine_name, "assist", &page_ref.stem),
+        }))
+    }
+
+    #[tool(
         description = "Stop steering the user's browser and clear the 'agent is driving' \
                        indicator. Call this when you have finished a run of page work."
     )]
@@ -886,6 +1310,29 @@ impl AetherGraphMcp {
         *guard = None;
         Ok("Focus released; the user is back in control of the view.".to_string())
     }
+}
+
+/// Does this entry ask for its careas to become one?
+///
+/// A group of one has nothing to merge, so `merge` on it falls through to a plain
+/// assignment -- the same courtesy `merge_and_retype` extends to a single block.
+fn merges(assignment: &LayoutAssignment) -> bool {
+    assignment.merge.unwrap_or(false) && assignment.carea_ids.len() > 1
+}
+
+/// The layout an entry asks for, where the empty string means "no layout".
+fn layout_of(assignment: &LayoutAssignment) -> Option<String> {
+    non_empty(Some(assignment.layout.clone()))
+}
+
+/// A value, unless it is absent or nothing but whitespace.
+///
+/// Both sides of every layout comparison go through this, so a stored name with a stray
+/// space around it still counts as the layout it obviously is.
+fn non_empty(value: Option<String>) -> Option<String> {
+    value
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
 }
 
 /// The bbox of whatever an id resolved to, plus a word for what it is.
@@ -976,7 +1423,61 @@ impl ServerHandler for AetherGraphMcp {
                  Keep a list of the entries you could not place, with the reason for \
                  each, and give the user that list at the end: an honest miss list is \
                  worth more than a guess, because a wrong heading is harder to find \
-                 later than a missing one."
+                 later than a missing one.\n\n\
+                 Assigning layouts to a range of pages goes like this. A layout is a \
+                 named area that recurs through the book -- a column, a margin, a \
+                 page-wide band. The names are the user's own system, decided by looking \
+                 through the physical book, and get_project returns each one with the \
+                 user's prose description of where it sits. That description is what you \
+                 match careas against. If a layout has no description, or one too vague \
+                 to tell its area from another's, ask the user to write it in the \
+                 project Overview before you start; do not infer an area from a name.\n\n\
+                 Judge a carea's position against the page's crop rectangle, which \
+                 get_page returns as `crop`, and not against page_bbox: the crop is the \
+                 printed page, while page_bbox includes the scanning edges. Printed page \
+                 names very typically run even for left-hand pages and odd for \
+                 right-hand ones, so a description that treats the two sides \
+                 differently can be applied from the printed name -- but it is a \
+                 convention, not a guarantee, so say which way you are reading it and \
+                 let the user correct you.\n\n\
+                 Before starting, settle one thing with the user and say it back: \
+                 whether careas that already have a layout may be changed. 'Find the \
+                 careas without layouts and assign them one' means leaving them alone, \
+                 which is what assign_layouts does by default. Only a request as \
+                 explicit as 'assign layouts to all careas, including the ones that \
+                 already have one' warrants reassign true. The user assigns layouts by \
+                 hand as well, and overwriting their work quietly is worse than doing \
+                 too little.\n\n\
+                 Then, for each page in order: set_focus on it, get_page, decide which \
+                 layout each carea belongs to, looking at anything ambiguous with \
+                 get_block_image first, and call assign_layouts once with every carea \
+                 you have decided about. The result lists the careas still without a \
+                 layout; the page is done only when that list is empty.\n\n\
+                 Consolidating careas. The recogniser routinely cuts one column into \
+                 several careas, and get_page shows it: carea_clusters groups the \
+                 careas by the horizontal space they share, holds page-wide bands apart \
+                 from the columns so that one band crossing the page cannot chain every \
+                 column together, gives each vertical gap in multiples of the page's \
+                 body leading, and says whether a group is contiguous in document \
+                 order. Careas about a line apart with their edges aligned are one \
+                 column; careas several lines apart are separate areas. Say which \
+                 careas you mean to merge and why before you merge them: a merge keeps \
+                 only the first carea's id, flow and layout, and the only way back is \
+                 restoring the page from its OCR output. Then pass the group as one \
+                 assign_layouts entry with merge true. Only a contiguous group can be \
+                 merged -- where one is not, a heading or a band is usually sitting in \
+                 the middle of the column, and the honest answer is two careas both \
+                 carrying that layout rather than a reordered page.\n\n\
+                 Stop at the first page you cannot finish. Scans are imperfect, and the \
+                 usual reason a carea fits no layout is that the box itself is wrong -- \
+                 one carea holding both a margin and a column, or text from two columns \
+                 at once. No layout describes that, and a guess would be worse than \
+                 stopping. Do not skip the page and carry on either. Call set_focus on \
+                 it in edit mode so the user is looking straight at the problem, name \
+                 the carea and say what is wrong with it, and ask them to rework it by \
+                 hand -- sometimes that means deleting the page and rescanning it under \
+                 controlled conditions. Wait for them, then resume from that page. \
+                 Working this way the two of you can ping-pong through a book."
                     .to_string(),
             )
     }

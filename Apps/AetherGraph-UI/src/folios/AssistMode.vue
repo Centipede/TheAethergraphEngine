@@ -37,6 +37,50 @@
           Save all
         </sl-button>
       </sl-button-group>
+
+      <sl-details summary="Use MCP to assign layouts" class="mcp-help">
+        <p>
+          Layouts can be assigned by an agent over the MCP server, which is the way to do
+          it until the layout system proper arrives.
+        </p>
+        <ol>
+          <li>
+            In the project <strong>Overview</strong>, give every layout a description
+            saying which area of the page it occupies — &ldquo;the left-hand column of
+            the text block&rdquo;, &ldquo;marginal notes outside the text block on the
+            left&rdquo;. That prose is all the agent has to go on, so it is worth being
+            precise about edges.
+          </li>
+          <li>
+            Ask the agent for a range, for example
+            <em>&ldquo;assign layouts to pages 11&ndash;100&rdquo;</em>. It works one
+            page at a time and this screen follows along.
+          </li>
+          <li>
+            By default it leaves CAREAs that already have a layout alone, so your own
+            work is safe. Say <em>&ldquo;including the ones that already have a
+            layout&rdquo;</em> if you want it to overwrite them.
+          </li>
+          <li>
+            It can also <strong>merge</strong> CAREAs as it assigns them, the way the
+            <em>merge</em> tick does in Edit mode — ask for it, for example
+            <em>&ldquo;and consolidate each column into one CAREA&rdquo;</em>. It sees
+            which CAREAs share a column and how far apart they sit, and it will tell you
+            what it means to merge before it does. It refuses rather than guessing when
+            merging would discard a layout or a flow you set, or would reorder the page.
+          </li>
+          <li>
+            It stops at the first page it cannot finish and shows you that page in
+            <strong>Edit</strong> mode. That normally means one CAREA has grabbed two
+            areas at once — a margin together with a column, say. Fix the CAREAs by hand,
+            or delete and rescan the page, then tell it to carry on.
+          </li>
+        </ol>
+        <p class="mcp-help-note">
+          You can always assign layouts yourself with the (Q) tool in Edit mode, and
+          hand the rest back to the agent.
+        </p>
+      </sl-details>
     </template>
 
   </PageWorkspace>
@@ -141,5 +185,26 @@ async function saveAllPages() {
 </script>
 
 <style scoped>
+.mcp-help {
+  margin-top: 0.75rem;
+  font-size: 0.8125rem;
+}
 
+.mcp-help p {
+  margin: 0 0 0.5rem;
+  line-height: 1.45;
+}
+
+.mcp-help ol {
+  margin: 0;
+  padding-left: 1.25rem;
+  display: grid;
+  gap: 0.5rem;
+  line-height: 1.45;
+}
+
+.mcp-help-note {
+  margin: 0.75rem 0 0;
+  color: var(--color-text-muted);
+}
 </style>

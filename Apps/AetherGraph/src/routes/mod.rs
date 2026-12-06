@@ -61,6 +61,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/projects/{machine_name}/pages/{stem}/hocr/careas/change-flow",         post(handlers_api_hocr::carea_change_flow_bulk))
         .route("/projects/{machine_name}/pages/{stem}/hocr/careas/change-layout",       post(handlers_api_hocr::carea_change_layout_bulk))
         .route("/projects/{machine_name}/pages/{stem}/hocr/careas/add",                 post(handlers_api_hocr::carea_add))
+        .route("/projects/{machine_name}/pages/{stem}/hocr/careas/clusters",            get(handlers_api_hocr::careas_clusters))
         .route("/projects/{machine_name}/pages/{stem}/hocr/careas/{id}/merge",          post(handlers_api_hocr::carea_merge))
         .route("/projects/{machine_name}/pages/{stem}/hocr/careas/{id}/split",          post(handlers_api_hocr::carea_split))
         .route("/projects/{machine_name}/pages/{stem}/hocr/careas/{id}/move-up",        post(handlers_api_hocr::carea_move_up))

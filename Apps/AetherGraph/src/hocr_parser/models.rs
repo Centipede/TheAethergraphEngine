@@ -241,9 +241,21 @@ pub struct FlowSchema {
     pub color: Option<ColorSpecification>,
 }
 
+/// A named recurring area of a page, such as a column or a margin.
+///
+/// `description` is the user's own prose account of where the area sits, written in
+/// the project Overview. It is what an agent reads to decide which layout a carea
+/// belongs to, so it is deliberately free text rather than coordinates: the geometric
+/// description of a layout has not been designed yet.
+///
+/// `description` is declared before `color` on purpose. `color` serialises as a
+/// sub-table inside `[[layouts]]`, and TOML rejects a plain value written after a
+/// table, so a scalar field added below it would fail to save the project.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LayoutSchema {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     pub color: Option<ColorSpecification>,
 }
 
@@ -391,6 +403,28 @@ impl HocrBbox {
         let overlapping_me = (intersection.area() as f32 / self.area() as f32) * 100.0;
         let overlapping_other = (intersection.area() as f32 / other.area() as f32) * 100.0;
         Overlap{overlapping_self_pct: overlapping_me, overlapping_other_pct: overlapping_other}
+    }
+
+    /// Width of the two boxes' horizontal overlap; 0 when they are disjoint.
+    ///
+    /// Computed directly rather than as `self.intersection(other).width()`. The two are
+    /// numerically identical, because `width()` clamps, but the intersection route hands
+    /// back a box whose top and bottom are inverted and meaningless, and sooner or later
+    /// somebody reuses that box. This also never touches `overlap_percentage`, whose
+    /// division by a possibly-zero area is relied on elsewhere and must stay as it is.
+    pub fn x_overlap(self, other: HocrBbox) -> i32 {
+        (std::cmp::min(self.right(), other.right())
+            - std::cmp::max(self.left(), other.left()))
+        .max(0)
+    }
+
+    /// Vertical distance from the bottom of `self` down to the top of `other`.
+    ///
+    /// Negative when the two overlap vertically, so the sign carries information and the
+    /// caller decides what to make of it. This is the bbox-level form of the free
+    /// function `operations::y_advance`, which does the same arithmetic on two blocks.
+    pub fn y_gap_to(self, other: HocrBbox) -> i32 {
+        other.top() - self.bottom()
     }
 }
 
