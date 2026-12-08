@@ -77,6 +77,45 @@ pub struct PageArgs {
     /// heading shares a block with body text and you need to see where one ends and the
     /// other begins.
     pub include_lines: Option<bool>,
+    /// Also return each line's individual words, with their ids, text and confidence.
+    /// This is the only way to learn the word ids that `change_word_texts` and
+    /// `remove_words` take. Off by default, and expensive: a page holds a few dozen
+    /// blocks but several hundred words, so ask for it on the page you are correcting
+    /// and not while surveying a book. Implies `include_lines`, since words are reported
+    /// inside their lines.
+    pub include_words: Option<bool>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct ChangeWordTextsArgs {
+    /// The project's `machine_name`.
+    pub machine_name: String,
+    /// Which page the words are on: the scan stem (`prolog-5`) or the printed page
+    /// number (`vi`).
+    pub page: String,
+    /// The words to retype. Send every correction you have for a page in one call: the
+    /// page is written once, whether you fix one word or forty.
+    pub words: Vec<WordTextEntry>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct WordTextEntry {
+    /// The word's id, e.g. `word_1_12`, from `get_page` with `include_words`.
+    pub word_id: String,
+    /// What the word should say. Empty is refused; `remove_words` is how a word goes
+    /// away.
+    pub text: String,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct RemoveWordsArgs {
+    /// The project's `machine_name`.
+    pub machine_name: String,
+    /// Which page the words are on: the scan stem or the printed page number.
+    pub page: String,
+    /// The words to remove, by id, from `get_page` with `include_words`. Only word ids
+    /// are accepted: this tool cannot delete a line, a block or a carea.
+    pub word_ids: Vec<String>,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -376,6 +415,37 @@ impl AetherGraphMcp {
         Ok(())
     }
 
+    /// Resolve a page, move the user's view to it, parse it, edit it, and write the
+    /// result -- the shape every write tool shares.
+    ///
+    /// The write happens once, after `edit` returns, so every `?` inside the closure
+    /// leaves the page exactly as it was on disk. The closure says whether anything
+    /// actually changed, and a page nobody changed is not rewritten: a no-op write would
+    /// flip `has_edits` and tell the user they had edited a page they had only looked at.
+    fn edit_page<T>(
+        &self,
+        machine_name: &str,
+        page: &str,
+        edit: impl FnOnce(&mut HocrPage) -> Result<(T, bool), McpError>,
+    ) -> Result<(pages::PageRef, T, bool), McpError> {
+        let (page_ref, _) = self.resolve(machine_name, page)?;
+
+        // The view moves first, so the user is looking at the page at the moment it
+        // changes. A view that will not move is no reason to refuse the edit.
+        let _ = self.focus_on(machine_name, &page_ref.stem, "edit");
+
+        let mut parsed = self.parse_page(machine_name, &page_ref.stem)?;
+        let (out, changed) = edit(&mut parsed)?;
+
+        if changed {
+            parsed.page_id = page_ref.stem.clone();
+            hocr_edit::persist(&parsed, &self.state.projects_dir, machine_name, &page_ref.stem)
+                .map_err(|e| McpError::internal_error(e, None))?;
+        }
+
+        Ok((page_ref, out, changed))
+    }
+
     /// The page itself plus up to `radius` pages either side, in book order.
     ///
     /// A heading frequently sits on the page after the one its table-of-contents entry
@@ -510,7 +580,10 @@ impl AetherGraphMcp {
             &parsed,
             page.crop_edges,
             &neighbours,
-            args.include_lines.unwrap_or(false),
+            // Words are nested inside lines, so asking for words without lines would
+            // report nothing at all. Take the request as meaning what it plainly means.
+            args.include_lines.unwrap_or(false) || args.include_words.unwrap_or(false),
+            args.include_words.unwrap_or(false),
         )))
     }
 
@@ -1298,6 +1371,142 @@ impl AetherGraphMcp {
     }
 
     #[tool(
+        description = "Correct what one or more words on a page say. This changes a book: \
+                       it writes the page's edited hOCR, so has_edits reads true for that \
+                       page from then on. Only the text changes -- the word keeps its \
+                       box, its confidence and its language -- so this is the tool for a \
+                       word the recogniser misread, not for one it split in two or put in \
+                       the wrong place. Word ids come from get_page with include_words, \
+                       and they go stale: merging or rescanning words renumbers them, so \
+                       read the page again after any write rather than reusing a list. \
+                       Empty text is refused, because a blanked word stays in the page \
+                       where nobody can see it; remove_words is how a word goes away. \
+                       Send a page's corrections in one call. If any word in the call is \
+                       refused, none of them is changed, so a refusal is always safe to \
+                       correct and retry. Retype only what the scan actually says, \
+                       checked against get_block_image -- not what the sentence ought to \
+                       say. A plausible word that is not the printed one is worse than a \
+                       visible OCR error, because nothing downstream will ever flag it."
+    )]
+    async fn change_word_texts(
+        &self,
+        Parameters(args): Parameters<ChangeWordTextsArgs>,
+    ) -> Result<Json<dto::ChangeWordTextsResult>, McpError> {
+        if args.words.is_empty() {
+            return Err(McpError::invalid_params(
+                "No words given. Pass each word's id and the text it should have."
+                    .to_string(),
+                None,
+            ));
+        }
+
+        let changes: Vec<hocr_edit::WordTextChange> = args
+            .words
+            .iter()
+            .map(|w| hocr_edit::WordTextChange {
+                word_id: w.word_id.clone(),
+                text: w.text.clone(),
+            })
+            .collect();
+
+        let (page_ref, words, changed) =
+            self.edit_page(&args.machine_name, &args.page, |parsed| {
+                let applied = hocr_edit::change_word_texts(parsed, &changes).map_err(|e| {
+                    McpError::invalid_params(
+                        format!(
+                            "{e} Word ids come from get_page with include_words, and they \
+                             are renumbered by any merge or rescan."
+                        ),
+                        None,
+                    )
+                })?;
+                let changed = applied.iter().any(|a| a.changed);
+                Ok((applied, changed))
+            })?;
+
+        let mut warnings = Vec::new();
+        if !changed {
+            warnings.push(
+                "Every word already said what you asked for, so the page was not written."
+                    .to_string(),
+            );
+        }
+
+        Ok(Json(dto::ChangeWordTextsResult {
+            machine_name: args.machine_name.clone(),
+            stem: page_ref.stem.clone(),
+            name: page_ref.name.clone(),
+            words: words
+                .into_iter()
+                .map(|a| dto::ChangedWord {
+                    word_id: a.word_id,
+                    text: a.text,
+                    previous_text: a.previous_text,
+                    changed: a.changed,
+                })
+                .collect(),
+            changed,
+            warnings,
+            folio_url: Self::folio_url(&args.machine_name, "edit", &page_ref.stem),
+        }))
+    }
+
+    #[tool(
+        description = "Remove one or more words from a page. This changes a book: it \
+                       writes the page's edited hOCR, so has_edits reads true for that \
+                       page from then on, and the only way back is restoring the page \
+                       from its OCR output, which loses every other edit on it. Use this \
+                       for words the recogniser invented out of specks, stains or page \
+                       furniture -- not for words it misread, which change_word_texts \
+                       corrects in place. Removing the last word of a line removes the \
+                       line too, and that cascades up to the block and the carea, so \
+                       emptying a block is a way to delete it by accident: say which \
+                       words you mean to remove and why before you call. Only word ids \
+                       are accepted, from get_page with include_words."
+    )]
+    async fn remove_words(
+        &self,
+        Parameters(args): Parameters<RemoveWordsArgs>,
+    ) -> Result<Json<dto::RemoveWordsResult>, McpError> {
+        if args.word_ids.is_empty() {
+            return Err(McpError::invalid_params(
+                "No word ids given. Pass the ids of the words to remove.".to_string(),
+                None,
+            ));
+        }
+
+        let (page_ref, (removed, mut warnings), changed) =
+            self.edit_page(&args.machine_name, &args.page, |parsed| {
+                let out = hocr_edit::remove_words(parsed, &args.word_ids).map_err(|e| {
+                    McpError::invalid_params(
+                        format!(
+                            "{e} Word ids come from get_page with include_words. To delete \
+                             anything larger than a word, the user does it in the Folios \
+                             editor."
+                        ),
+                        None,
+                    )
+                })?;
+                let changed = !out.0.is_empty();
+                Ok((out, changed))
+            })?;
+
+        if !changed {
+            warnings.push("Nothing was removed, so the page was not written.".to_string());
+        }
+
+        Ok(Json(dto::RemoveWordsResult {
+            machine_name: args.machine_name.clone(),
+            stem: page_ref.stem.clone(),
+            name: page_ref.name.clone(),
+            removed,
+            changed,
+            warnings,
+            folio_url: Self::folio_url(&args.machine_name, "edit", &page_ref.stem),
+        }))
+    }
+
+    #[tool(
         description = "Stop steering the user's browser and clear the 'agent is driving' \
                        indicator. Call this when you have finished a run of page work."
     )]
@@ -1468,7 +1677,18 @@ impl ServerHandler for AetherGraphMcp {
                  merged -- where one is not, a heading or a band is usually sitting in \
                  the middle of the column, and the honest answer is two careas both \
                  carrying that layout rather than a reordered page.\n\n\
-                 Stop at the first page you cannot finish. Scans are imperfect, and the \
+                 Correcting OCR text. Call get_page with include_words to get the \
+                 word ids, and read the low-confidence words against the scan with \
+                 get_block_image before touching any of them. Then send the page's \
+                 corrections in one change_word_texts call. Retype what the page \
+                 actually says, and nothing else: a word you corrected into what the \
+                 sentence ought to say reads perfectly and is wrong forever, because \
+                 nobody downstream has any reason to doubt it. Where the scan is \
+                 genuinely unreadable, leave the word as it is and tell the user which \
+                 one it was -- a visible OCR error is a thing they can fix, a confident \
+                 guess is not. remove_words is for words the recogniser made out of \
+                 specks and stains, not for words it misread.\n\n\
+                                  Stop at the first page you cannot finish. Scans are imperfect, and the \
                  usual reason a carea fits no layout is that the box itself is wrong -- \
                  one carea holding both a margin and a column, or text from two columns \
                  at once. No layout describes that, and a guess would be worse than \

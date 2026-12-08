@@ -626,6 +626,7 @@ fn page_view_echoes_both_page_names_and_keeps_scan_coordinates() {
         CropEdges::default(),
         &[],
         false,
+        false,
     );
 
     assert_eq!(view.stem, "prolog-5");
@@ -668,6 +669,7 @@ fn view_of(page: &HocrPage) -> dto::PageView {
         page,
         CropEdges::default(),
         &[],
+        false,
         false,
     )
 }
@@ -1401,6 +1403,7 @@ fn a_page_reports_its_crop_rectangle_so_position_is_judged_against_the_printed_p
         CropEdges::default(),
         &[],
         false,
+        false,
     );
     assert_eq!(
         uncropped.crop, None,
@@ -1414,6 +1417,7 @@ fn a_page_reports_its_crop_rectangle_so_position_is_judged_against_the_printed_p
         &page,
         CropEdges { left: 50, top: 30, right: 100, bottom: 60 },
         &[],
+        false,
         false,
     );
     assert_eq!(cropped.page_bbox, [0, 0, 2000, 3000]);
@@ -1440,6 +1444,7 @@ fn crop_insets_that_swallow_the_page_report_nothing_rather_than_an_inverted_rect
         &page,
         CropEdges { left: 1500, top: 0, right: 1500, bottom: 0 },
         &[],
+        false,
         false,
     );
 
@@ -2236,4 +2241,339 @@ async fn an_entry_naming_no_careas_is_refused_before_the_page_is_read() {
 
     assert!(err.message.contains("no careas"), "{}", err.message);
     assert!(!has_been_written(&state));
+}
+
+// ── WORD TEXT ────────────────────────────────────────────────────────────────
+
+/// A word carrying everything the recogniser read about it, so a text change can be
+/// checked for leaving all of it alone.
+fn read_word(id: &str, text: &str, left: i32) -> HocrWord {
+    HocrWord {
+        level: "word".to_string(),
+        id: id.to_string(),
+        bbox: HocrBbox::new(left, 100, left + 80, 140),
+        lang: Some("dan".to_string()),
+        text: text.to_string(),
+        wconf: 41,
+        dropcap: None,
+    }
+}
+
+/// One carea, one block, one line, with the given words.
+fn word_page(words: Vec<HocrWord>) -> HocrPage {
+    hocr_page(vec![carea(
+        "block_1_1",
+        100,
+        900,
+        vec![block("par_1_1", 100, 900, vec![line("line_1_1", 100, 140, Some(48.0), words)])],
+    )])
+}
+
+#[test]
+fn changing_a_words_text_leaves_the_recognisers_own_readings_of_it_alone() {
+    let mut page = word_page(vec![read_word("word_1_1", "Mosl<va", 100)]);
+    let before = page.careas[0].blocks[0].lines[0].words[0].clone();
+
+    let applied = hocr_edit::change_word_text(&mut page, "word_1_1", "Moskva")
+        .expect("a word's text can be corrected");
+
+    let after = &page.careas[0].blocks[0].lines[0].words[0];
+    assert_eq!(after.text, "Moskva");
+    assert_eq!(applied.previous_text, "Mosl<va");
+    assert!(applied.changed);
+
+    // The box, the confidence and the language are the recogniser's reading of the
+    // pixels, which a corrected spelling does not revise.
+    assert_eq!(after.bbox, before.bbox, "the box must not move");
+    assert_eq!(after.wconf, before.wconf, "confidence is not ours to raise");
+    assert_eq!(after.lang, before.lang);
+    assert_eq!(after.dropcap, before.dropcap);
+    assert_eq!(after.id, before.id, "the id must survive a text change");
+}
+
+#[test]
+fn a_dropcap_is_stored_apart_from_the_text_and_survives_a_correction() {
+    let mut word = read_word("word_1_1", "ejen", 100);
+    word.dropcap = Some("V".to_string());
+    let mut page = word_page(vec![word]);
+
+    hocr_edit::change_word_text(&mut page, "word_1_1", "ejendom").expect("the text changes");
+
+    let after = &page.careas[0].blocks[0].lines[0].words[0];
+    assert_eq!(after.text, "ejendom");
+    assert_eq!(after.dropcap.as_deref(), Some("V"), "the initial is not part of the text");
+}
+
+#[test]
+fn text_is_trimmed_rather_than_written_with_the_whitespace_around_it() {
+    let mut page = word_page(vec![read_word("word_1_1", "Moskva", 100)]);
+
+    hocr_edit::change_word_text(&mut page, "word_1_1", "  Kiev \n").expect("the text changes");
+
+    assert_eq!(page.careas[0].blocks[0].lines[0].words[0].text, "Kiev");
+}
+
+#[test]
+fn a_word_cannot_be_blanked_and_the_refusal_names_the_way_to_remove_it() {
+    let mut page = word_page(vec![read_word("word_1_1", "Moskva", 100)]);
+
+    for blank in ["", "   ", "\t\n"] {
+        let err = hocr_edit::change_word_text(&mut page, "word_1_1", blank)
+            .expect_err("a blank word would be invisible but still in the file");
+        assert!(err.contains("Remove the word"), "{err}");
+    }
+
+    assert_eq!(
+        page.careas[0].blocks[0].lines[0].words[0].text, "Moskva",
+        "a refused change must leave the word as it was"
+    );
+}
+
+#[test]
+fn only_a_word_can_have_its_text_changed_and_the_error_says_what_was_passed_instead() {
+    let mut page = word_page(vec![read_word("word_1_1", "Moskva", 100)]);
+
+    for (id, what) in [("par_1_1", "block"), ("line_1_1", "line"), ("block_1_1", "carea")] {
+        let err = hocr_edit::change_word_text(&mut page, id, "Kiev")
+            .expect_err("only words carry their own text");
+        assert!(err.contains("is not a word"), "{err}");
+        assert!(err.contains(id), "the error must name the id, got: {err}");
+        let _ = what;
+    }
+
+    let err = hocr_edit::change_word_text(&mut page, "word_9_9", "Kiev")
+        .expect_err("an id that is not on the page cannot be changed");
+    assert!(err.contains("No element 'word_9_9'"), "{err}");
+}
+
+#[test]
+fn one_bad_entry_leaves_every_word_in_the_batch_as_it_was() {
+    let mut page = word_page(vec![
+        read_word("word_1_1", "Mosl<va", 100),
+        read_word("word_1_2", "statcn", 200),
+    ]);
+
+    let err = hocr_edit::change_word_texts(
+        &mut page,
+        &[
+            hocr_edit::WordTextChange { word_id: "word_1_1".into(), text: "Moskva".into() },
+            hocr_edit::WordTextChange { word_id: "word_1_2".into(), text: "staten".into() },
+            hocr_edit::WordTextChange { word_id: "word_9_9".into(), text: "1242".into() },
+        ],
+    )
+    .expect_err("an id that is not on the page refuses the whole call");
+
+    assert!(err.contains("Nothing was changed."), "{err}");
+
+    // The two good corrections sat before the bad one in the list, which is exactly the
+    // case where a loop without the validation pass would have written half the batch.
+    let words = &page.careas[0].blocks[0].lines[0].words;
+    assert_eq!(words[0].text, "Mosl<va");
+    assert_eq!(words[1].text, "statcn");
+}
+
+#[test]
+fn a_batch_that_blanks_one_word_changes_none_of_them() {
+    let mut page = word_page(vec![
+        read_word("word_1_1", "Mosl<va", 100),
+        read_word("word_1_2", "statcn", 200),
+    ]);
+
+    let err = hocr_edit::change_word_texts(
+        &mut page,
+        &[
+            hocr_edit::WordTextChange { word_id: "word_1_1".into(), text: "Moskva".into() },
+            hocr_edit::WordTextChange { word_id: "word_1_2".into(), text: "  ".into() },
+        ],
+    )
+    .expect_err("a blank word refuses the whole call");
+
+    assert!(err.contains("Remove the word"), "{err}");
+    assert_eq!(page.careas[0].blocks[0].lines[0].words[0].text, "Mosl<va");
+}
+
+#[test]
+fn the_same_word_twice_in_one_batch_is_refused_rather_than_resolved_by_order() {
+    let mut page = word_page(vec![read_word("word_1_1", "Mosl<va", 100)]);
+
+    let err = hocr_edit::change_word_texts(
+        &mut page,
+        &[
+            hocr_edit::WordTextChange { word_id: "word_1_1".into(), text: "Moskva".into() },
+            hocr_edit::WordTextChange { word_id: "word_1_1".into(), text: "Kiev".into() },
+        ],
+    )
+    .expect_err("two texts for one word say nothing about which was meant");
+
+    assert!(err.contains("appears twice"), "{err}");
+    assert_eq!(page.careas[0].blocks[0].lines[0].words[0].text, "Mosl<va");
+}
+
+#[test]
+fn a_whole_pages_corrections_land_in_one_call() {
+    let mut page = word_page(vec![
+        read_word("word_1_1", "Mosl<va", 100),
+        read_word("word_1_2", "statcn", 200),
+        read_word("word_1_3", "1242", 300),
+    ]);
+
+    let applied = hocr_edit::change_word_texts(
+        &mut page,
+        &[
+            hocr_edit::WordTextChange { word_id: "word_1_1".into(), text: "Moskva".into() },
+            hocr_edit::WordTextChange { word_id: "word_1_3".into(), text: "1243".into() },
+        ],
+    )
+    .expect("several corrections in one call");
+
+    assert_eq!(applied.len(), 2);
+    assert_eq!(applied[0].previous_text, "Mosl<va");
+    assert_eq!(applied[1].previous_text, "1242");
+
+    let words = &page.careas[0].blocks[0].lines[0].words;
+    assert_eq!(words[0].text, "Moskva");
+    assert_eq!(words[1].text, "statcn", "a word nobody mentioned is left alone");
+    assert_eq!(words[2].text, "1243");
+}
+
+#[test]
+fn a_word_that_already_says_it_is_reported_as_unchanged() {
+    let mut page = word_page(vec![read_word("word_1_1", "Moskva", 100)]);
+
+    let applied = hocr_edit::change_word_texts(
+        &mut page,
+        &[hocr_edit::WordTextChange { word_id: "word_1_1".into(), text: "Moskva".into() }],
+    )
+    .expect("asking for the text it already has is not an error");
+
+    assert!(!applied[0].changed, "nothing changed, so nothing should be written");
+}
+
+// ── WORD REMOVAL ─────────────────────────────────────────────────────────────
+
+#[test]
+fn removing_the_last_word_of_a_line_takes_the_line_with_it() {
+    let mut page = hocr_page(vec![carea(
+        "block_1_1",
+        100,
+        900,
+        vec![block(
+            "par_1_1",
+            100,
+            900,
+            vec![
+                line("line_1_1", 100, 140, Some(48.0), vec![read_word("word_1_1", "o", 100)]),
+                line("line_1_2", 160, 200, Some(48.0), vec![read_word("word_1_2", "Moskva", 100)]),
+            ],
+        )],
+    )]);
+
+    let (removed, warnings) = hocr_edit::remove_words(&mut page, &["word_1_1".to_string()])
+        .expect("a speck the recogniser read as a word can be removed");
+
+    assert_eq!(removed, vec!["word_1_1".to_string()]);
+    assert!(warnings.is_empty(), "{warnings:?}");
+
+    let lines = &page.careas[0].blocks[0].lines;
+    assert_eq!(lines.len(), 1, "the emptied line goes with its last word");
+    assert_eq!(lines[0].id, "line_1_2");
+}
+
+#[test]
+fn a_removal_that_shifts_the_lines_beneath_it_still_removes_the_right_words() {
+    // word_1_1 is the only word of the first line, so removing it deletes that line and
+    // moves every line after it up one. A loop holding index paths from before the first
+    // removal would then delete the wrong word -- or panic.
+    let mut page = hocr_page(vec![carea(
+        "block_1_1",
+        100,
+        900,
+        vec![block(
+            "par_1_1",
+            100,
+            900,
+            vec![
+                line("line_1_1", 100, 140, Some(48.0), vec![read_word("word_1_1", "o", 100)]),
+                line(
+                    "line_1_2",
+                    160,
+                    200,
+                    Some(48.0),
+                    vec![read_word("word_1_2", "Moskva", 100), read_word("word_1_3", ".", 200)],
+                ),
+            ],
+        )],
+    )]);
+
+    let (removed, warnings) =
+        hocr_edit::remove_words(&mut page, &["word_1_1".to_string(), "word_1_3".to_string()])
+            .expect("both words are removed");
+
+    assert_eq!(removed.len(), 2, "{removed:?}");
+    assert!(warnings.is_empty(), "{warnings:?}");
+
+    let lines = &page.careas[0].blocks[0].lines;
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].words.len(), 1);
+    assert_eq!(lines[0].words[0].text, "Moskva", "the surviving word is the right one");
+}
+
+#[test]
+fn emptying_a_block_removes_the_block_and_the_carea_with_it() {
+    let mut page = word_page(vec![read_word("word_1_1", "o", 100)]);
+
+    let (removed, _) = hocr_edit::remove_words(&mut page, &["word_1_1".to_string()])
+        .expect("the only word on the page can be removed");
+
+    assert_eq!(removed.len(), 1);
+    assert!(
+        page.careas.is_empty(),
+        "an empty line empties its block, and an empty block its carea -- which is how a \
+         caller deletes a carea by accident, and why the tool says so"
+    );
+}
+
+#[test]
+fn only_words_can_be_removed_this_way_and_nothing_is_touched_when_one_id_is_wrong() {
+    let mut page = word_page(vec![
+        read_word("word_1_1", "Moskva", 100),
+        read_word("word_1_2", "staten", 200),
+    ]);
+
+    let err = hocr_edit::remove_words(
+        &mut page,
+        &["word_1_1".to_string(), "par_1_1".to_string()],
+    )
+    .expect_err("a block id must not delete a block through the word tool");
+
+    assert!(err.contains("is not a word"), "{err}");
+    assert!(err.contains("Nothing was removed."), "{err}");
+    assert_eq!(
+        page.careas[0].blocks[0].lines[0].words.len(),
+        2,
+        "the word named before the bad id must still be there"
+    );
+}
+
+#[test]
+fn the_same_word_twice_in_one_removal_is_quietly_the_same_as_once() {
+    let mut page = word_page(vec![
+        read_word("word_1_1", "Moskva", 100),
+        read_word("word_1_2", "staten", 200),
+    ]);
+
+    let (removed, warnings) =
+        hocr_edit::remove_words(&mut page, &["word_1_1".to_string(), "word_1_1".to_string()])
+            .expect("a repeated id is not a contradiction, unlike a repeated text change");
+
+    assert_eq!(removed, vec!["word_1_1".to_string()]);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(page.careas[0].blocks[0].lines[0].words.len(), 1);
+}
+
+#[test]
+fn removing_no_words_at_all_is_refused() {
+    let mut page = word_page(vec![read_word("word_1_1", "Moskva", 100)]);
+    assert!(hocr_edit::remove_words(&mut page, &[]).is_err());
+    assert!(hocr_edit::change_word_texts(&mut page, &[]).is_err());
 }

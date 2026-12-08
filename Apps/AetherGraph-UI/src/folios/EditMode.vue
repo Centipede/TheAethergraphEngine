@@ -158,6 +158,20 @@
           ></sl-input>
         </sl-button-group>
 
+½        <template v-if="showChangeWordForm">
+          <form class="form-grid" @submit.prevent="changeWordText()">
+            <div style="display: flex; flex-direction: row; gap: 0.25rem; align-items: center;">
+              <sl-input
+                  size="small"
+                  :value="wordTextDraft"
+                  @sl-input="wordTextDraft = ($event.target as HTMLInputElement).value"
+                  placeholder="Word text"
+              ></sl-input>
+              <sl-button type="submit" size="small" variant="primary">Change</sl-button>
+            </div>
+          </form>
+        </template>
+
         <template v-if="showAddForm">
           <form
               class="form-grid"
@@ -212,7 +226,7 @@ import {computed, onMounted, onUnmounted, provide, type Ref, ref, inject, watch}
 import { useRoute } from 'vue-router';
 import PageWorkspace from '../components/PageWorkspace.vue';
 import {
-  type Page, type Project, type OverlayItem, type HocrNode,
+  type Page, type Project, type OverlayItem, type HocrNode, type HocrWord,
   findMultiLevelItemByPoint, type MultiSelect,
   sortIdsByDocumentOrder, findMultilevelById, DEFAULT_PALETTE
 } from '../types';
@@ -466,6 +480,31 @@ const addForm: Ref<AddForm> = ref({
   eraseUnderneath: true,
   eraseOverlapPercentage: 20,
 });
+
+// ── Change word text ─────────────────────────────────────────────────
+
+// Only ever one word: the field has to say which word it edits, and with several
+// selected it could not. The backend endpoint is single-word for the same reason; an
+// agent changing a page's worth at once goes through MCP.
+const changeWordTarget = computed<HocrWord | null>(() =>
+    (ocrLevel.value === 'word' && selectedItemIds.value.size === 1)
+        ? (multiSelect.value?.word ?? null)
+        : null);
+const showChangeWordForm = computed<boolean>(() => changeWordTarget.value !== null);
+const wordTextDraft = ref('');
+
+// word.text, not HocrOutline's wordText(): that prefixes [dropcap] for display, and a
+// dropcap is stored apart from the text and must not land in the field.
+watch(changeWordTarget, (word) => {
+  wordTextDraft.value = word?.text ?? '';
+}, { immediate: true });
+
+async function changeWordText(): Promise<void> {
+  const target = changeWordTarget.value;
+  const text = wordTextDraft.value.trim();
+  if (!target || !text || text === target.text) return;
+  await callHocrEndpoint(target.id, 'change-text', { text });
+}
 
 // ── Custom pointer ───────────────────────────────────────────────────
 

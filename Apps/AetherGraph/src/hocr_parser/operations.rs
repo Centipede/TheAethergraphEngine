@@ -1143,6 +1143,15 @@ impl HocrPage {
             self.careas[carea_index].layout = layout;
         }
     }
+    /// Set one word's text, and nothing else.
+    ///
+    /// No `rebuild_bbox` and no `cleanup_line`: the geometry did not change, and the
+    /// confidence, language and dropcap belong to the recogniser's reading of the pixels,
+    /// which a corrected spelling does not revise. A caller that needs the box to follow
+    /// the new text wants a different operation than this one.
+    pub fn change_word_text(&mut self, carea: usize, block: usize, line: usize, word: usize, text: &str) {
+        self.careas[carea].blocks[block].lines[line].words[word].text = text.to_string();
+    }
     pub fn change_block_kind(&mut self, carea: usize, block: usize, kind: HocrBlockKind) {
         self.careas[carea].blocks[block].kind = kind;
         self.careas[carea].blocks[block].rebuild_bbox();

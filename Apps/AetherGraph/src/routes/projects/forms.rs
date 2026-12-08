@@ -82,6 +82,11 @@ pub struct ScanRequest {
 }
 
 #[derive(Deserialize, Serialize)]
+pub struct ChangeTextRequest {
+    pub text: String,
+}
+
+#[derive(Deserialize, Serialize)]
 pub struct RescanRequest {
     #[serde(default = "default_language")]
     pub language: String,

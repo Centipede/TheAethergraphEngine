@@ -279,6 +279,31 @@ pub struct LineView {
     /// 15% between lines set in the SAME font, so it cannot rank heading levels on its
     /// own — compare the typefaces with `get_block_image` instead.
     pub x_size: Option<f32>,
+    /// The line's individual words, present only when `include_words` was asked for.
+    /// This is where the ids that `change_word_texts` and `remove_words` take come from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub words: Option<Vec<WordView>>,
+}
+
+/// One word: hOCR's leaf element, and the unit a text correction acts on.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct WordView {
+    /// Identifier of this word, e.g. `word_1_12`. `change_word_texts` and `remove_words`
+    /// take these. They are not stable across edits: merging or rescanning words renumbers
+    /// them, so read them again after any write rather than reusing a list.
+    pub id: String,
+    /// Bounding box `[left, top, right, bottom]` in original scan pixels.
+    pub bbox: [i32; 4],
+    /// The word's text, exactly as it stands in the page.
+    pub text: String,
+    /// Tesseract's confidence in this word, 0 to 100. A low number is the best single
+    /// hint that a word was misread, but it is only a hint: check the pixels with
+    /// `get_block_image` before retyping anything.
+    pub wconf: i32,
+    /// The decorative initial that opens a paragraph, when this word carries one. It is
+    /// stored apart from `text` and a text correction leaves it alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dropcap: Option<String>,
 }
 
 /// A content area: hOCR's column-or-region grouping, one level above blocks. On a
@@ -433,6 +458,7 @@ fn carea_view(
     stats: &PageStats,
     repeats: &HashSet<String>,
     include_lines: bool,
+    include_words: bool,
 ) -> CareaView {
     let blocks = carea
         .blocks
@@ -459,6 +485,18 @@ fn carea_view(
                         bbox: l.bbox.0,
                         text: headings::line_text(l),
                         x_size: l.x_size,
+                        words: include_words.then(|| {
+                            l.words
+                                .iter()
+                                .map(|w| WordView {
+                                    id: w.id.clone(),
+                                    bbox: w.bbox.0,
+                                    text: w.text.clone(),
+                                    wconf: w.wconf,
+                                    dropcap: w.dropcap.clone(),
+                                })
+                                .collect()
+                        }),
                     })
                     .collect()
             }),
@@ -535,6 +573,7 @@ pub fn page_view(
     crop_edges: CropEdges,
     neighbours: &[HocrPage],
     include_lines: bool,
+    include_words: bool,
 ) -> PageView {
     let stats = features::page_stats(page);
     let repeats = features::repeating_block_ids(page, neighbours);
@@ -556,7 +595,7 @@ pub fn page_view(
         careas: page
             .careas
             .iter()
-            .map(|c| carea_view(c, &stats, &repeats, include_lines))
+            .map(|c| carea_view(c, &stats, &repeats, include_lines, include_words))
             .collect(),
     }
 }
@@ -744,6 +783,56 @@ pub struct MarkHeadingResult {
     /// tell the user, because the mark itself is otherwise invisible outside the page.
     pub headline_recorded: bool,
     /// Anything the user should know about what just happened.
+    pub warnings: Vec<String>,
+    /// Where to look at the result in the user's browser.
+    pub folio_url: String,
+}
+
+/// One word a text correction touched.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct ChangedWord {
+    pub word_id: String,
+    /// What the word says now.
+    pub text: String,
+    /// What it said before. Check this against what you meant to correct: an id that had
+    /// gone stale will show a word you were not aiming at, and the fix is to read the
+    /// page again rather than to guess the right id.
+    pub previous_text: String,
+    /// False when the word already said this and the text was left alone.
+    pub changed: bool,
+}
+
+/// What `change_word_texts` did to the book.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct ChangeWordTextsResult {
+    pub machine_name: String,
+    pub stem: String,
+    /// The page number as printed in the book.
+    pub name: String,
+    /// Every word in the call, with what it said before and what it says now.
+    pub words: Vec<ChangedWord>,
+    /// False when every word already said what you asked for and no file was written.
+    pub changed: bool,
+    /// Anything the user should know about what just happened.
+    pub warnings: Vec<String>,
+    /// Where to look at the result in the user's browser.
+    pub folio_url: String,
+}
+
+/// What `remove_words` did to the book.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct RemoveWordsResult {
+    pub machine_name: String,
+    pub stem: String,
+    /// The page number as printed in the book.
+    pub name: String,
+    /// The words that are now gone.
+    pub removed: Vec<String>,
+    /// False when nothing was removed and no file was written.
+    pub changed: bool,
+    /// Anything the user should know about what just happened — in particular the words
+    /// that had already gone because an earlier removal in the same call emptied their
+    /// line.
     pub warnings: Vec<String>,
     /// Where to look at the result in the user's browser.
     pub folio_url: String,
