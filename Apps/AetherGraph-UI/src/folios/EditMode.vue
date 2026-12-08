@@ -499,11 +499,19 @@ watch(changeWordTarget, (word) => {
   wordTextDraft.value = word?.text ?? '';
 }, { immediate: true });
 
+// A person retyping a word is looking straight at it, so there is no doubt left to
+// record. The confidence field is never shown: the act of changing a word is the answer.
+const CERTAIN = 100;
+
 async function changeWordText(): Promise<void> {
   const target = changeWordTarget.value;
   const text = wordTextDraft.value.trim();
-  if (!target || !text || text === target.text) return;
-  await callHocrEndpoint(target.id, 'change-text', { text });
+  if (!target || !text) return;
+  // Pressing Change without retyping anything is not a no-op: it says the recogniser read
+  // this word correctly, and that is worth recording as confidence. Only a word that
+  // already says this and is already certain has nothing to send.
+  if (text === target.text && target.wconf === CERTAIN) return;
+  await callHocrEndpoint(target.id, 'change-text', { text, wconf: CERTAIN });
 }
 
 // ── Custom pointer ───────────────────────────────────────────────────

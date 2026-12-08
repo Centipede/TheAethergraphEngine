@@ -975,7 +975,11 @@ pub async fn line_remove(
 
 // ── WORD ─────────────────────────────────────────────────────────────
 
-/// Correct one word's text, leaving its box, confidence and language as they were.
+/// Correct one word's text, and record how sure of it the caller is.
+///
+/// The box and the language are left as they were, since neither changes when a reading
+/// is corrected. The confidence does: `wconf` is the caller's own, and the interface
+/// sends 100, because a person retyping a word is looking straight at it.
 ///
 /// One word per call, because that is what the user does in the interface: the agent-side
 /// twin in `mcp` takes a whole page's corrections at once.
@@ -989,7 +993,7 @@ pub async fn word_change_text(
         Err(status_code) => return status_code.into_response(),
     };
 
-    if let Err(err) = hocr_edit::change_word_text(&mut page, &id, &payload.text) {
+    if let Err(err) = hocr_edit::change_word_text(&mut page, &id, &payload.text, payload.wconf) {
         return (StatusCode::BAD_REQUEST, Json(json!({"error": err}))).into_response();
     }
 

@@ -87,6 +87,9 @@ pub fn resolve_word(page: &HocrPage, id: &str) -> Result<(usize, usize, usize, u
 pub struct WordTextChange {
     pub word_id: String,
     pub text: String,
+    /// How sure of this reading the caller is, 0 to 100, or `None` to leave the figure
+    /// the recogniser gave the word alone.
+    pub wconf: Option<i32>,
 }
 
 /// What a word-text change actually did, including what was there before.
@@ -98,19 +101,44 @@ pub struct AppliedWordText {
     pub word_id: String,
     pub text: String,
     pub previous_text: String,
+    pub wconf: i32,
+    pub previous_wconf: i32,
     pub changed: bool,
 }
 
-/// Set one word's text.
+/// Refuse a confidence that is not a percentage.
+///
+/// hOCR writes confidence as `x_wconf`, 0 to 100, and the interface colours a word by it.
+/// A figure from outside that range would paint as a shade nobody chose and would mean
+/// nothing to anything reading the file later.
+fn check_wconf(word_id: &str, wconf: i32) -> Result<(), String> {
+    if !(0..=100).contains(&wconf) {
+        return Err(format!(
+            "A confidence of {wconf} was given for '{word_id}'. Confidence is a \
+             percentage from 0 to 100: send 100 for a reading you are sure of, and a \
+             lower figure for one you are not."
+        ));
+    }
+    Ok(())
+}
+
+/// Set one word's text, and how sure of it whoever retyped it is.
 ///
 /// Empty text is refused rather than written: a word with no text is invisible in the
 /// interface but still in the file, and [`remove_words`] is the way a word goes away. The
 /// text is trimmed, because trailing space in an hOCR word element is noise that the
 /// serialiser would preserve.
+///
+/// `wconf` is the caller's confidence, not the recogniser's. A person retyping a word
+/// they are looking at sends 100, and the interface does. Left out, the recogniser's
+/// figure stands, which after a correction is almost always wrong: it says how sure
+/// Tesseract was of text that is no longer in the word. So the option is there for a
+/// caller with no view on the matter, not as the sensible default.
 pub fn change_word_text(
     page: &mut HocrPage,
     word_id: &str,
     text: &str,
+    wconf: Option<i32>,
 ) -> Result<AppliedWordText, String> {
     let text = text.trim();
     if text.is_empty() {
@@ -120,24 +148,37 @@ pub fn change_word_text(
              instead."
         ));
     }
+    if let Some(wconf) = wconf {
+        check_wconf(word_id, wconf)?;
+    }
 
     let (c, b, l, w) = resolve_word(page, word_id)?;
-    let previous_text = page.careas[c].blocks[b].lines[l].words[w].text.clone();
-    page.change_word_text(c, b, l, w, text);
+    let before = &page.careas[c].blocks[b].lines[l].words[w];
+    let previous_text = before.text.clone();
+    let previous_wconf = before.wconf;
 
+    page.change_word_text(c, b, l, w, text);
+    if let Some(wconf) = wconf {
+        page.change_word_confidence(c, b, l, w, wconf);
+    }
+
+    let wconf = wconf.unwrap_or(previous_wconf);
     Ok(AppliedWordText {
         word_id: word_id.to_string(),
         text: text.to_string(),
-        changed: text != previous_text,
+        changed: text != previous_text || wconf != previous_wconf,
         previous_text,
+        wconf,
+        previous_wconf,
     })
 }
 
 /// Set the text of several words in one go.
 ///
-/// Every change is checked before any of them is applied, so a batch with one bad id or
-/// one empty string leaves the page exactly as it was. A caller that discovered half its
-/// corrections had landed would have no way to tell which half.
+/// Every change is checked before any of them is applied, so a batch with one bad id, one
+/// empty string or one confidence outside 0 to 100 leaves the page exactly as it was. A
+/// caller that discovered half its corrections had landed would have no way to tell which
+/// half.
 pub fn change_word_texts(
     page: &mut HocrPage,
     changes: &[WordTextChange],
@@ -162,6 +203,10 @@ pub fn change_word_texts(
                 change.word_id
             ));
         }
+        if let Some(wconf) = change.wconf {
+            check_wconf(&change.word_id, wconf)
+                .map_err(|e| format!("{e} Nothing was changed."))?;
+        }
         resolve_word(page, &change.word_id).map_err(|e| format!("{e} Nothing was changed."))?;
     }
 
@@ -170,7 +215,7 @@ pub fn change_word_texts(
     // validation above is what makes the whole batch all-or-nothing.
     changes
         .iter()
-        .map(|change| change_word_text(page, &change.word_id, &change.text))
+        .map(|change| change_word_text(page, &change.word_id, &change.text, change.wconf))
         .collect()
 }
 

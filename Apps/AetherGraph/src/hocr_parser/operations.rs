@@ -1146,11 +1146,25 @@ impl HocrPage {
     /// Set one word's text, and nothing else.
     ///
     /// No `rebuild_bbox` and no `cleanup_line`: the geometry did not change, and the
-    /// confidence, language and dropcap belong to the recogniser's reading of the pixels,
-    /// which a corrected spelling does not revise. A caller that needs the box to follow
-    /// the new text wants a different operation than this one.
+    /// language and dropcap belong to the recogniser's reading of the pixels, which a
+    /// corrected spelling does not revise. The confidence does need revising -- it
+    /// measures how sure Tesseract was of text that is no longer there -- but it is set
+    /// through `change_word_confidence`, because only whoever retyped the word knows how
+    /// sure of it they are. A caller that needs the box to follow the new text wants a
+    /// different operation than this one.
     pub fn change_word_text(&mut self, carea: usize, block: usize, line: usize, word: usize, text: &str) {
         self.careas[carea].blocks[block].lines[line].words[word].text = text.to_string();
+    }
+    /// Set one word's confidence, as a percentage, and nothing else.
+    ///
+    /// Apart from `change_word_text` because the two are not always wanted together:
+    /// confirming that a word was read correctly raises the figure and leaves the text,
+    /// and a caller correcting a word it cannot quite make out may leave the figure
+    /// alone. The range is not checked here, as in the rest of this file -- callers
+    /// validate before they reach the primitives -- but hOCR's `x_wconf` is 0 to 100 and
+    /// nothing downstream reads it as anything else.
+    pub fn change_word_confidence(&mut self, carea: usize, block: usize, line: usize, word: usize, wconf: i32) {
+        self.careas[carea].blocks[block].lines[line].words[word].wconf = wconf;
     }
     pub fn change_block_kind(&mut self, carea: usize, block: usize, kind: HocrBlockKind) {
         self.careas[carea].blocks[block].kind = kind;

@@ -84,6 +84,10 @@ pub struct ScanRequest {
 #[derive(Deserialize, Serialize)]
 pub struct ChangeTextRequest {
     pub text: String,
+    /// How sure of the new text the caller is, 0 to 100. Left out, the word keeps the
+    /// confidence the recogniser gave it.
+    #[serde(default)]
+    pub wconf: Option<i32>,
 }
 
 #[derive(Deserialize, Serialize)]

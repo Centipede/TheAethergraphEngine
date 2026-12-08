@@ -296,9 +296,12 @@ pub struct WordView {
     pub bbox: [i32; 4],
     /// The word's text, exactly as it stands in the page.
     pub text: String,
-    /// Tesseract's confidence in this word, 0 to 100. A low number is the best single
-    /// hint that a word was misread, but it is only a hint: check the pixels with
-    /// `get_block_image` before retyping anything.
+    /// Confidence in this word's text, 0 to 100. A low number is the best single hint
+    /// that a word was misread, but it is only a hint: check the pixels with
+    /// `get_block_image` before retyping anything. Usually it is Tesseract's own figure,
+    /// but a word that has been corrected carries the confidence of whoever corrected
+    /// it -- 100 from a person who retyped it in the interface -- so a high figure is
+    /// not proof the recogniser was sure.
     pub wconf: i32,
     /// The decorative initial that opens a paragraph, when this word carries one. It is
     /// stored apart from `text` and a text correction leaves it alone.
@@ -798,7 +801,13 @@ pub struct ChangedWord {
     /// gone stale will show a word you were not aiming at, and the fix is to read the
     /// page again rather than to guess the right id.
     pub previous_text: String,
-    /// False when the word already said this and the text was left alone.
+    /// The confidence the word now carries. The figure you sent, or the one it already
+    /// had when you sent none.
+    pub wconf: i32,
+    /// The confidence it carried before, which for an uncorrected word is Tesseract's
+    /// own reading of how clear the pixels were.
+    pub previous_wconf: i32,
+    /// False when the word already said this at this confidence and nothing was written.
     pub changed: bool,
 }
 
@@ -811,7 +820,8 @@ pub struct ChangeWordTextsResult {
     pub name: String,
     /// Every word in the call, with what it said before and what it says now.
     pub words: Vec<ChangedWord>,
-    /// False when every word already said what you asked for and no file was written.
+    /// False when every word already said what you asked for, at the confidence you
+    /// gave, and no file was written.
     pub changed: bool,
     /// Anything the user should know about what just happened.
     pub warnings: Vec<String>,

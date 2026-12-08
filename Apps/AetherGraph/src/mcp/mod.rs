@@ -105,6 +105,12 @@ pub struct WordTextEntry {
     /// What the word should say. Empty is refused; `remove_words` is how a word goes
     /// away.
     pub text: String,
+    /// How sure of this reading you are, 0 to 100, which becomes the word's confidence.
+    /// Send 100 when the scan plainly says it, and a lower figure when you are reading a
+    /// damaged or ambiguous word and want the doubt on the record for whoever checks the
+    /// page later. Left out, the word keeps Tesseract's figure, which measures how sure
+    /// it was of the text you have just replaced and so says nothing about the new one.
+    pub wconf: Option<i32>,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -1373,10 +1379,15 @@ impl AetherGraphMcp {
     #[tool(
         description = "Correct what one or more words on a page say. This changes a book: \
                        it writes the page's edited hOCR, so has_edits reads true for that \
-                       page from then on. Only the text changes -- the word keeps its \
-                       box, its confidence and its language -- so this is the tool for a \
-                       word the recogniser misread, not for one it split in two or put in \
-                       the wrong place. Word ids come from get_page with include_words, \
+                       page from then on. The word keeps its box and its language, so \
+                       this is the tool for a word the recogniser misread, not for one it \
+                       split in two or put in the wrong place. Each word also takes a \
+                       wconf, 0 to 100: your own confidence in the reading you are \
+                       sending, so send 100 for a word the scan plainly says and less \
+                       where you are reading a damaged one and want the doubt recorded. \
+                       Omitting it leaves Tesseract's figure, which measures the text you \
+                       have just replaced. Word ids come from get_page with \
+                       include_words, \
                        and they go stale: merging or rescanning words renumbers them, so \
                        read the page again after any write rather than reusing a list. \
                        Empty text is refused, because a blanked word stays in the page \
@@ -1406,19 +1417,28 @@ impl AetherGraphMcp {
             .map(|w| hocr_edit::WordTextChange {
                 word_id: w.word_id.clone(),
                 text: w.text.clone(),
+                wconf: w.wconf,
             })
             .collect();
 
         let (page_ref, words, changed) =
             self.edit_page(&args.machine_name, &args.page, |parsed| {
                 let applied = hocr_edit::change_word_texts(parsed, &changes).map_err(|e| {
-                    McpError::invalid_params(
+                    // Where the id came from is the right advice only when the id is what
+                    // was wrong. Appended to a refusal about empty text or a confidence
+                    // outside 0 to 100 it would send the caller back to get_page over a
+                    // figure it can simply correct. The two phrases are resolve_word's
+                    // own wordings, which is why matching on them is safe here.
+                    let about_an_id = e.contains("is not a word") || e.contains("No element");
+                    let message = if about_an_id {
                         format!(
                             "{e} Word ids come from get_page with include_words, and they \
                              are renumbered by any merge or rescan."
-                        ),
-                        None,
-                    )
+                        )
+                    } else {
+                        e
+                    };
+                    McpError::invalid_params(message, None)
                 })?;
                 let changed = applied.iter().any(|a| a.changed);
                 Ok((applied, changed))
@@ -1427,7 +1447,8 @@ impl AetherGraphMcp {
         let mut warnings = Vec::new();
         if !changed {
             warnings.push(
-                "Every word already said what you asked for, so the page was not written."
+                "Every word already said what you asked for, at the confidence you \
+                 gave, so the page was not written."
                     .to_string(),
             );
         }
@@ -1442,6 +1463,8 @@ impl AetherGraphMcp {
                     word_id: a.word_id,
                     text: a.text,
                     previous_text: a.previous_text,
+                    wconf: a.wconf,
+                    previous_wconf: a.previous_wconf,
                     changed: a.changed,
                 })
                 .collect(),
@@ -1680,7 +1703,10 @@ impl ServerHandler for AetherGraphMcp {
                  Correcting OCR text. Call get_page with include_words to get the \
                  word ids, and read the low-confidence words against the scan with \
                  get_block_image before touching any of them. Then send the page's \
-                 corrections in one change_word_texts call. Retype what the page \
+                 corrections in one change_word_texts call, each with a wconf saying \
+                 how sure of that reading you are: 100 where the scan is plain, lower \
+                 where the word is damaged, so that the figure a later reader sorts by \
+                 still means something. Retype what the page \
                  actually says, and nothing else: a word you corrected into what the \
                  sentence ought to say reads perfectly and is wrong forever, because \
                  nobody downstream has any reason to doubt it. Where the scan is \
