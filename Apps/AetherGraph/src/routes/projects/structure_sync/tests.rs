@@ -119,7 +119,8 @@ fn is_linked_is_derived_from_the_section_tree() {
 #[test]
 fn a_restored_heading_returns_to_its_document_position() {
     // Regression: dropping par_1 then re-adding it must not park it after
-    // par_2. The "Captions" list is read in array order.
+    // par_2. The UI's "Headlines" list sorts pages into book order, but reads
+    // a page's own rows in array order, so array order is document order.
     let mut db = StructureDb::default();
     reconcile_pages(&mut db, &[live("vii", &["par_1", "par_2"])]);
 

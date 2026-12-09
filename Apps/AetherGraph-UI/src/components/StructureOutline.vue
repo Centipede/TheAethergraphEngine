@@ -1,0 +1,360 @@
+<template>
+  <div class="structure-outline">
+    <div class="outline-group">
+      <div
+          v-for="section in flatSections"
+          :key="section.path_id"
+          class="outline-item section-item"
+          :class="{ 'is-linked': section.is_linked }"
+          :style="{ paddingLeft: (section.depth * 0.75 + 0.5) + 'rem' }"
+      >
+        <span class="kind-label">{{ section.kind }}</span>
+        <span class="title">{{ section.title }}</span>
+      </div>
+    </div>
+
+    <template v-if="structure.headlines.length > 0">
+      <div class="sidebar-lead headlines-lead">
+        <div class="sidebar-lead-label">Headlines</div>
+        <div class="sidebar-lead-info" v-if="isFiltered">
+          {{ visibleCount }} of {{ structure.headlines.length }}
+        </div>
+      </div>
+
+      <div class="headline-controls">
+        <sl-radio-group
+            size="small"
+            :value="grouping"
+            @sl-change="grouping = ($event.target as HTMLInputElement).value as Grouping"
+        >
+          <sl-radio-button
+              v-for="option in GROUPINGS"
+              :key="option.value"
+              :value="option.value"
+              :title="option.hint"
+          >{{ option.label }}
+          </sl-radio-button>
+        </sl-radio-group>
+
+        <sl-input
+            size="small"
+            clearable
+            placeholder="1-9, 88"
+            title="Pages to show: a comma-separated list of page names and ranges"
+            :class="{ 'range-invalid': rangeError !== '' }"
+            :value="rangeSpec"
+            @sl-change="applyRange(($event.target as HTMLInputElement).value)"
+            @sl-clear="applyRange('')"
+        ></sl-input>
+      </div>
+
+      <div class="range-error" v-if="rangeError">{{ rangeError }}</div>
+
+      <div class="outline-group" v-for="group in headlineGroups" :key="group.key">
+        <div class="group-label" v-if="group.label">{{ group.label }}</div>
+        <div
+            v-for="row in group.rows"
+            :key="row.key"
+            class="outline-item headline-item"
+            :class="{ 'is-linked': row.is_linked }"
+        >
+          <span class="page-label" v-if="group.showPage">{{ row.page }}</span>
+          <span class="block-id">{{ row.block_id }}</span>
+        </div>
+      </div>
+    </template>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue';
+import type { Headline, Page, Section, StructureDb } from '../types';
+import { buildPageOrder, describeSpan, parsePageRanges } from '../utils/pageRanges';
+
+const props = defineProps<{
+  structure: StructureDb;
+  pages: Page[];
+}>();
+
+// ── Sections ─────────────────────────────────────────────────────────
+
+interface FlatSection extends Section {
+  depth: number;
+}
+
+function flatten(sections: Section[], depth = 0): FlatSection[] {
+  let result: FlatSection[] = [];
+  for (const s of sections) {
+    result.push({ ...s, depth });
+    if (s.subsections && s.subsections.length > 0) {
+      result = result.concat(flatten(s.subsections, depth + 1));
+    }
+  }
+  return result;
+}
+
+const flatSections = computed(() => flatten(props.structure.sections));
+
+// ── Headlines ────────────────────────────────────────────────────────
+//
+// The stored `headlines` array is in *first-touch* order, not book order:
+// `structure_sync.rs` splices a page's rows back where that page's first row
+// already sat, so a page OCR'd late stays at the end of the array however
+// early it falls in the book. Document order within a page is meaningful and
+// is preserved; the order across pages is not, so this list always sorts by
+// book position instead of trusting the array.
+
+type Grouping = 'none' | '1' | '10' | '100';
+
+const GROUPINGS: { value: Grouping; label: string; hint: string }[] = [
+  { value: 'none', label: '—', hint: 'One flat list' },
+  { value: '1', label: '1', hint: 'Group by page' },
+  { value: '10', label: '10', hint: 'Group in tens of pages' },
+  { value: '100', label: '100', hint: 'Group in hundreds of pages' },
+];
+
+/** Sorts after every known page, for a headline whose page is gone. */
+const UNPLACED = Number.MAX_SAFE_INTEGER;
+
+interface HeadlineRow {
+  key: string;
+  page: string;
+  block_id: string;
+  is_linked: boolean;
+}
+
+interface HeadlineGroup {
+  key: string;
+  /** Null for the single group shown when grouping is off. */
+  label: string | null;
+  /** False when the group is one page, whose name is already in the label. */
+  showPage: boolean;
+  rows: HeadlineRow[];
+}
+
+interface PlacedHeadline {
+  headline: Headline;
+  /** Position in the stored array; the tiebreak that keeps document order. */
+  origin: number;
+  /** Book position of the headline's page, or UNPLACED. */
+  order: number;
+}
+
+const grouping = ref<Grouping>('1');
+const rangeSpec = ref('');
+const rangeError = ref('');
+/** Book positions the range spec admits, or null when no filter is set. */
+const rangeIndices = ref<Set<number> | null>(null);
+
+const pageOrder = computed(() => buildPageOrder(props.pages));
+
+const placed = computed<PlacedHeadline[]>(() =>
+    props.structure.headlines.map((headline, origin) => ({
+      headline,
+      origin,
+      order: pageOrder.value.indexOf(headline.page) ?? UNPLACED,
+    })),
+);
+
+const ordered = computed(() =>
+    [...placed.value].sort((a, b) => a.order - b.order || a.origin - b.origin),
+);
+
+const visible = computed(() => {
+  const admitted = rangeIndices.value;
+  if (!admitted) return ordered.value;
+  return ordered.value.filter((entry) => admitted.has(entry.order));
+});
+
+const isFiltered = computed(() => rangeIndices.value !== null);
+const visibleCount = computed(() => visible.value.length);
+
+/**
+ * Parse the typed spec once, on commit rather than per keystroke. A spec that
+ * names nothing leaves the list alone and marks the field, so a typo never
+ * looks like a book with no headlines.
+ */
+function applyRange(raw: string): void {
+  rangeSpec.value = raw;
+  const spec = raw.trim();
+  if (!spec) {
+    rangeIndices.value = null;
+    rangeError.value = '';
+    return;
+  }
+  const { indices, errors } = parsePageRanges(spec, pageOrder.value);
+  if (errors.length > 0) {
+    rangeIndices.value = null;
+    rangeError.value = errors.join('; ');
+    return;
+  }
+  rangeError.value = '';
+  rangeIndices.value = new Set(indices);
+}
+
+// The pages usually arrive alongside the structure, but not necessarily
+// before it -- re-resolve the spec whenever the page database changes.
+watch(() => props.pages, () => {
+  if (rangeSpec.value.trim()) applyRange(rangeSpec.value);
+});
+
+function toRow(entry: PlacedHeadline): HeadlineRow {
+  return {
+    key: `${entry.origin}:${entry.headline.page}/${entry.headline.block_id}`,
+    page: entry.headline.page,
+    block_id: entry.headline.block_id,
+    is_linked: entry.headline.is_linked,
+  };
+}
+
+const headlineGroups = computed<HeadlineGroup[]>(() => {
+  const mode = grouping.value;
+  if (mode === 'none') {
+    return [{ key: 'all', label: null, showPage: true, rows: visible.value.map(toRow) }];
+  }
+
+  // Buckets are cut on book position, because page names are not arithmetic.
+  // Their labels come back from the names of the pages actually in them, so a
+  // bucket reads `10 - 19` in a numbered body and `vii - xvi` in front matter.
+  const size = Number(mode);
+  const buckets: { key: string; entries: PlacedHeadline[] }[] = [];
+
+  for (const entry of visible.value) {
+    const key = entry.order === UNPLACED
+        ? `unplaced:${entry.headline.page}`
+        : `bucket:${Math.floor(entry.order / size)}`;
+    const last = buckets[buckets.length - 1];
+    if (last && last.key === key) {
+      last.entries.push(entry);
+    } else {
+      buckets.push({ key, entries: [entry] });
+    }
+  }
+
+  return buckets.map(({ key, entries }) => ({
+    key,
+    // The entries are in book order, so the ends of the bucket are its ends.
+    label: describeSpan(entries[0].headline.page, entries[entries.length - 1].headline.page),
+    showPage: size > 1,
+    rows: entries.map(toRow),
+  }));
+});
+</script>
+
+<style scoped>
+.structure-outline {
+  display: flex;
+  flex-direction: column;
+}
+
+.outline-group {
+  padding: 0.25rem 0;
+}
+
+.outline-item {
+  padding: 0.2rem 0.5rem;
+  font-size: 0.85rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: default;
+}
+
+.outline-item:hover {
+  background-color: var(--color-bg-muted, #f1f3f5);
+}
+
+.is-linked {
+  color: var(--color-text-muted, #6c757d);
+  font-style: italic;
+}
+
+.kind-label {
+  font-size: 0.7rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  margin-right: 0.5rem;
+  color: var(--color-text-muted, #6c757d);
+}
+
+.page-label {
+  font-weight: 600;
+  margin-right: 0.5rem;
+}
+
+.block-id {
+  color: var(--color-text-muted, #6c757d);
+  font-size: 0.8rem;
+}
+
+/*
+ * `.sidebar-lead` itself is global, from PageWorkspace's unscoped style --
+ * redefining it here would cost the flex row the controls sit on. Only the
+ * rule that separates this list from the section tree above it belongs here.
+ */
+.headlines-lead {
+  border-top: 1px solid var(--color-border, #dee2e6);
+}
+
+.headlines-lead .sidebar-lead-label {
+  cursor: default;
+}
+
+/*
+ * The sidebar is 14rem wide, so the grouping buttons and the range field do
+ * not fit on one line -- side by side the field shrinks to nothing. Stacked.
+ */
+.headline-controls {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.25rem;
+  padding: 0.3rem 0.5rem;
+}
+
+.headline-controls sl-radio-group::part(form-control-input) {
+  display: flex;
+}
+
+.headline-controls sl-radio-button {
+  flex: 1 1 0;
+}
+
+.headline-controls sl-radio-button::part(button) {
+  padding: 0 0.35rem;
+  font-size: 0.7rem;
+  min-height: 1.4rem;
+  line-height: 1.4rem;
+}
+
+.headline-controls sl-input {
+  min-width: 0;
+}
+
+.headline-controls sl-input::part(input) {
+  padding-inline: 0.25rem;
+  font-size: 0.75rem;
+}
+
+.headline-controls sl-input.range-invalid::part(base) {
+  border-color: var(--sl-color-danger-500, #ef4444);
+}
+
+.range-error {
+  padding: 0 0.5rem 0.25rem;
+  font-size: 0.7rem;
+  color: var(--sl-color-danger-600, #dc2626);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.group-label {
+  padding: 0.3rem 0.5rem 0.1rem;
+  font-size: 0.7rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--color-text-muted, #6c757d);
+}
+</style>
