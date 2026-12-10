@@ -30,6 +30,14 @@ export interface Headline {
     page: string;
     block_id: string;
     is_linked: boolean;
+    /**
+     * The heading level, copied from the hOCR block the row points at.
+     *
+     * Null for rows written before the field existed; Assist mode's
+     * "Inject headlines" fills them in. Treat null as "not known", never as a
+     * level -- see `admitsKind` in `utils/sectionKinds.ts`.
+     */
+    kind: SectionKind | null;
 }
 
 export interface StructureDb {

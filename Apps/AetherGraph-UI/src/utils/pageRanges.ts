@@ -200,6 +200,32 @@ export function formatPageRanges(indices: Iterable<number>, order: PageOrder): s
     return parts.join(', ');
 }
 
+/**
+ * Describe a set of pages for a tool panel: how many, and which.
+ *
+ * A count alone says nothing about the gaps an even/odd filter leaves, and the
+ * first and last names alone say nothing about them either, so the body of this
+ * is {@link formatPageRanges} -- which means what it prints can be typed
+ * straight back into a range field.
+ *
+ * Unnamed pages are called out rather than quietly dropped. They have no
+ * position in the page order, so they cannot appear in a spec at all; the
+ * server skips them for the same reason, since the structure database is keyed
+ * by page name. A line that silently described twenty pages as five would be
+ * worse than no line.
+ */
+export function describeSelection(pages: Page[], selection: Page[]): string {
+    if (!selection.length) return 'No pages selected';
+
+    const spec = formatPageRanges(selection.map((page) => page.index), buildPageOrder(pages));
+    const unnamed = selection.filter((page) => !(page.name ?? '').trim()).length;
+    const count = `${selection.length} page${selection.length === 1 ? '' : 's'}`;
+
+    const head = spec ? `${count}: ${spec}` : count;
+    if (!unnamed) return head;
+    return `${head} — ${unnamed} unnamed, will be skipped`;
+}
+
 function hasDash(name: string): boolean {
     return [...name].some((char) => DASHES.includes(char));
 }

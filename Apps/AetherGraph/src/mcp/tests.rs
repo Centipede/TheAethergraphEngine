@@ -5,7 +5,7 @@ use crate::hocr_parser::{
     HocrBbox, HocrBlock, HocrBlockKind, HocrCarea, HocrLine, HocrPage, HocrWord,
 };
 use crate::routes::projects::models::{
-    Author, CropEdges, EditorPalette, Page, PageDb, Project,
+    Author, CropEdges, EditorPalette, Page, PageDb, Project, SectionKind,
 };
 use crate::routes::projects::storage;
 use rmcp::handler::server::wrapper::Parameters;
@@ -1105,7 +1105,10 @@ fn merging_two_blocks_into_a_heading_keeps_every_line_and_records_a_headline() {
     assert_eq!(merged.lines.len(), 2);
 
     let headlines = structure_sync::page_headlines(&page, "49");
-    assert_eq!(headlines.block_ids, vec!["par_1_1"]);
+    assert_eq!(headlines.headlines.len(), 1);
+    assert_eq!(headlines.headlines[0].block_id, "par_1_1");
+    // The level reaches the structure database too, not just the block id.
+    assert_eq!(headlines.headlines[0].kind, SectionKind::Part);
 }
 
 #[test]

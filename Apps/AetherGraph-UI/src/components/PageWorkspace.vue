@@ -786,6 +786,7 @@ defineExpose({
   setPageDb,
   savePageDb,
   setStructureDb,
+  loadStructureDb,
   saveStructureDb,
   fetchHocrStatus,
   showError

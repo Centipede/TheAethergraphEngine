@@ -206,6 +206,16 @@ pub struct AutoAssistRequest {
     pub carea_ids: Option<Vec<String>>,
 }
 
+/// The pages a deliberate structure reconcile should cover.
+///
+/// Distinct from [`AutoAssistRequest`], which would also accept a `carea_ids`
+/// this operation has no meaning for: headlines are per block, found by reading
+/// the page, never nominated by the caller.
+#[derive(Deserialize, Serialize)]
+pub struct SyncHeadlinesRequest {
+    pub stems: Vec<String>,
+}
+
 #[derive(Deserialize, Serialize)]
 pub struct AutoBridgeRequest {
     pub thresholds: DetectionThresholds,

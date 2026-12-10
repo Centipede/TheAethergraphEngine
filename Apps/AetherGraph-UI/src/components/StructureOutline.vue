@@ -50,6 +50,36 @@
 
       <div class="range-error" v-if="rangeError">{{ rangeError }}</div>
 
+      <div class="kind-filter">
+        <button
+            type="button"
+            class="kind-chip"
+            :class="{ 'kind-chip-active': kinds === null }"
+            title="Every level"
+            @click="clearKinds()"
+        >&mdash;
+        </button>
+        <button
+            v-for="option in SECTION_KINDS"
+            :key="option.kind"
+            type="button"
+            class="kind-chip"
+            :class="{ 'kind-chip-active': isKindOn(option.kind) }"
+            :title="option.kind"
+            @click="toggleKind(option.kind)"
+        >{{ option.label }}
+        </button>
+        <button
+            v-if="hasUnknownKinds"
+            type="button"
+            class="kind-chip"
+            :class="{ 'kind-chip-active': isKindOn(UNKNOWN_KIND) }"
+            title="Level not recorded yet — inject headlines in Assist mode to fill these in"
+            @click="toggleKind(UNKNOWN_KIND)"
+        >?
+        </button>
+      </div>
+
       <div class="outline-group" v-for="group in headlineGroups" :key="group.key">
         <div class="group-label" v-if="group.label">{{ group.label }}</div>
         <div
@@ -59,6 +89,7 @@
             :class="{ 'is-linked': row.is_linked }"
         >
           <span class="page-label" v-if="group.showPage">{{ row.page }}</span>
+          <span class="kind-label">{{ sectionKindLabel(row.kind) }}</span>
           <span class="block-id">{{ row.block_id }}</span>
         </div>
       </div>
@@ -68,8 +99,15 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import type { Headline, Page, Section, StructureDb } from '../types';
+import type { Headline, Page, Section, SectionKind, StructureDb } from '../types';
 import { buildPageOrder, describeSpan, parsePageRanges } from '../utils/pageRanges';
+import {
+  SECTION_KINDS,
+  UNKNOWN_KIND,
+  admitsKind,
+  sectionKindLabel,
+  type KindFilterKey,
+} from '../utils/sectionKinds';
 
 const props = defineProps<{
   structure: StructureDb;
@@ -121,6 +159,7 @@ interface HeadlineRow {
   page: string;
   block_id: string;
   is_linked: boolean;
+  kind: SectionKind | null;
 }
 
 interface HeadlineGroup {
@@ -141,6 +180,15 @@ interface PlacedHeadline {
 }
 
 const grouping = ref<Grouping>('1');
+/**
+ * The levels to show, or null for all of them.
+ *
+ * Null rather than a full set, so the resting state is "no filter" and the
+ * `visibleCount` line stays quiet until the user actually narrows something.
+ * Multi-select because a book is not always read top-down: "the H2s only" is as
+ * reasonable a question as "down to H2".
+ */
+const kinds = ref<Set<KindFilterKey> | null>(null);
 const rangeSpec = ref('');
 const rangeError = ref('');
 /** Book positions the range spec admits, or null when no filter is set. */
@@ -160,14 +208,65 @@ const ordered = computed(() =>
     [...placed.value].sort((a, b) => a.order - b.order || a.origin - b.origin),
 );
 
-const visible = computed(() => {
+/** Narrowed by the page range, before the level filter is applied. */
+const inRange = computed(() => {
   const admitted = rangeIndices.value;
   if (!admitted) return ordered.value;
   return ordered.value.filter((entry) => admitted.has(entry.order));
 });
 
-const isFiltered = computed(() => rangeIndices.value !== null);
+const visible = computed(() =>
+    inRange.value.filter((entry) => admitsKind(kinds.value, entry.headline.kind ?? null)),
+);
+
+const isFiltered = computed(() => rangeIndices.value !== null || kinds.value !== null);
 const visibleCount = computed(() => visible.value.length);
+
+/**
+ * Whether any row in range has no level recorded.
+ *
+ * Drives the `?` chip, which is therefore absent from a project that has been
+ * reconciled -- and present, as the only way to reach those rows, in one that
+ * has not. Measured on `inRange` rather than on `visible`, or deselecting `?`
+ * would remove the chip that undoes it.
+ */
+const hasUnknownKinds = computed(() =>
+    inRange.value.some((entry) => (entry.headline.kind ?? null) === null),
+);
+
+function isKindOn(key: KindFilterKey): boolean {
+  return kinds.value === null || kinds.value.has(key);
+}
+
+function clearKinds(): void {
+  kinds.value = null;
+}
+
+/**
+ * Focus one level, then add or drop others.
+ *
+ * The first click from the resting state selects *only* that level rather than
+ * switching it off. "Show me the parts" is the question this control exists to
+ * answer, and the other reading would make it six clicks instead of one, while
+ * answering a question nobody asks ("everything except the parts").
+ *
+ * After that it is an ordinary multi-select, so Part plus H1 is two clicks.
+ * Turning the last level off returns to showing everything rather than leaving
+ * an empty list with no visible way out of it, which would read as a bug.
+ */
+function toggleKind(key: KindFilterKey): void {
+  if (kinds.value === null) {
+    kinds.value = new Set([key]);
+    return;
+  }
+  const next = new Set<KindFilterKey>(kinds.value);
+  if (next.has(key)) {
+    next.delete(key);
+  } else {
+    next.add(key);
+  }
+  kinds.value = next.size === 0 ? null : next;
+}
 
 /**
  * Parse the typed spec once, on commit rather than per keystroke. A spec that
@@ -204,6 +303,7 @@ function toRow(entry: PlacedHeadline): HeadlineRow {
     page: entry.headline.page,
     block_id: entry.headline.block_id,
     is_linked: entry.headline.is_linked,
+    kind: entry.headline.kind ?? null,
   };
 }
 
@@ -287,6 +387,11 @@ const headlineGroups = computed<HeadlineGroup[]>(() => {
   font-size: 0.8rem;
 }
 
+/* Narrower than the section tree's, which has a whole row to itself. */
+.headline-item .kind-label {
+  margin-right: 0.35rem;
+}
+
 /*
  * `.sidebar-lead` itself is global, from PageWorkspace's unscoped style --
  * redefining it here would cost the flex row the controls sit on. Only the
@@ -347,6 +452,50 @@ const headlineGroups = computed<HeadlineGroup[]>(() => {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/*
+ * The level chips. Seven labels plus the reset will not sit on one line in a
+ * 14rem sidebar, so they wrap -- which is also why these are plain buttons
+ * rather than an sl-radio-group: a radio group is single-select and does not
+ * wrap, and this filter has to be able to say "Part and H1" at once.
+ */
+.kind-filter {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.15rem;
+  /* Sits outside .headline-controls, so it repeats that block's inset to line
+     up with the grouping buttons and the range field above it. */
+  padding: 0 0.5rem 0.3rem;
+}
+
+.kind-chip {
+  /*
+   * Natural width, never stretched: with eight chips wrapping onto two lines,
+   * letting them grow would blow the two left over on the second line up to
+   * half the sidebar each.
+   */
+  flex: 0 0 auto;
+  min-width: 1.75rem;
+  padding: 0 0.3rem;
+  border: 1px solid var(--color-border, #dee2e6);
+  border-radius: 0.2rem;
+  background: none;
+  color: var(--color-text-muted, #6c757d);
+  font: inherit;
+  font-size: 0.7rem;
+  line-height: 1.4rem;
+  cursor: pointer;
+}
+
+.kind-chip:hover {
+  border-color: var(--sl-color-primary-400, #93c5fd);
+}
+
+.kind-chip-active {
+  background-color: var(--sl-color-primary-200, #bfdbfe);
+  border-color: var(--sl-color-primary-400, #93c5fd);
+  color: var(--color-text, #212529);
 }
 
 .group-label {

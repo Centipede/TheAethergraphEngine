@@ -1,7 +1,7 @@
 use crate::routes::projects::forms::{
     CreateProject, IngestQuery, RemoveRequest, ScanConflict, ScanPageResult, ScanRequest,
     SettingsUpdate, AutoAssistRequest, AutoBridgeRequest, OcrLocalAvailability,
-    ScanJobStatus, JobState, AgentFocusResponse,
+    ScanJobStatus, JobState, AgentFocusResponse, SyncHeadlinesRequest,
 };
 use crate::routes::projects::models::{IMPORT_ORDER_GAP, Page, PageDb, StructureDb, HintType};
 use crate::routes::projects::{images, storage, structure_sync};
@@ -855,6 +855,30 @@ pub async fn put_project_structure(
     match storage::save_structure_db_atomic(&path, &db) {
         Ok(_) => StatusCode::OK.into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+/// Reconcile the structure database against the headings already on the pages.
+///
+/// The repair for a project whose headings were marked before the structure
+/// database kept up with them: `structure_sync` otherwise only ever runs as a
+/// side effect of an hOCR write, so those headings sit on the pages with no row
+/// to their name. Reads hOCR and writes only `sectiondata.json` -- unlike
+/// `save_all_pages`, which reaches the same end by rewriting every page.
+pub async fn sync_structure_headlines(
+    State(state): State<AppState>,
+    Path(machine_name): Path<String>,
+    Json(payload): Json<SyncHeadlinesRequest>,
+) -> impl IntoResponse {
+    if payload.stems.is_empty() {
+        // The button disables itself on an empty selection; a direct call that
+        // names no pages is a mistake, not a no-op worth reporting success for.
+        return (StatusCode::BAD_REQUEST, "No pages given").into_response();
+    }
+
+    match structure_sync::sync_stems_reported(&state.projects_dir, &machine_name, &payload.stems) {
+        Ok(report) => Json(report).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
     }
 }
 

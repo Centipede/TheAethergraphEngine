@@ -262,6 +262,18 @@ pub struct Headline {
     pub page: String,
     pub block_id: String,
     pub is_linked: bool,
+    /// The heading level, copied from the hOCR block the row points at.
+    ///
+    /// `None` only for rows written before this field existed. It must stay
+    /// `#[serde(default)]`: [`crate::routes::projects::storage::try_load_structure_db`]
+    /// is deliberately fallible, so a required field here would make every
+    /// structure database written by an earlier version unreadable -- and the
+    /// user would be shown an error where their outline used to be. A reconcile
+    /// pass fills the field in; until then "not known" is a state the model has
+    /// to be able to hold, which is why this is an `Option` rather than a
+    /// defaulted variant that would masquerade as a real level.
+    #[serde(default)]
+    pub kind: Option<SectionKind>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

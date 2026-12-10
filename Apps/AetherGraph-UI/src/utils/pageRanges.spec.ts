@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Page } from '../types';
 import {
     buildPageOrder,
+    describeSelection,
     describeSpan,
     formatPageRanges,
     parsePageRanges,
@@ -163,6 +164,52 @@ describe('the round trip', () => {
             expect(back.indices).toEqual(indices);
         });
     }
+});
+
+describe('describeSelection', () => {
+    const named = book('1', '2', '3', '4', '5');
+
+    function pick(pages: Page[], ...indices: number[]): Page[] {
+        return pages.filter((page) => indices.includes(page.index));
+    }
+
+    it('says how many and which', () => {
+        expect(describeSelection(named, pick(named, 0, 1, 2))).toBe('3 pages: 1-3');
+    });
+
+    it('counts one page in the singular', () => {
+        expect(describeSelection(named, pick(named, 0))).toBe('1 page: 1');
+    });
+
+    it('condenses the way the range field parses', () => {
+        expect(describeSelection(named, pick(named, 0, 1, 4))).toBe('3 pages: 1-2, 5');
+    });
+
+    it('reports nothing selected', () => {
+        expect(describeSelection(named, [])).toBe('No pages selected');
+    });
+
+    it('warns that unnamed pages will be skipped', () => {
+        // An unnamed page has no position in the page order, so it cannot be
+        // written into a spec -- and the server skips it for the same reason.
+        const mixed = [
+            { index: 0, name: '1' } as Page,
+            { index: 1, name: '' } as Page,
+        ];
+        expect(describeSelection(mixed, mixed)).toBe(
+            '2 pages: 1 — 1 unnamed, will be skipped',
+        );
+    });
+
+    it('does not pretend to name a selection of entirely unnamed pages', () => {
+        const none = [
+            { index: 0, name: '' } as Page,
+            { index: 1, name: '' } as Page,
+        ];
+        expect(describeSelection(none, none)).toBe(
+            '2 pages — 2 unnamed, will be skipped',
+        );
+    });
 });
 
 describe('describeSpan', () => {
