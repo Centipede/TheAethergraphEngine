@@ -38,6 +38,11 @@ pub fn job_key(machine_name: &str) -> String {
     format!("pdf-import:{machine_name}")
 }
 
+/// The renderer chosen in Settings.
+fn configured_backend(state: &AppState) -> pdf::PdfRenderBackend {
+    state.settings.read().unwrap().pdf.backend
+}
+
 fn configured_library_path(state: &AppState) -> Option<String> {
     state
         .settings
@@ -55,6 +60,9 @@ fn pdf_error_response(err: PdfError) -> axum::response::Response {
         PdfError::LibraryUnavailable(_) | PdfError::BackendUnavailable(_) => {
             StatusCode::SERVICE_UNAVAILABLE
         }
+        // Not a bad request: the document is fine, this renderer just cannot
+        // do what was asked of it.
+        PdfError::TextUnavailable(_) => StatusCode::NOT_IMPLEMENTED,
         PdfError::Document(_) | PdfError::Page { .. } => StatusCode::BAD_REQUEST,
         PdfError::Encode(_) | PdfError::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
     };
@@ -66,12 +74,16 @@ fn pdf_error_response(err: PdfError) -> axum::response::Response {
 }
 
 /// Reject a backend that is configured but not implemented.
+///
+/// An early guard, so a reserved backend answers once at the top of a handler
+/// rather than in the middle of a job. The dispatch in [`pdf`] refuses it again
+/// on its own account.
 fn check_backend(state: &AppState) -> Result<(), PdfError> {
-    match state.settings.read().unwrap().pdf.backend {
-        pdf::PdfRenderBackend::Local => Ok(()),
+    match configured_backend(state) {
+        pdf::PdfRenderBackend::Hayro | pdf::PdfRenderBackend::Pdfium => Ok(()),
         pdf::PdfRenderBackend::Microservice => Err(PdfError::BackendUnavailable(
             "PDF rendering via a microservice is not implemented yet; \
-             switch the PDF backend to 'Local' in Settings."
+             choose Hayro or PDFium in Settings."
                 .to_string(),
         )),
     }
@@ -106,30 +118,26 @@ fn resolve_source(
 /// its PDF buttons, so it must never fail.
 pub async fn pdf_availability_get(State(state): State<AppState>) -> impl IntoResponse {
     let configured = configured_library_path(&state);
-
-    if let Err(e) = check_backend(&state) {
-        return Json(PdfAvailability {
-            available: false,
-            library: pdf::library_filename(),
-            pinned_release: pdf::PINNED_PDFIUM_RELEASE,
-            error: Some(e.to_string()),
-        });
-    }
+    let backend = configured_backend(&state);
 
     let availability =
-        tokio::task::spawn_blocking(move || pdf::local::availability(configured.as_deref()))
+        tokio::task::spawn_blocking(move || pdf::availability(backend, configured.as_deref()))
             .await
             .map(|a| PdfAvailability {
                 available: a.available,
+                backend: a.backend,
+                can_extract_text: a.can_extract_text,
                 library: a.library,
                 pinned_release: a.pinned_release,
                 error: a.error,
             })
             .unwrap_or_else(|e| PdfAvailability {
                 available: false,
-                library: pdf::library_filename(),
-                pinned_release: pdf::PINNED_PDFIUM_RELEASE,
-                error: Some(format!("could not probe the PDF library: {e}")),
+                backend,
+                can_extract_text: false,
+                library: None,
+                pinned_release: None,
+                error: Some(format!("could not probe the PDF renderer: {e}")),
             });
 
     Json(availability)
@@ -220,12 +228,13 @@ pub async fn pdf_source_post(
             .into_response();
     };
 
-    // Confirm Pdfium can actually open it before reporting success, so a
+    // Confirm the renderer can actually open it before reporting success, so a
     // corrupt file fails here rather than at preview time.
     let path = sources_dir.join(&name);
     let configured = configured_library_path(&state);
+    let backend = configured_backend(&state);
     let count = tokio::task::spawn_blocking(move || {
-        pdf::local::page_count(configured.as_deref(), &path)
+        pdf::page_count(backend, configured.as_deref(), &path)
     })
     .await;
 
@@ -285,9 +294,11 @@ pub async fn pdf_probe_get(
         .clamp(pdf::MIN_DPI, pdf::MAX_DPI);
 
     let configured = configured_library_path(&state);
-    let probe =
-        tokio::task::spawn_blocking(move || pdf::local::probe(configured.as_deref(), &path, dpi))
-            .await;
+    let backend = configured_backend(&state);
+    let probe = tokio::task::spawn_blocking(move || {
+        pdf::probe(backend, configured.as_deref(), &path, dpi)
+    })
+    .await;
 
     let probe = match probe {
         Ok(Ok(p)) => p,
@@ -338,9 +349,10 @@ pub async fn pdf_preview_get(
     .with_clamped_dpi();
 
     let configured = configured_library_path(&state);
+    let backend = configured_backend(&state);
     let page = query.page;
     let rendered = tokio::task::spawn_blocking(move || {
-        pdf::local::render_page(configured.as_deref(), &path, page, &opts)
+        pdf::render_page(backend, configured.as_deref(), &path, page, &opts)
     })
     .await;
 
@@ -377,9 +389,10 @@ pub async fn pdf_text_get(
     }
 
     let configured = configured_library_path(&state);
+    let backend = configured_backend(&state);
     let page = query.page;
     let text = tokio::task::spawn_blocking(move || {
-        pdf::local::page_text(configured.as_deref(), &path, page)
+        pdf::page_text(backend, configured.as_deref(), &path, page)
     })
     .await;
 
@@ -412,8 +425,9 @@ pub async fn pdf_names_post(
     };
 
     let configured = configured_library_path(&state);
+    let backend = configured_backend(&state);
     let count = match tokio::task::spawn_blocking(move || {
-        pdf::local::page_count(configured.as_deref(), &path)
+        pdf::page_count(backend, configured.as_deref(), &path)
     })
     .await
     {
@@ -563,12 +577,15 @@ pub async fn pdf_import_post(
     .with_clamped_dpi();
 
     let configured = configured_library_path(&state);
+    // Fixed once, as the job starts. Changing the renderer in Settings halfway
+    // through an import must not swap renderers mid-book.
+    let backend = configured_backend(&state);
 
     // Resolve the page selection against the real document.
     let probe_path = source_path.clone();
     let probe_configured = configured.clone();
     let count = match tokio::task::spawn_blocking(move || {
-        pdf::local::page_count(probe_configured.as_deref(), &probe_path)
+        pdf::page_count(backend, probe_configured.as_deref(), &probe_path)
     })
     .await
     {
@@ -657,6 +674,7 @@ pub async fn pdf_import_post(
         state.clone(),
         machine_name.clone(),
         source_path,
+        backend,
         configured,
         planned,
         opts,
@@ -680,6 +698,7 @@ async fn run_import_job(
     state: AppState,
     machine_name: String,
     source_path: std::path::PathBuf,
+    backend: pdf::PdfRenderBackend,
     configured: Option<String>,
     planned: Vec<naming::PlannedPage>,
     opts: RenderOpts,
@@ -738,7 +757,7 @@ async fn run_import_job(
         // task, only the await between them, so this is what makes the job
         // cancellable.
         let rendered = tokio::task::spawn_blocking(move || {
-            pdf::local::render_page(cfg.as_deref(), &path, page_index, &render_opts)
+            pdf::render_page(backend, cfg.as_deref(), &path, page_index, &render_opts)
         })
         .await;
 
@@ -832,6 +851,7 @@ async fn run_import_job(
                 &projects_dir,
                 &machine_name,
                 &source_path,
+                backend,
                 configured.as_deref(),
                 page_index,
                 &opts,
@@ -977,6 +997,7 @@ fn import_page_text(
     projects_dir: &std::path::Path,
     machine_name: &str,
     source_path: &std::path::Path,
+    backend: pdf::PdfRenderBackend,
     configured: Option<&str>,
     page_index: u16,
     opts: &RenderOpts,
@@ -984,7 +1005,7 @@ fn import_page_text(
     scan_width: u32,
     scan_height: u32,
 ) -> Result<(), String> {
-    let chars = crate::pdf::local::page_chars(configured, source_path, page_index, opts.dpi)
+    let chars = pdf::page_chars(backend, configured, source_path, page_index, opts.dpi)
         .map_err(|e| e.to_string())?;
     if chars.is_empty() {
         return Err("no text layer on this page".to_string());

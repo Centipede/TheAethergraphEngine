@@ -195,6 +195,56 @@ port = 3000
         assert_eq!(settings.ocr_local.command(), "tesseract");
     }
 
+    /// A `settings.toml` written before the second renderer landed says
+    /// `backend = "local"`, which no longer names a variant. The serde alias is
+    /// what keeps that file loading; without it the whole `[pdf]` table would
+    /// fail to parse and quietly revert to defaults, moving the user's library
+    /// path and DPI along with the renderer.
+    #[test]
+    fn a_settings_file_naming_the_old_local_backend_still_loads() {
+        let old = r#"
+[pdf]
+backend = "local"
+library_path = "/opt/pdfium/libpdfium.so"
+default_dpi = 400
+default_format = "jpeg"
+grayscale = true
+"#;
+
+        let settings: AppSettings = toml::from_str(old).expect("an older file must still parse");
+
+        assert_eq!(settings.pdf.backend, PdfRenderBackend::Pdfium);
+        assert_eq!(settings.pdf.library_path(), Some("/opt/pdfium/libpdfium.so"));
+        assert_eq!(settings.pdf.default_dpi, 400);
+        assert!(settings.pdf.grayscale);
+    }
+
+    /// Hayro is the default because it is the one that always works: nothing to
+    /// install, and macOS will not load PDFium's library at all.
+    #[test]
+    fn a_fresh_install_renders_with_hayro() {
+        let settings: AppSettings = toml::from_str("").expect("empty is valid");
+        assert_eq!(settings.pdf.backend, PdfRenderBackend::Hayro);
+        assert!(!settings.pdf.backend.can_extract_text());
+    }
+
+    #[test]
+    fn the_pdf_backend_round_trips_through_toml() {
+        for backend in [
+            PdfRenderBackend::Hayro,
+            PdfRenderBackend::Pdfium,
+            PdfRenderBackend::Microservice,
+        ] {
+            let settings = AppSettings {
+                pdf: PdfSettings { backend, ..Default::default() },
+                ..Default::default()
+            };
+            let text = toml::to_string(&settings).expect("settings must serialise");
+            let back: AppSettings = toml::from_str(&text).expect("settings must parse back");
+            assert_eq!(back.pdf.backend, backend);
+        }
+    }
+
     #[test]
     fn an_empty_file_is_the_default_settings() {
         let settings: AppSettings = toml::from_str("").expect("empty is valid");

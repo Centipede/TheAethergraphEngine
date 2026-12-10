@@ -5,7 +5,7 @@
 //! a word, a line, a paragraph or a column — only glyphs at coordinates. This
 //! module rebuilds that structure, which is the whole job.
 //!
-//! The input is already in scan-pixel space (see [`crate::pdf::local::page_chars`]),
+//! The input is already in scan-pixel space (see [`crate::pdf::pdfium::page_chars`]),
 //! so nothing here deals with PDF points, the bottom-left origin or page
 //! rotation. That keeps every function below testable on plain numbers, with no
 //! `libpdfium` present.

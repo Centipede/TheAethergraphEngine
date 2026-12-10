@@ -242,10 +242,17 @@ pub struct AgentFocusResponse {
 #[derive(Serialize)]
 pub struct PdfAvailability {
     pub available: bool,
-    /// Platform filename of the shared library, e.g. `libpdfium.so`.
-    pub library: String,
-    /// The pdfium-binaries release these bindings are pinned to.
-    pub pinned_release: &'static str,
+    /// Which renderer answered, so a reader can see why the text-layer options
+    /// are or are not on offer.
+    pub backend: crate::pdf::PdfRenderBackend,
+    /// Whether this backend can take a PDF's own text layer. The frontend gates
+    /// on this one flag rather than knowing which backends can do what.
+    pub can_extract_text: bool,
+    /// Platform filename of the shared library, e.g. `libpdfium.so`. `null` for
+    /// a renderer that has no library -- Hayro is compiled in.
+    pub library: Option<String>,
+    /// The pdfium-binaries release these bindings are pinned to, likewise.
+    pub pinned_release: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }

@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 ## Unreleased
 
 ### Features
+- **A second PDF renderer, so PDF import works on macOS**: Pages can now be rasterised
+  by [Hayro](https://github.com/LaurenzV/hayro), a PDF renderer written in pure Rust and
+  compiled into the server. There is nothing to install and no platform gate, which
+  matters because macOS refuses to load PDFium's shared library at all and offers the
+  user no obvious override — PDF import was simply dead there. Hayro is now the default.
+  PDFium stays, selectable in Settings, because it remains the only backend that can
+  take a PDF's *own* text layer: Hayro has no text-extraction API, so "Also import the
+  PDF's text layer" and *Take from PDF* are disabled on it and say why. It can still
+  detect a text layer and report which kind, so a reader is told what switching
+  renderer would buy them. A `settings.toml` that names the old `local` backend loads
+  unchanged as PDFium.
 - **Layout descriptions and MCP-assisted assignment**: Each named layout now carries a
   prose description, written in the project Overview, saying which area of the page it
   occupies. A new MCP tool, `assign_layouts`, lets an agent read those descriptions,
