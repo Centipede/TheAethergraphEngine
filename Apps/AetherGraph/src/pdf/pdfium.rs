@@ -1,22 +1,25 @@
-//! Local, in-process rasterizing via a dynamically loaded `libpdfium`.
+//! Rasterising via PDFium, Chromium's PDF renderer, loaded at run time from a
+//! dynamically linked `libpdfium`.
 //!
 //! Every public function here is synchronous, CPU-bound FFI and takes the
 //! process-wide Pdfium lock. Call them from `tokio::task::spawn_blocking`,
 //! never directly from a request handler.
+//!
+//! The module shares its name with no crate -- the binding crate is
+//! `pdfium_render` -- so `use pdfium_render::…` below is unambiguous. Its
+//! sibling [`crate::pdf::hayro`] is not so lucky; see the note there.
 
-use std::io::Cursor;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
-use image::ImageFormat as ImageCrateFormat;
 use pdfium_render::prelude::{
     PdfColor, PdfDocument, PdfPage, PdfPageIndex, PdfPageRenderRotation, PdfPageTextRenderMode,
     PdfRenderConfig, Pdfium, PdfiumError,
 };
 
 use super::{
-    PdfChar, PdfError, PdfImageFormat, PdfProbe, PdfProbePage, RenderOpts, TextLayerKind,
-    install_hint, library_filename, library_search_paths, page_pixels,
+    Availability, PdfChar, PdfError, PdfProbe, PdfProbePage, PdfRenderBackend, RenderOpts,
+    TextLayerKind, encode, install_hint, library_filename, library_search_paths, page_pixels,
 };
 
 /// The one Pdfium instance for this process.
@@ -47,7 +50,7 @@ fn bind(configured: Option<&str>) -> Result<Pdfium, String> {
     }
 }
 
-/// Acquire the process-wide Pdfium instance.
+/// Lock the process-wide Pdfium instance.
 ///
 /// The first caller binds the library; the result — success or failure — is
 /// cached, so a missing library costs one attempt rather than one per request.
@@ -57,11 +60,11 @@ fn bind(configured: Option<&str>) -> Result<Pdfium, String> {
 /// next restart, not immediately. That is deliberate — `FPDF_InitLibrary` runs
 /// once per process and the crate never tears it down, so rebinding a live
 /// instance is not something we can do safely.
-fn pdfium(configured: Option<&str>) -> Result<MutexGuard<'static, Pdfium>, PdfError> {
+fn lock(configured: Option<&str>) -> Result<MutexGuard<'static, Pdfium>, PdfError> {
     let slot = PDFIUM.get_or_init(|| bind(configured).map(Mutex::new));
 
     match slot {
-        Ok(lock) => Ok(lock.lock().unwrap_or_else(|poisoned| {
+        Ok(mutex) => Ok(mutex.lock().unwrap_or_else(|poisoned| {
             // A panic inside Pdfium leaves native state we cannot reason
             // about, but refusing every later request is worse than carrying
             // on: the next call will fail on its own terms if it must.
@@ -72,22 +75,20 @@ fn pdfium(configured: Option<&str>) -> Result<MutexGuard<'static, Pdfium>, PdfEr
 }
 
 /// Whether the library could be loaded, and what to say if not.
-pub struct Availability {
-    pub available: bool,
-    pub library: String,
-    pub pinned_release: &'static str,
-    pub error: Option<String>,
-}
-
 pub fn availability(configured: Option<&str>) -> Availability {
-    let error = match pdfium(configured) {
+    let error = match lock(configured) {
         Ok(_) => None,
         Err(e) => Some(e.to_string()),
     };
+    let available = error.is_none();
     Availability {
-        available: error.is_none(),
-        library: library_filename(),
-        pinned_release: super::PINNED_PDFIUM_RELEASE,
+        available,
+        backend: PdfRenderBackend::Pdfium,
+        // The text layer is PDFium's reason for existing, but it is only on
+        // offer once the library has actually bound.
+        can_extract_text: available,
+        library: Some(library_filename()),
+        pinned_release: Some(super::PINNED_PDFIUM_RELEASE),
         error,
     }
 }
@@ -102,7 +103,7 @@ fn open<'a>(pdfium: &'a Pdfium, path: &Path) -> Result<PdfDocument<'a>, PdfError
 
 /// Read a source PDF's geometry and whether it carries extractable text.
 pub fn probe(configured: Option<&str>, path: &Path, dpi: u32) -> Result<PdfProbe, PdfError> {
-    let pdfium = pdfium(configured)?;
+    let pdfium = lock(configured)?;
     let document = open(&pdfium, path)?;
 
     let count = document.pages().len();
@@ -177,12 +178,7 @@ fn classify_page(page: &PdfPage) -> TextLayerKind {
         }
     }
 
-    match (seen_visible, seen_invisible) {
-        (false, false) => TextLayerKind::None,
-        (true, false) => TextLayerKind::Born,
-        (false, true) => TextLayerKind::OcrInvisible,
-        (true, true) => TextLayerKind::Mixed,
-    }
+    TextLayerKind::from_flags(seen_visible, seen_invisible)
 }
 
 /// Harvest a page's characters, already mapped into scan-pixel space.
@@ -195,7 +191,7 @@ pub fn page_chars(
     index: u16,
     dpi: u32,
 ) -> Result<Vec<PdfChar>, PdfError> {
-    let pdfium = pdfium(configured)?;
+    let pdfium = lock(configured)?;
     let document = open(&pdfium, path)?;
     let page = document
         .pages()
@@ -281,7 +277,7 @@ impl Transform {
 
 /// Number of pages, without the per-page work a full probe does.
 pub fn page_count(configured: Option<&str>, path: &Path) -> Result<u16, PdfError> {
-    let pdfium = pdfium(configured)?;
+    let pdfium = lock(configured)?;
     let document = open(&pdfium, path)?;
     Ok(document.pages().len().max(0) as u16)
 }
@@ -293,7 +289,7 @@ pub fn render_page(
     index: u16,
     opts: &RenderOpts,
 ) -> Result<Vec<u8>, PdfError> {
-    let pdfium = pdfium(configured)?;
+    let pdfium = lock(configured)?;
     let document = open(&pdfium, path)?;
     render_page_with(&document, index, opts)
 }
@@ -333,41 +329,6 @@ pub fn render_page_with(
     encode(image, opts.format, opts.grayscale)
 }
 
-/// Flatten and encode.
-///
-/// Alpha is dropped deliberately: the page has already been composited onto
-/// white, and `image_utils::apply_image_pipeline` strips alpha for JPEG anyway.
-///
-/// A grayscale render is written as single-channel luma rather than three
-/// identical channels. Pdfium's grayscale mode still hands back an RGBA
-/// bitmap, so without this the option would cost three times the bytes for a
-/// picture that only ever holds greys.
-fn encode(
-    image: image::DynamicImage,
-    format: PdfImageFormat,
-    grayscale: bool,
-) -> Result<Vec<u8>, PdfError> {
-    let mut out = Cursor::new(Vec::new());
-    let target = match format {
-        PdfImageFormat::Png => ImageCrateFormat::Png,
-        PdfImageFormat::Jpeg => ImageCrateFormat::Jpeg,
-    };
-
-    if grayscale {
-        image
-            .into_luma8()
-            .write_to(&mut out, target)
-            .map_err(|e| PdfError::Encode(e.to_string()))?;
-    } else {
-        image
-            .into_rgb8()
-            .write_to(&mut out, target)
-            .map_err(|e| PdfError::Encode(e.to_string()))?;
-    }
-
-    Ok(out.into_inner())
-}
-
 /// Extract a page's embedded text.
 ///
 /// Read-only today: it feeds the import preview so the quality of a
@@ -375,7 +336,7 @@ fn encode(
 /// seam the later hOCR-from-text-layer work will build on, which is why it
 /// lives here rather than inside the preview handler.
 pub fn page_text(configured: Option<&str>, path: &Path, index: u16) -> Result<String, PdfError> {
-    let pdfium = pdfium(configured)?;
+    let pdfium = lock(configured)?;
     let document = open(&pdfium, path)?;
     let page = document
         .pages()
@@ -663,7 +624,7 @@ mod tests {
         let opts = RenderOpts { dpi: 150, format: PdfImageFormat::Png, grayscale: false };
         let bytes = render_page(None, &fixture("two-page-text.pdf"), 0, &opts).unwrap();
 
-        assert_eq!(image::guess_format(&bytes).unwrap(), ImageCrateFormat::Png);
+        assert_eq!(image::guess_format(&bytes).unwrap(), image::ImageFormat::Png);
         let img = image::load_from_memory(&bytes).unwrap();
         // 612 pt at 150 DPI = 1275 px.
         assert_eq!((img.width(), img.height()), (1275, 1650));
@@ -676,7 +637,7 @@ mod tests {
         }
         let opts = RenderOpts { dpi: 72, format: PdfImageFormat::Jpeg, grayscale: false };
         let bytes = render_page(None, &fixture("two-page-text.pdf"), 0, &opts).unwrap();
-        assert_eq!(image::guess_format(&bytes).unwrap(), ImageCrateFormat::Jpeg);
+        assert_eq!(image::guess_format(&bytes).unwrap(), image::ImageFormat::Jpeg);
         let img = image::load_from_memory(&bytes).unwrap();
         assert_eq!((img.width(), img.height()), (612, 792));
     }

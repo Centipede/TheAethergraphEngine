@@ -85,10 +85,15 @@
 
           <sl-checkbox
               :checked="form.importText"
-              :disabled="!probe.has_text_layer"
+              :disabled="!probe.has_text_layer || !canExtractText"
               @sl-change="onImportTextChange"
           >Also import the PDF's text layer</sl-checkbox>
-          <small v-if="probe.has_text_layer" class="pdf-note">
+          <small v-if="probe.has_text_layer && !canExtractText" class="pdf-warn-text">
+            {{ rendererLabel }} can see this text but cannot take it. Switch the
+            PDF render backend to PDFium in Settings to import it; otherwise
+            these pages will need OCR like any scan.
+          </small>
+          <small v-else-if="probe.has_text_layer" class="pdf-note">
             Whole pages only — these pages have no crop or hints yet. Once they
             do, Recognise can take the text again and respect them.
           </small>
@@ -163,13 +168,19 @@
             <p v-else><sl-spinner></sl-spinner></p>
           </div>
 
-          <details class="pdf-text-box" :open="probe.has_text_layer">
+          <details v-if="canExtractText" class="pdf-text-box" :open="probe.has_text_layer">
             <summary>Embedded text on this page</summary>
             <!-- Read-only: judging the PDF's own text is the point; editing it
                  belongs to the future TextMode, not here. -->
             <textarea readonly :value="previewText" rows="8"
                       placeholder="No embedded text on this page."></textarea>
           </details>
+          <!-- Nothing to show: this renderer cannot read the text, so an empty
+               box would read as "there is none", which is the wrong answer. -->
+          <p v-else class="pdf-note">
+            {{ rendererLabel }} cannot read a PDF's text, so there is nothing to
+            show here.
+          </p>
         </div>
       </div>
     </template>
@@ -209,6 +220,7 @@ import {computed, inject, onUnmounted, reactive, ref, watch} from 'vue';
 import {PDF_DPI_MAX, PDF_DPI_MIN} from '../types';
 import type {
   PdfAvailability,
+  PdfRenderBackend,
   PdfImageFormat,
   PdfImportJobStatus,
   PdfNamePreview,
@@ -234,6 +246,19 @@ const showError = inject<(msg: string) => void>('showError');
 
 const available = ref(true);
 const availabilityError = ref('');
+/** Whether the active renderer can take a PDF's own text layer at all. */
+const canExtractText = ref(false);
+const backend = ref<PdfRenderBackend>('hayro');
+const rendererLabel = computed(() => {
+  switch (backend.value) {
+    case 'pdfium':
+      return 'PDFium';
+    case 'microservice':
+      return 'The microservice renderer';
+    default:
+      return 'Hayro';
+  }
+});
 const sources = ref<string[]>([]);
 const probe = ref<PdfProbe | null>(null);
 const names = ref<PdfNamePreview | null>(null);
@@ -288,6 +313,12 @@ const importLabel = computed(() => {
  * someone else's OCR over a scan and is usually worth discarding.
  */
 const textLayerLabel = computed(() => {
+  // Promising that OCR may be unnecessary would be a lie on a renderer that
+  // cannot reach the text, so say what is actually on offer.
+  if (probe.value?.has_text_layer && !canExtractText.value) {
+    return `Text layer present, but ${rendererLabel.value} cannot take it — `
+        + 'these pages will need OCR.';
+  }
   switch (probe.value?.text_layer) {
     case 'born':
       return 'Text layer present — OCR may already be unnecessary.';
@@ -339,6 +370,8 @@ async function loadAvailability(): Promise<void> {
     if (!resp.ok) return;
     const data = await resp.json() as PdfAvailability;
     available.value = data.available;
+    canExtractText.value = data.can_extract_text;
+    backend.value = data.backend;
     availabilityError.value = data.error ?? '';
   } catch (e) {
     console.error(e);
@@ -419,8 +452,9 @@ async function openSource(name: string): Promise<void> {
   form.fromPage = 1;
   form.toPage = data.page_count;
   form.firstFilename = data.suggested_first_filename;
-  // Only offer to take the text when it is the typesetter's own.
-  form.importText = data.text_layer === 'born';
+  // Only offer to take the text when it is the typesetter's own -- and only
+  // when the active renderer can actually get at it.
+  form.importText = canExtractText.value && data.text_layer === 'born';
   previewPage.value = 1;
   void refreshPreview();
   void refreshNames();
@@ -490,6 +524,13 @@ async function refreshPreview(): Promise<void> {
   } catch (e) {
     console.error(e);
     previewError.value = 'Network error while rendering.';
+  }
+
+  // A renderer that cannot read text would only answer 501, and the box that
+  // would show the answer is hidden anyway.
+  if (!canExtractText.value) {
+    previewText.value = '';
+    return;
   }
 
   try {

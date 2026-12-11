@@ -72,6 +72,22 @@ pub async fn pdf_text_post(
         return error(StatusCode::CONFLICT, reason);
     }
 
+    // Taking a PDF's own text is the one thing Hayro cannot do. Say so once,
+    // here, rather than starting a job that would fail identically on every
+    // page.
+    let backend = state.settings.read().unwrap().pdf.backend;
+    if !backend.can_extract_text() {
+        return error(
+            StatusCode::NOT_IMPLEMENTED,
+            &format!(
+                "{} can rasterise a PDF but cannot read its own text. Switch \
+                 the PDF render backend to PDFium in Settings to take the text \
+                 layer, or recognise these pages with OCR instead.",
+                backend.label(),
+            ),
+        );
+    }
+
     let projects_dir = state.projects_dir();
     let pagedb = storage::load_page_db(&storage::pagedb_path(&projects_dir, &machine_name));
 
@@ -118,6 +134,7 @@ pub async fn pdf_text_post(
         state.clone(),
         machine_name.clone(),
         pages,
+        backend,
         configured,
         payload.ignore_dropcaps,
         status.clone(),
@@ -198,6 +215,7 @@ async fn run_pdf_text_job(
     state: AppState,
     machine_name: String,
     pages: Vec<Page>,
+    backend: crate::pdf::PdfRenderBackend,
     configured: Option<String>,
     ignore_dropcaps: bool,
     mut status: ScanJobStatus,
@@ -205,7 +223,15 @@ async fn run_pdf_text_job(
     let projects_dir = state.projects_dir();
 
     for page in pages {
-        let result = build_one(&projects_dir, &machine_name, &page, &configured, ignore_dropcaps).await;
+        let result = build_one(
+            &projects_dir,
+            &machine_name,
+            &page,
+            backend,
+            &configured,
+            ignore_dropcaps,
+        )
+        .await;
 
         match result {
             Ok(()) => status.results.push(ScanPageResult {
@@ -236,6 +262,7 @@ async fn build_one(
     projects_dir: &std::path::Path,
     machine_name: &str,
     page: &Page,
+    backend: crate::pdf::PdfRenderBackend,
     configured: &Option<String>,
     ignore_dropcaps: bool,
 ) -> Result<(), String> {
@@ -243,7 +270,7 @@ async fn build_one(
 
     let cfg = configured.clone();
     let chars = tokio::task::spawn_blocking(move || {
-        crate::pdf::local::page_chars(cfg.as_deref(), &path, pdf_page, dpi)
+        crate::pdf::page_chars(backend, cfg.as_deref(), &path, pdf_page, dpi)
     })
     .await
     .map_err(|_| "the PDF reader task panicked".to_string())?

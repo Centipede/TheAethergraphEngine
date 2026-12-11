@@ -21,38 +21,60 @@
 //!
 //! # What this module owns
 //!
-//! Exactly three things: membership of [`StructureDb::headlines`],
-//! [`Headline::is_linked`], and [`Section::is_orphaned`]. Section titles,
-//! path ids, kinds, nesting and `is_suggested` belong to Codex. A section whose
-//! headline disappears is **orphaned, never removed** -- deleting it is a
-//! decision for the user.
+//! Exactly four things: membership of [`StructureDb::headlines`],
+//! [`Headline::is_linked`], [`Headline::kind`], and [`Section::is_orphaned`].
+//! Section titles, path ids, kinds, nesting and `is_suggested` belong to Codex.
+//! A section whose headline disappears is **orphaned, never removed** --
+//! deleting it is a decision for the user.
+//!
+//! Note the asymmetry in "kinds": a *headline's* kind is a copy of what the
+//! hOCR block says and is therefore ours to maintain, while a *section's* kind
+//! is an editorial decision and is not.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::hocr_parser::{HocrPage, ParserConfig};
-use crate::routes::projects::models::{Headline, PageDb, Section, StructureDb};
+use crate::routes::projects::models::{
+    Headline, PageDb, Section, SectionKind, StructureDb,
+};
 use crate::routes::projects::storage;
 
 // ── PURE CORE ────────────────────────────────────────────────────────
+
+/// One headline-kind block, with the level it carries.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PageHeadline {
+    pub block_id: String,
+    pub kind: SectionKind,
+}
 
 /// The headline-kind blocks of one page, in document order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PageHeadlines {
     pub page_name: String,
-    pub block_ids: Vec<String>,
+    pub headlines: Vec<PageHeadline>,
 }
 
 /// Collect the headline-kind blocks of an already-parsed page.
+///
+/// Eligibility is decided by the `HocrBlockKind -> Option<SectionKind>`
+/// conversion rather than by a separate `is_headline()` test: the two agree by
+/// construction, and taking the level from the same step that admits the block
+/// leaves no way for a row to be admitted without one.
 pub fn page_headlines(page: &HocrPage, page_name: &str) -> PageHeadlines {
     PageHeadlines {
         page_name: page_name.to_string(),
-        block_ids: page
+        headlines: page
             .careas
             .iter()
             .flat_map(|carea| carea.blocks.iter())
-            .filter(|block| block.kind.is_headline())
-            .map(|block| block.id.clone())
+            .filter_map(|block| {
+                Option::<SectionKind>::from(block.kind).map(|kind| PageHeadline {
+                    block_id: block.id.clone(),
+                    kind,
+                })
+            })
             .collect(),
     }
 }
@@ -75,7 +97,11 @@ pub fn reconcile_pages(db: &mut StructureDb, pages: &[PageHeadlines]) -> bool {
 }
 
 fn reconcile_one_page(db: &mut StructureDb, page: &PageHeadlines) -> bool {
-    let live: HashSet<&str> = page.block_ids.iter().map(String::as_str).collect();
+    let live: HashSet<&str> = page
+        .headlines
+        .iter()
+        .map(|headline| headline.block_id.as_str())
+        .collect();
     let mut changed = false;
 
     // 1. Rebuild this page's rows from the live block list, rather than
@@ -108,16 +134,17 @@ fn reconcile_one_page(db: &mut StructureDb, page: &PageHeadlines) -> bool {
         .collect();
     let mut seen = HashSet::new();
     let new_rows: Vec<Headline> = page
-        .block_ids
+        .headlines
         .iter()
-        .filter(|id| seen.insert(id.as_str()))
-        .map(|block_id| Headline {
+        .filter(|headline| seen.insert(headline.block_id.as_str()))
+        .map(|headline| Headline {
             page: page.page_name.clone(),
-            block_id: block_id.clone(),
+            block_id: headline.block_id.clone(),
             is_linked: was_linked
-                .get(block_id.as_str())
+                .get(headline.block_id.as_str())
                 .copied()
                 .unwrap_or(false),
+            kind: Some(headline.kind),
         })
         .collect();
     changed |= new_rows != old_rows;
@@ -388,15 +415,132 @@ pub fn sync_page(projects_dir: &PathBuf, machine_name: &str, stem: &str, page: &
 /// For callers that rewrote hOCR without keeping the parsed page, or that
 /// touched many pages at once. The structure database is loaded and saved once
 /// for the whole batch.
+///
+/// Best-effort, like the rest of the write-triggered path: this runs after an
+/// hOCR write that already succeeded, so a failure is logged rather than
+/// returned. [`sync_stems_reported`] is the same pass for a user who asked for
+/// it on purpose and is owed an answer.
 pub fn sync_stems(projects_dir: &PathBuf, machine_name: &str, stems: &[String]) {
+    if let Err(e) = sync_stems_reported(projects_dir, machine_name, stems) {
+        eprintln!("structure sync: {e}");
+    }
+}
+
+/// What a reconcile pass changed.
+///
+/// Counted by comparing the database before and after, which keeps every
+/// counter out of [`reconcile_one_page`]: that function is the delicate part --
+/// three ordered steps whose comments explain why each must come when it does
+/// -- and it is worth more to leave it alone than to save a pass over a list.
+#[derive(Debug, Default, Clone, PartialEq, serde::Serialize)]
+pub struct SyncReport {
+    /// Pages whose hOCR was read and reconciled.
+    pub pages_read: usize,
+    /// Pages asked for but passed over: unnamed, sharing a name with another
+    /// page, or with no hOCR on disk. Not an error -- a page that has never
+    /// been recognised has no headings to contribute, and one that cannot be
+    /// keyed by name is deliberately left alone.
+    pub pages_skipped: usize,
+    pub headlines_added: usize,
+    pub headlines_removed: usize,
+    /// Rows that were already there but carried no level, and now do. This is
+    /// what a project written before `Headline::kind` existed reports.
+    pub kinds_filled: usize,
+    pub sections_orphaned: usize,
+    pub sections_restored: usize,
+}
+
+
+/// Reconcile several pages and say what happened.
+///
+/// The same pass as [`sync_stems`], but for a user who pressed a button: a
+/// failure comes back instead of going to the log, because the screen that
+/// asked has to be able to say it did not work. A structure database that will
+/// not parse is reported and left untouched, never replaced with a fresh one.
+///
+/// Pages are read, never written. The headings are already on disk in the hOCR;
+/// this only brings the structure database into line with them.
+pub fn sync_stems_reported(
+    projects_dir: &PathBuf,
+    machine_name: &str,
+    stems: &[String],
+) -> Result<SyncReport, String> {
     let page_db = load_page_db(projects_dir, machine_name);
     let collected = collect_from_disk(projects_dir, machine_name, &page_db, stems);
+
+    let mut report = SyncReport {
+        pages_read: collected.len(),
+        pages_skipped: stems.len().saturating_sub(collected.len()),
+        ..SyncReport::default()
+    };
     if collected.is_empty() {
-        return;
+        return Ok(report);
     }
-    apply(projects_dir, machine_name, |db| {
-        reconcile_pages(db, &collected)
-    });
+
+    let path = storage::structuredb_path(projects_dir, machine_name);
+    let mut db = storage::try_load_structure_db(&path)?;
+
+    // Snapshot only the pages being reconciled. A row on some other page is
+    // none of this pass's business, and counting it would misreport the work.
+    let touched: HashSet<&str> = collected
+        .iter()
+        .map(|page| page.page_name.as_str())
+        .collect();
+    let before: HashMap<(String, String), Option<SectionKind>> = db
+        .headlines
+        .iter()
+        .filter(|row| touched.contains(row.page.as_str()))
+        .map(|row| ((row.page.clone(), row.block_id.clone()), row.kind))
+        .collect();
+    let orphaned_before = orphaned_keys(&db.sections);
+
+    if !reconcile_pages(&mut db, &collected) {
+        return Ok(report);
+    }
+
+    for row in db
+        .headlines
+        .iter()
+        .filter(|row| touched.contains(row.page.as_str()))
+    {
+        let key = (row.page.clone(), row.block_id.clone());
+        match before.get(&key) {
+            None => report.headlines_added += 1,
+            Some(None) if row.kind.is_some() => report.kinds_filled += 1,
+            Some(_) => {}
+        }
+    }
+    let after: HashSet<(String, String)> = db
+        .headlines
+        .iter()
+        .map(|row| (row.page.clone(), row.block_id.clone()))
+        .collect();
+    report.headlines_removed = before.keys().filter(|key| !after.contains(key)).count();
+
+    let orphaned_after = orphaned_keys(&db.sections);
+    report.sections_orphaned = orphaned_after.difference(&orphaned_before).count();
+    report.sections_restored = orphaned_before.difference(&orphaned_after).count();
+
+    storage::save_structure_db_atomic(&path, &db)
+        .map_err(|e| format!("could not save {}: {e}", path.display()))?;
+
+    Ok(report)
+}
+
+/// The `path_id` of every section currently flagged orphaned, at any depth.
+fn orphaned_keys(sections: &[Section]) -> HashSet<String> {
+    let mut out = HashSet::new();
+    collect_orphaned_keys(sections, &mut out);
+    out
+}
+
+fn collect_orphaned_keys(sections: &[Section], out: &mut HashSet<String>) {
+    for section in sections {
+        if section.is_orphaned {
+            out.insert(section.path_id.clone());
+        }
+        collect_orphaned_keys(&section.subsections, out);
+    }
 }
 
 fn collect_from_disk(

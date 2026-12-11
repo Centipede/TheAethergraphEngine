@@ -1,8 +1,15 @@
 /** Rendered-image container format for PDF import. */
 export type PdfImageFormat = 'png' | 'jpeg';
 
-/** Where rasterising happens. `microservice` is reserved and not implemented. */
-export type PdfRenderBackend = 'local' | 'microservice';
+/**
+ * Which renderer turns PDF pages into images.
+ *
+ * `hayro` is pure Rust and compiled into the server, so it always works -- but
+ * it cannot read a PDF's own text layer. `pdfium` needs its shared library
+ * installed and is the only one that can. `microservice` is reserved and not
+ * implemented.
+ */
+export type PdfRenderBackend = 'hayro' | 'pdfium' | 'microservice';
 
 export interface PdfSettings {
     backend: PdfRenderBackend;
@@ -15,10 +22,21 @@ export interface PdfSettings {
 /** Whether PDF import can run, and why not if it cannot. */
 export interface PdfAvailability {
     available: boolean;
-    /** Platform filename of the shared library, e.g. `libpdfium.so`. */
-    library: string;
+    /** Which renderer answered. */
+    backend: PdfRenderBackend;
+    /**
+     * Whether this backend can take a PDF's own text layer. Gate the text-layer
+     * features on this rather than on the backend name, so the frontend never
+     * has to know which renderers can do what.
+     */
+    can_extract_text: boolean;
+    /**
+     * Platform filename of the shared library, e.g. `libpdfium.so`. `null` for
+     * a renderer with no library -- Hayro is compiled into the server.
+     */
+    library: string | null;
     /** The pdfium-binaries release the backend's bindings are pinned to. */
-    pinned_release: string;
+    pinned_release: string | null;
     error?: string;
 }
 

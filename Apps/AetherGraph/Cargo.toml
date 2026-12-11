@@ -31,3 +31,7 @@ rmcp = { version = "3.11", features = [
     "transport-streamable-http-server",
     "transport-streamable-http-server-session",
 ] }
+hayro = "0.10"
+hayro-syntax = "0.10"
+hayro-interpret = "0.10"
+memmap2 = "0.9"

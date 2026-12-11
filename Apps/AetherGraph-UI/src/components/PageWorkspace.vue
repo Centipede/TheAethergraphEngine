@@ -67,10 +67,10 @@
         <div class="sidebar-lead-label" @click="togglePanel('section-structure')">Sections</div>
       </div>
       <div
-          class="workspace-section-outline-pane"
+          class="workspace-structure-outline-pane"
           :class="{ 'workspace-pane-hidden': !isPanelVisible('section-structure') }"
       >
-        <SectionOutline :structure="structure"/>
+        <StructureOutline :structure="structure" :pages="pages"/>
       </div>
     </div>
 
@@ -248,7 +248,7 @@ import PageStrip from '../components/PageStrip.vue';
 import PageCanvas from './PageCanvas.vue';
 import PageList from "../components/PageList.vue";
 import HocrOutline from "../components/HocrOutline.vue";
-import SectionOutline from "../components/SectionOutline.vue";
+import StructureOutline from "../components/StructureOutline.vue";
 
 type PageListColumn = "index" | "batch" | "name" | "scan" | "name-or-scan" | "extras";
 
@@ -786,6 +786,7 @@ defineExpose({
   setPageDb,
   savePageDb,
   setStructureDb,
+  loadStructureDb,
   saveStructureDb,
   fetchHocrStatus,
   showError
@@ -822,7 +823,7 @@ defineExpose({
   overflow-y: auto;
 }
 
-.workspace-section-outline-pane {
+.workspace-structure-outline-pane {
   flex: 1 1 0;
   min-height: 0;
   overflow-y: auto;

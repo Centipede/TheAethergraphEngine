@@ -98,8 +98,15 @@ Organised as a tree of section objects where each section object have these prop
 Curated list of headlines:
 - **page**: page name
 - **block_id**: as always, one block must constitute the entire headline. Merge them if necessary.
+- **kind**: the heading level the hOCR block carries - part, chapter, section ... Copied here so the
+  list can be read and filtered by level without parsing hOCR, which is the whole point of keeping
+  it. It is the one field of a headline that is a copy rather than a decision, so the sync owns it.
+  Absent on rows written before the field existed; Assist mode's *Inject headlines* fills them in.
 - **linked_section**: fully qualified path... ch1.sec1.mainflow.point1
 - **is_orphaned**: if yes, the linked section no longer exists. 
+
+As built, a headline carries `is_linked` (a bool) in place of `linked_section` and `is_orphaned`;
+`structure_sync` resolves the link by walking the section tree instead. 
 
 All operations that can cause changes to potentially involved (page, block-id) for these sections must load the structure database and update both sections and headlines.
 

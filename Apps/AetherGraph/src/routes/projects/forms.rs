@@ -82,6 +82,15 @@ pub struct ScanRequest {
 }
 
 #[derive(Deserialize, Serialize)]
+pub struct ChangeTextRequest {
+    pub text: String,
+    /// How sure of the new text the caller is, 0 to 100. Left out, the word keeps the
+    /// confidence the recogniser gave it.
+    #[serde(default)]
+    pub wconf: Option<i32>,
+}
+
+#[derive(Deserialize, Serialize)]
 pub struct RescanRequest {
     #[serde(default = "default_language")]
     pub language: String,
@@ -197,6 +206,16 @@ pub struct AutoAssistRequest {
     pub carea_ids: Option<Vec<String>>,
 }
 
+/// The pages a deliberate structure reconcile should cover.
+///
+/// Distinct from [`AutoAssistRequest`], which would also accept a `carea_ids`
+/// this operation has no meaning for: headlines are per block, found by reading
+/// the page, never nominated by the caller.
+#[derive(Deserialize, Serialize)]
+pub struct SyncHeadlinesRequest {
+    pub stems: Vec<String>,
+}
+
 #[derive(Deserialize, Serialize)]
 pub struct AutoBridgeRequest {
     pub thresholds: DetectionThresholds,
@@ -223,10 +242,17 @@ pub struct AgentFocusResponse {
 #[derive(Serialize)]
 pub struct PdfAvailability {
     pub available: bool,
-    /// Platform filename of the shared library, e.g. `libpdfium.so`.
-    pub library: String,
-    /// The pdfium-binaries release these bindings are pinned to.
-    pub pinned_release: &'static str,
+    /// Which renderer answered, so a reader can see why the text-layer options
+    /// are or are not on offer.
+    pub backend: crate::pdf::PdfRenderBackend,
+    /// Whether this backend can take a PDF's own text layer. The frontend gates
+    /// on this one flag rather than knowing which backends can do what.
+    pub can_extract_text: bool,
+    /// Platform filename of the shared library, e.g. `libpdfium.so`. `null` for
+    /// a renderer that has no library -- Hayro is compiled in.
+    pub library: Option<String>,
+    /// The pdfium-binaries release these bindings are pinned to, likewise.
+    pub pinned_release: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }

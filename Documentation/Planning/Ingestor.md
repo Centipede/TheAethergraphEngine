@@ -25,17 +25,29 @@ into `pages/scans/` as ordinary images, and from that point the book is
 indistinguishable from one assembled out of scanned JPEGs — cropping, hints,
 OCR, hOCR and the structure database need to know nothing about PDFs.
 
-- Rendering is local and in-process, via the PDFium library. See the
-  [server README](../../Apps/AetherGraph/README.md) for the one-file install.
-  A Settings option reserves the choice of offloading to a microservice later,
-  for people who would rather spend a server's CPU than a laptop's.
+- Rendering is local and in-process. There are two renderers, and they are
+  peers rather than one superseding the other:
+  - **Hayro** is pure Rust, compiled into the server. Nothing to install, works
+    on every platform, and it is the default. It cannot take a PDF's own text
+    layer, though it can detect that one is there and say which kind.
+  - **PDFium** is Chromium's renderer, loaded from a shared library the user
+    fetches once. It is the only one that can hand back the PDF's own
+    characters. macOS will not load it at all: Gatekeeper refuses an unsigned
+    third-party `.dylib` and offers no obvious override, and we are not going to
+    ask anyone to weaken their machine to import a PDF. That refusal is why
+    there are two renderers.
+
+  See the [server README](../../Apps/AetherGraph/README.md) for the PDFium
+  install. A Settings option reserves the choice of offloading to a microservice
+  later, for people who would rather spend a server's CPU than a laptop's.
 - The source PDF is kept under `pages/sources/`, so a book can be re-rendered
   at a different resolution without uploading it again.
 - Before importing, a page can be previewed at the chosen resolution next to
   whatever text the PDF already carries. The probe writes nothing, so judging a
   PDF costs no throwaway pages.
-- Default resolution is 320 DPI, matching the resolution the OCR microservice
-  tells Tesseract to assume.
+- Default resolution is 300 DPI. 320 would match what the OCR microservice
+  tells Tesseract to assume, but 300 trades a little of that agreement for
+  noticeably smaller pages; it is settable per import either way.
 - Default format is PNG. These images are generated once and then OCR'd, and
   JPEG artefacts around glyphs cost recognition accuracy.
 
@@ -70,6 +82,19 @@ are grouped into words on spacing, into lines on their shared baseline, into
 paragraphs on vertical gaps and indentation, and into columns when an empty
 gutter runs down the page. Tables and lists come through as ordinary
 paragraphs.
+
+**This needs the PDFium backend.** Hayro exposes no text-extraction API, so on
+Hayro both entry points are disabled and say why rather than producing quietly
+wrong hOCR. It still reports *whether* a text layer is present and which kind,
+so the reader is told what switching renderer would buy them instead of being
+left to guess.
+
+That is a deferral rather than a limit of the renderer: Hayro's interpreter does
+hand a `Device` enough per-glyph geometry to rebuild the harvest step, and the
+grouping above would be reused untouched. What stands in the way is composed
+characters and recovering a reliable font size, not missing data. See
+[PDF-Text-Extraction.md](PDF-Text-Extraction.md) for the API survey, the three
+open problems and a staged way in.
 
 There are two ways in, because they are good at different moments:
 

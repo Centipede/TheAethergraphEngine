@@ -177,8 +177,14 @@
               <label>Render backend</label>
               <div class="radio-stack">
                 <label class="radio-label">
-                  <input type="radio" v-model="pdfForm.backend" value="local">
-                  Local — render in this process
+                  <input type="radio" v-model="pdfForm.backend" value="hayro">
+                  Hayro — pure Rust, nothing to install
+                  <small>Works everywhere, including macOS. It cannot take a PDF's own text layer.</small>
+                </label>
+                <label class="radio-label">
+                  <input type="radio" v-model="pdfForm.backend" value="pdfium">
+                  PDFium — needs its shared library
+                  <small>The only backend that can take a PDF's own text layer instead of recognising it. macOS will not load its library.</small>
                 </label>
                 <label class="radio-label is-disabled">
                   <input type="radio" v-model="pdfForm.backend" value="microservice" disabled>
@@ -186,9 +192,10 @@
                 </label>
               </div>
 
-              <label for="pdf_library_path">
+              <label for="pdf_library_path" :class="{ 'is-disabled': pdfForm.backend !== 'pdfium' }">
                 PDFium library path
-                <small>Leave blank to look beside the executable, then on the system path. Takes effect when the server restarts.</small>
+                <small v-if="pdfForm.backend === 'pdfium'">Leave blank to look beside the executable, then on the system path. Takes effect when the server restarts.</small>
+                <small v-else>Only used by the PDFium backend.</small>
               </label>
               <input
                   id="pdf_library_path"
@@ -197,6 +204,7 @@
                   name="pdf_library_path"
                   placeholder="/opt/pdfium/libpdfium.so"
                   autocomplete="off"
+                  :disabled="pdfForm.backend !== 'pdfium'"
               >
 
               <label for="pdf_dpi">
@@ -287,7 +295,7 @@ const settingsStatus = reactive<SettingsStatus>({
   ocr_server_1_status: 'unconfigured',
   ocr_server_2_status: 'unconfigured',
   pdf: {
-    backend: 'local',
+    backend: 'hayro',
     library_path: null,
     default_dpi: DEFAULT_PDF_DPI,
     default_format: 'png',
@@ -301,7 +309,7 @@ const settingsForm = reactive({
 });
 
 const pdfForm = reactive({
-  backend: 'local' as PdfRenderBackend,
+  backend: 'hayro' as PdfRenderBackend,
   library_path: '',
   default_dpi: String(DEFAULT_PDF_DPI),
   default_format: 'png' as PdfImageFormat,
@@ -350,25 +358,34 @@ function applyStatus(status: SettingsStatus): void {
   pdfForm.grayscale = status.pdf.grayscale;
 }
 
-/// Report whether the PDFium library can actually be loaded, so a missing
-/// install is visible here rather than only when importing.
+/// Report whether the saved renderer can actually run, so a PDFium install
+/// that never happened is visible here rather than only when importing.
+///
+/// This reflects the *saved* setting, not the radio button above it: the server
+/// is asked about the backend it is configured with, so switching the radio
+/// without saving does not change what this line says.
 async function checkPdfAvailability(): Promise<void> {
   try {
     const response = await fetch('/api/pdf/availability');
     if (!response.ok) {
       pdfAvailable.value = false;
-      pdfStatusText.value = 'Could not check for the PDFium library.';
+      pdfStatusText.value = 'Could not check the PDF renderer.';
       return;
     }
     const data = await response.json() as PdfAvailability;
     pdfAvailable.value = data.available;
-    pdfStatusText.value = data.available
-        ? `${data.library} loaded. PDF import is available.`
-        : (data.error ?? 'PDF import is unavailable.');
+    if (!data.available) {
+      pdfStatusText.value = data.error ?? 'PDF import is unavailable.';
+      return;
+    }
+    // Hayro has no library to name, so say what it can and cannot do instead.
+    pdfStatusText.value = data.library
+        ? `${data.library} loaded. PDF import is available, text layer included.`
+        : 'Hayro is rendering. PDF import is available; taking a PDF\'s own text layer is not.';
   } catch (error) {
     console.error(error);
     pdfAvailable.value = false;
-    pdfStatusText.value = 'Could not check for the PDFium library.';
+    pdfStatusText.value = 'Could not check the PDF renderer.';
   }
 }
 

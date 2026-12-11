@@ -69,7 +69,7 @@
           <sl-button
               size="small"
               :loading="isScanning"
-              :disabled="isScanning || !selectionInfo || !pdfBackedPages(filteredPages).length"
+              :disabled="isScanning || !selectionInfo || !canTakeFromPdf(filteredPages)"
               @click="takeFromPdf(filteredPages)"
               style="width: 100%;"
           >
@@ -81,7 +81,12 @@
               :disabled="isScanning"
               @sl-change="ignoreDropcaps = ($event.target as HTMLInputElement).checked"
           >Ignore dropcaps</sl-checkbox>
-          <p class="tool-note">
+          <p v-if="!pdfCanExtractText" class="tool-note">
+            The {{ pdfRendererLabel }} renderer can rasterise a PDF but cannot
+            read its own text. Switch the PDF render backend to PDFium in
+            Settings to take it, or scan these pages instead.
+          </p>
+          <p v-else class="tool-note">
             Takes the characters straight from the PDF instead of recognising
             the image. The crop and any hints are respected, as they are for a
             scan.
@@ -112,7 +117,7 @@
 import PageWorkspace from "../components/PageWorkspace.vue";
 
 import {onMounted, onUnmounted, ref, inject, computed} from 'vue';
-import {DEFAULT_PALETTE, type Page, type Project} from '../types';
+import {DEFAULT_PALETTE, type Page, type PdfAvailability, type Project} from '../types';
 import { usePanelVisibilityContext } from '../composables/usePanelVisibility';
 import { usePersistentPanels } from '../composables/usePersistentPanels';
 import { provideHocrContext } from '../composables/useHocr';
@@ -209,6 +214,9 @@ function jobUrl(kind: JobKind): string {
  * button explains itself instead of just looking broken.
  */
 function takeFromPdfLabel(pages: Page[]): string {
+  // The renderer comes first: when it cannot read text at all, how many pages
+  // came from a PDF is beside the point.
+  if (!pdfCanExtractText.value) return `${pdfRendererLabel.value} cannot read PDF text`;
   const n = pdfBackedPages(pages).length;
   if (!pages.length) return 'Take from PDF';
   if (!n) return 'No PDF behind these pages';
@@ -216,9 +224,36 @@ function takeFromPdfLabel(pages: Page[]): string {
   return `Take from PDF (${n} of ${pages.length})`;
 }
 
+/** Whether this button can do anything at all with the current selection. */
+function canTakeFromPdf(pages: Page[]): boolean {
+  return pdfCanExtractText.value && pdfBackedPages(pages).length > 0;
+}
+
 /** Pages that came from a PDF, and so have a text layer to go back to. */
 function pdfBackedPages(pages: Page[]): Page[] {
   return pages.filter(p => !!p.pdf_source);
+}
+
+/**
+ * Whether the configured PDF renderer can take a text layer.
+ *
+ * Only PDFium can. Hayro needs no library and so is the default, but it has no
+ * text-extraction API, and the server refuses this job outright on it -- better
+ * to say so on the button than to let someone press it and read a 501.
+ */
+const pdfCanExtractText = ref(true);
+const pdfRendererLabel = ref('PDF');
+
+async function checkPdfTextSupport(): Promise<void> {
+  try {
+    const resp = await fetch('/api/pdf/availability');
+    if (!resp.ok) return;
+    const data = await resp.json() as PdfAvailability;
+    pdfCanExtractText.value = data.can_extract_text;
+    pdfRendererLabel.value = data.backend === 'pdfium' ? 'PDFium' : 'Hayro';
+  } catch (e) {
+    console.error(e);
+  }
 }
 
 /**
@@ -368,6 +403,7 @@ async function runJob(kind: JobKind, pagesToScan: Page[], force = false): Promis
 onMounted(async () => {
   setActivePanels(panels);
   void fetchProjectMetadata();
+  void checkPdfTextSupport();
 
   // Either kind of job may have been left running by a reload, and the two
   // keep separate histories, so look for a live one before falling back to

@@ -3,10 +3,29 @@ use crate::routes::projects::models::{Page, SectionHeadline, SectionKind, Subsec
 
 // ── BUILDERS ─────────────────────────────────────────────────────────
 
+/// A page's live headline blocks. The level is immaterial to most of these
+/// tests, so it defaults to `Section`; [`live_kinds`] is for the ones where it
+/// matters. `row` agrees with it, which is what lets the two be compared.
 fn live(page: &str, block_ids: &[&str]) -> PageHeadlines {
+    live_kinds(
+        page,
+        &block_ids
+            .iter()
+            .map(|id| (*id, SectionKind::Section))
+            .collect::<Vec<_>>(),
+    )
+}
+
+fn live_kinds(page: &str, blocks: &[(&str, SectionKind)]) -> PageHeadlines {
     PageHeadlines {
         page_name: page.to_string(),
-        block_ids: block_ids.iter().map(|id| id.to_string()).collect(),
+        headlines: blocks
+            .iter()
+            .map(|(block_id, kind)| PageHeadline {
+                block_id: block_id.to_string(),
+                kind: *kind,
+            })
+            .collect(),
     }
 }
 
@@ -15,6 +34,15 @@ fn row(page: &str, block_id: &str, is_linked: bool) -> Headline {
         page: page.to_string(),
         block_id: block_id.to_string(),
         is_linked,
+        kind: Some(SectionKind::Section),
+    }
+}
+
+/// A row as a version before `Headline::kind` existed would have left it.
+fn row_without_kind(page: &str, block_id: &str, is_linked: bool) -> Headline {
+    Headline {
+        kind: None,
+        ..row(page, block_id, is_linked)
     }
 }
 
@@ -33,6 +61,16 @@ fn section(path_id: &str, headline: Option<(&str, &str)>) -> Section {
         subsection_type: SubsectionType::Sections,
         subsections: vec![],
     }
+}
+
+/// The block ids of a collected page, for assertions that do not care about
+/// the levels.
+fn block_ids(found: &PageHeadlines) -> Vec<&str> {
+    found
+        .headlines
+        .iter()
+        .map(|headline| headline.block_id.as_str())
+        .collect()
 }
 
 fn page_db(pages: &[(&str, &str)]) -> PageDb {
@@ -119,7 +157,8 @@ fn is_linked_is_derived_from_the_section_tree() {
 #[test]
 fn a_restored_heading_returns_to_its_document_position() {
     // Regression: dropping par_1 then re-adding it must not park it after
-    // par_2. The "Captions" list is read in array order.
+    // par_2. The UI's "Headlines" list sorts pages into book order, but reads
+    // a page's own rows in array order, so array order is document order.
     let mut db = StructureDb::default();
     reconcile_pages(&mut db, &[live("vii", &["par_1", "par_2"])]);
 
@@ -415,7 +454,7 @@ fn only_heading_kinds_are_extracted_in_document_order() {
     let found = page_headlines(&parsed, "vii");
 
     assert_eq!(found.page_name, "vii");
-    assert_eq!(found.block_ids, vec!["par_1_1", "par_1_3"]);
+    assert_eq!(block_ids(&found), vec!["par_1_1", "par_1_3"]);
 }
 
 #[test]
@@ -596,7 +635,7 @@ fn table_and_list_blocks_add_no_rows_and_orphan_nothing() {
     assert_eq!(blocks.len(), 3, "table and list must reach the model");
 
     let found = page_headlines(&parsed, "vii");
-    assert_eq!(found.block_ids, vec!["par_1_1"], "only the chapter");
+    assert_eq!(block_ids(&found), vec!["par_1_1"], "only the chapter");
 
     let mut db = StructureDb {
         sections: vec![section("ch1", Some(("vii", "par_1_1")))],
@@ -614,5 +653,252 @@ fn table_and_list_blocks_add_no_rows_and_orphan_nothing() {
     assert!(
         !find(&db.sections, "ch1").unwrap().is_orphaned,
         "the chapter's section must survive intact"
+    );
+}
+
+// ── LEVELS ON HEADLINE ROWS ──────────────────────────────────────────
+
+#[test]
+fn each_row_records_the_level_of_its_block() {
+    let parsed = crate::hocr_parser::parse(MIXED_PAGE, ParserConfig::default()).unwrap();
+    let found = page_headlines(&parsed, "vii");
+
+    assert_eq!(
+        found.headlines,
+        vec![
+            PageHeadline {
+                block_id: "par_1_1".to_string(),
+                kind: SectionKind::Chapter,
+            },
+            PageHeadline {
+                block_id: "par_1_3".to_string(),
+                kind: SectionKind::Section,
+            },
+        ],
+        "the h1 and the h2 must come back as chapter and section, not merely as ids"
+    );
+
+    let mut db = StructureDb::default();
+    reconcile_pages(&mut db, std::slice::from_ref(&found));
+
+    assert_eq!(
+        db.headlines
+            .iter()
+            .map(|row| row.kind)
+            .collect::<Vec<_>>(),
+        vec![Some(SectionKind::Chapter), Some(SectionKind::Section)],
+        "and must survive into the database"
+    );
+}
+
+#[test]
+fn a_row_written_before_kinds_existed_is_filled_in() {
+    // The migration case: an old project's rows carry no level. A reconcile
+    // must fill them rather than leave the list unfilterable.
+    let parsed = crate::hocr_parser::parse(MIXED_PAGE, ParserConfig::default()).unwrap();
+    let found = page_headlines(&parsed, "vii");
+
+    let mut db = StructureDb {
+        sections: vec![],
+        headlines: vec![
+            row_without_kind("vii", "par_1_1", false),
+            row_without_kind("vii", "par_1_3", false),
+        ],
+    };
+
+    assert!(
+        reconcile_pages(&mut db, std::slice::from_ref(&found)),
+        "filling in a missing level is a change, so it has to be written"
+    );
+    assert_eq!(
+        db.headlines
+            .iter()
+            .map(|row| row.kind)
+            .collect::<Vec<_>>(),
+        vec![Some(SectionKind::Chapter), Some(SectionKind::Section)],
+    );
+}
+
+#[test]
+fn retyping_a_heading_updates_its_level_in_place() {
+    let mut db = StructureDb::default();
+
+    reconcile_pages(&mut db, &[live_kinds("vii", &[("par_1", SectionKind::Part)])]);
+    assert_eq!(db.headlines[0].kind, Some(SectionKind::Part));
+
+    let changed =
+        reconcile_pages(&mut db, &[live_kinds("vii", &[("par_1", SectionKind::Chapter)])]);
+
+    assert!(changed, "a level change is a change");
+    assert_eq!(db.headlines.len(), 1, "the row must not be duplicated");
+    assert_eq!(db.headlines[0].kind, Some(SectionKind::Chapter));
+}
+
+#[test]
+fn a_structure_db_written_before_kinds_existed_still_parses() {
+    // The serde(default) guard. Without it try_load_structure_db -- which is
+    // deliberately fallible -- would reject every project written by an earlier
+    // version, and the user would see an error instead of their outline.
+    let legacy = r#"{
+      "sections": [],
+      "headlines": [{"page": "vii", "block_id": "par_1_1", "is_linked": false}]
+    }"#;
+
+    let db: StructureDb = serde_json::from_str(legacy).expect("legacy database must still load");
+
+    assert_eq!(db.headlines.len(), 1);
+    assert_eq!(db.headlines[0].kind, None, "and the level reads as unknown");
+}
+
+// ── REPORTED RECONCILE ───────────────────────────────────────────────
+
+/// Lay out a project on disk: a page database, and `original.html` per page.
+fn scratch_project(scratch: &Scratch, pages: &[(&str, &str, &str)]) -> PathBuf {
+    let projects_dir = scratch.0.clone();
+    let db = page_db(
+        &pages
+            .iter()
+            .map(|(scan, name, _)| (*scan, *name))
+            .collect::<Vec<_>>(),
+    );
+    let pagedb_path = storage::pagedb_path(&projects_dir, "proj");
+    std::fs::create_dir_all(pagedb_path.parent().unwrap()).unwrap();
+    storage::save_page_db(&pagedb_path, &db).unwrap();
+
+    for (scan, _, html) in pages {
+        storage::save_hocr_original(&projects_dir, "proj", scan, html).unwrap();
+    }
+    projects_dir
+}
+
+#[test]
+fn a_reported_sync_injects_the_headings_already_on_the_pages() {
+    // The old-project repair: headings are marked in the hOCR, the structure
+    // database has never heard of them.
+    let scratch = Scratch::new("report-inject");
+    let projects_dir = scratch_project(&scratch, &[("side-014.jpg", "vii", MIXED_PAGE)]);
+
+    let report =
+        sync_stems_reported(&projects_dir, "proj", &["side-014".to_string()]).unwrap();
+
+    assert_eq!(report.pages_read, 1);
+    assert_eq!(report.pages_skipped, 0);
+    assert_eq!(report.headlines_added, 2, "the chapter and the section");
+    assert_eq!(report.headlines_removed, 0);
+    assert_eq!(report.kinds_filled, 0, "they were added, not filled");
+
+    let db = storage::try_load_structure_db(&storage::structuredb_path(&projects_dir, "proj"))
+        .unwrap();
+    assert_eq!(ids(&db, "vii"), vec!["par_1_1", "par_1_3"]);
+}
+
+#[test]
+fn a_second_reported_sync_reports_no_work() {
+    let scratch = Scratch::new("report-idempotent");
+    let projects_dir = scratch_project(&scratch, &[("side-014.jpg", "vii", MIXED_PAGE)]);
+    let stems = ["side-014".to_string()];
+
+    sync_stems_reported(&projects_dir, "proj", &stems).unwrap();
+    let again = sync_stems_reported(&projects_dir, "proj", &stems).unwrap();
+
+    assert_eq!(again.headlines_added, 0);
+    assert_eq!(again.kinds_filled, 0);
+    assert_eq!(again.pages_read, 1, "it still read the page to find that out");
+}
+
+#[test]
+fn a_reported_sync_counts_the_levels_it_fills_in() {
+    let scratch = Scratch::new("report-fill");
+    let projects_dir = scratch_project(&scratch, &[("side-014.jpg", "vii", MIXED_PAGE)]);
+    let path = storage::structuredb_path(&projects_dir, "proj");
+    storage::save_structure_db_atomic(
+        &path,
+        &StructureDb {
+            sections: vec![],
+            headlines: vec![
+                row_without_kind("vii", "par_1_1", false),
+                row_without_kind("vii", "par_1_3", false),
+            ],
+        },
+    )
+    .unwrap();
+
+    let report =
+        sync_stems_reported(&projects_dir, "proj", &["side-014".to_string()]).unwrap();
+
+    assert_eq!(report.kinds_filled, 2);
+    assert_eq!(report.headlines_added, 0, "the rows were already there");
+}
+
+#[test]
+fn a_reported_sync_counts_a_row_whose_block_is_gone() {
+    let scratch = Scratch::new("report-remove");
+    let projects_dir = scratch_project(&scratch, &[("side-014.jpg", "vii", MIXED_PAGE)]);
+    let path = storage::structuredb_path(&projects_dir, "proj");
+    storage::save_structure_db_atomic(
+        &path,
+        &StructureDb {
+            sections: vec![section("ch1", Some(("vii", "par_gone")))],
+            headlines: vec![row("vii", "par_gone", true)],
+        },
+    )
+    .unwrap();
+
+    let report =
+        sync_stems_reported(&projects_dir, "proj", &["side-014".to_string()]).unwrap();
+
+    assert_eq!(report.headlines_removed, 1);
+    assert_eq!(report.headlines_added, 2);
+    assert_eq!(
+        report.sections_orphaned, 1,
+        "the section that pointed at it is orphaned, not deleted"
+    );
+
+    let db = storage::try_load_structure_db(&path).unwrap();
+    assert!(find(&db.sections, "ch1").is_some(), "and still there");
+}
+
+#[test]
+fn a_reported_sync_counts_pages_it_could_not_read() {
+    let scratch = Scratch::new("report-skip");
+    // Two pages in the database, hOCR for one of them only.
+    let projects_dir = scratch_project(&scratch, &[("side-014.jpg", "vii", MIXED_PAGE)]);
+    let pagedb_path = storage::pagedb_path(&projects_dir, "proj");
+    storage::save_page_db(
+        &pagedb_path,
+        &page_db(&[("side-014.jpg", "vii"), ("side-015.jpg", "viii")]),
+    )
+    .unwrap();
+
+    let report = sync_stems_reported(
+        &projects_dir,
+        "proj",
+        &["side-014".to_string(), "side-015".to_string()],
+    )
+    .unwrap();
+
+    assert_eq!(report.pages_read, 1);
+    assert_eq!(report.pages_skipped, 1, "the page with no hOCR");
+    assert_eq!(report.headlines_added, 2);
+}
+
+#[test]
+fn a_reported_sync_refuses_a_corrupt_structure_db_instead_of_logging() {
+    // sync_stems swallows this; the button must not, or the user would be told
+    // the repair worked while their section tree sat unreadable on disk.
+    let scratch = Scratch::new("report-corrupt");
+    let projects_dir = scratch_project(&scratch, &[("side-014.jpg", "vii", MIXED_PAGE)]);
+    let path = storage::structuredb_path(&projects_dir, "proj");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let garbage = b"{ this is not json";
+    std::fs::write(&path, garbage).unwrap();
+
+    let result = sync_stems_reported(&projects_dir, "proj", &["side-014".to_string()]);
+
+    assert!(result.is_err(), "the failure must come back, not be logged");
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        garbage,
+        "and the file must be left exactly as it was"
     );
 }

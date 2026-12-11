@@ -25,6 +25,7 @@ Two apps under `Apps/`:
 
 **`Apps/AetherGraph-UI/`** — Vue 3 + TypeScript + Vite (dev port 5173)
 - `vite.config.ts` — `build.outDir` points to `../AetherGraph/static`; `/api` proxied to `http://127.0.0.1:8080` in dev
+- Single-file components always order their blocks `<template>` → `<script setup lang="ts">` → `<style scoped>`. No exceptions; a component in any other order is a bug to fix while you are in the file.
 
 The Ingestor handles scanned image/PDF ingestion, page naming, and section structure creation. See [Documentation/Planning/Ingestor.md](Documentation/Planning/Ingestor.md) for full spec.
 
@@ -43,6 +44,7 @@ cargo watch -x run    # auto-restart on file changes (install: cargo install car
 ```bash
 npm run dev     # dev server with HMR on http://localhost:5173
 npm run build   # compile into Apps/AetherGraph/static/ (do before cargo build for production)
+npm test        # vitest, for the plain TypeScript under src/utils/
 ```
 
 **Production build order:** `npm run build` → `cargo build --release`

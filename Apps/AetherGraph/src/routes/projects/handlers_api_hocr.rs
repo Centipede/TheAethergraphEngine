@@ -1,7 +1,7 @@
 use crate::hocr_parser;
 use crate::hocr_parser::horizontal_tb::{self, HorizontalTbOptions};
 use crate::hocr_parser::{HocrBlockKind, HocrPage, HocrPath, ParserConfig};
-use crate::routes::projects::forms::{AddRequest, CareaClustersResponse, MorphRequest, MergeItemsRequest, MergeRequest, SplitRequest, RescanRequest};
+use crate::routes::projects::forms::{AddRequest, CareaClustersResponse, ChangeTextRequest, MorphRequest, MergeItemsRequest, MergeRequest, SplitRequest, RescanRequest};
 use crate::routes::projects::handlers_api::get_hocr_json;
 use crate::routes::projects::hocr_edit;
 use crate::routes::projects::storage;
@@ -974,6 +974,31 @@ pub async fn line_remove(
 }
 
 // ── WORD ─────────────────────────────────────────────────────────────
+
+/// Correct one word's text, and record how sure of it the caller is.
+///
+/// The box and the language are left as they were, since neither changes when a reading
+/// is corrected. The confidence does: `wconf` is the caller's own, and the interface
+/// sends 100, because a person retyping a word is looking straight at it.
+///
+/// One word per call, because that is what the user does in the interface: the agent-side
+/// twin in `mcp` takes a whole page's corrections at once.
+pub async fn word_change_text(
+    State(state): State<AppState>,
+    Path((machine_name, stem, id)): Path<(String, String, String)>,
+    Json(payload): Json<ChangeTextRequest>,
+) -> impl IntoResponse {
+    let mut page = match parse_page(&state.projects_dir, &machine_name, &stem).await {
+        Ok(page) => page,
+        Err(status_code) => return status_code.into_response(),
+    };
+
+    if let Err(err) = hocr_edit::change_word_text(&mut page, &id, &payload.text, payload.wconf) {
+        return (StatusCode::BAD_REQUEST, Json(json!({"error": err}))).into_response();
+    }
+
+    save_and_report(&page, &state.projects_dir, &machine_name, &stem, None).into_response()
+}
 
 pub async fn word_merge(
     State(state): State<AppState>,
