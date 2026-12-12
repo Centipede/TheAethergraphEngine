@@ -869,3 +869,172 @@ pub fn heading_candidate(
         repeats_across_pages: cand.block_ids.iter().any(|id| repeats.contains(id)),
     }
 }
+
+// ── WORK ITEMS ───────────────────────────────────────────────────────────────
+
+/// One line of conversation on a work item.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct WorkReplyView {
+    /// Who wrote it: `human` or `agent`.
+    pub by: String,
+    /// The name they go by, when they gave one. Display only.
+    pub label: Option<String>,
+    /// When, as RFC 3339 in UTC.
+    pub at: String,
+    pub text: String,
+}
+
+/// A work item: something to be done on a book, a page or a section, written
+/// by the user or by an agent and closed by either.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct WorkItemView {
+    /// The item's id, such as `wi-11`. Pass this to complete_work_item,
+    /// reply_to_work_item, update_work_item and delete_work_item. Ids are never
+    /// reused, so one quoted in an earlier conversation still means the same
+    /// item -- or nothing at all, if it has since been deleted.
+    pub id: String,
+    /// `message`, `note`, `rescan`, `fix_hocr` or `interpret_word`.
+    pub kind: String,
+    /// `open` or `done`.
+    pub status: String,
+    /// `book`, `page` or `section`.
+    pub scope: String,
+    /// The page's scan stem, for a page-scoped item. This is the value the
+    /// other tools take.
+    pub page: Option<String>,
+    /// The page number as printed in the book. This is what to call the page
+    /// when talking to the user. Absent when the page has no printed name.
+    pub page_name: Option<String>,
+    /// The section's `path_id`, for a section-scoped item.
+    pub section: Option<String>,
+    /// The hOCR careas, blocks, lines or words this item is about.
+    ///
+    /// These go stale: merging, splitting or rescanning renumbers the elements
+    /// on a page, so an id filed days ago may no longer be there. Nothing
+    /// repairs them, and an id that no longer resolves is not an error -- read
+    /// `excerpt` to see what the item was about and find the text again.
+    pub element_ids: Vec<String>,
+    /// One short line naming what has to be done.
+    pub title: String,
+    /// The detail, when there is any.
+    pub body: Option<String>,
+    /// What the text said when the item was written, which is how an item
+    /// stays meaningful after its element ids have gone stale.
+    pub excerpt: Option<String>,
+    /// Who wrote it: `human` or `agent`. An item the user wrote is theirs;
+    /// reply to it rather than rewriting it, unless they have asked you to
+    /// change it.
+    pub author: String,
+    /// The name the author goes by, when one was given.
+    pub author_label: Option<String>,
+    /// Who the item is waiting on: `human`, `agent` or `anyone`. An item with
+    /// `agent` is work the user has left for you.
+    pub audience: String,
+    /// RFC 3339, UTC.
+    pub created_at: String,
+    /// When it was last touched, RFC 3339, UTC.
+    pub updated_at: String,
+    pub closed_at: Option<String>,
+    /// Who closed it: `human` or `agent`.
+    pub closed_by: Option<String>,
+    /// The conversation on this item, oldest first. The user's answer to an
+    /// `interpret_word` question arrives here.
+    pub replies: Vec<WorkReplyView>,
+    /// Where the user works this item in the interface. Give them this when
+    /// you want them to look at it.
+    pub work_url: String,
+}
+
+/// The work items on a project.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct WorkItemList {
+    pub machine_name: String,
+    /// The items that matched, in the order they were filed.
+    pub items: Vec<WorkItemView>,
+    /// How many items matched this filter.
+    pub matched: usize,
+    /// How many items the project has open in total, whatever the filter.
+    pub open_total: usize,
+    /// How many of those open items are waiting on an agent.
+    pub open_for_agent: usize,
+    /// Things worth knowing about this answer, such as its having been cut
+    /// short.
+    pub warnings: Vec<String>,
+}
+
+/// What add_work_items filed.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct AddWorkItemsResult {
+    pub machine_name: String,
+    /// The items as stored, with the ids they were given.
+    pub created: Vec<WorkItemView>,
+    /// How many items the project now has open.
+    pub open_total: usize,
+    /// Things the user should be told.
+    pub warnings: Vec<String>,
+    /// The page where the user works these items.
+    pub work_url: String,
+}
+
+/// One work item after it was changed.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct WorkItemResult {
+    pub machine_name: String,
+    pub item: WorkItemView,
+    /// Things the user should be told.
+    pub warnings: Vec<String>,
+}
+
+/// A work item that no longer exists.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct DeletedWorkItemResult {
+    pub machine_name: String,
+    /// The item as it was, in full. Nothing else holds a copy: this feature
+    /// keeps no history, so if this deletion was a mistake, these fields are
+    /// the only way to put the item back -- file it again with add_work_items
+    /// before you do anything else. It will come back with a new id.
+    pub deleted: WorkItemView,
+    pub warnings: Vec<String>,
+}
+
+/// Map a stored work item onto the agent-facing view.
+///
+/// `page_name` is looked up by the caller, which holds the page database: an
+/// item stores the stem, and the printed name is what the user will say.
+pub fn work_item_view(
+    item: &crate::routes::projects::models::WorkItem,
+    machine_name: &str,
+    page_name: Option<String>,
+) -> WorkItemView {
+    WorkItemView {
+        id: item.id.clone(),
+        kind: item.kind.json_name().to_string(),
+        status: item.status.json_name().to_string(),
+        scope: item.target.scope.json_name().to_string(),
+        page: item.target.page.clone(),
+        page_name: page_name.filter(|n| !n.trim().is_empty()),
+        section: item.target.section.clone(),
+        element_ids: item.target.element_ids.clone(),
+        title: item.title.clone(),
+        body: item.body.clone(),
+        excerpt: item.excerpt.clone(),
+        author: item.author.by.json_name().to_string(),
+        author_label: item.author.label.clone(),
+        audience: item.audience.json_name().to_string(),
+        created_at: item.created_at.clone(),
+        updated_at: item.updated_at.clone(),
+        closed_at: item.closed_at.clone(),
+        closed_by: item.closed_by.map(|by| by.json_name().to_string()),
+        replies: item
+            .replies
+            .iter()
+            .map(|reply| WorkReplyView {
+                by: reply.author.by.json_name().to_string(),
+                label: reply.author.label.clone(),
+                at: reply.at.clone(),
+                text: reply.text.clone(),
+            })
+            .collect(),
+        work_url: format!("/projects/{machine_name}/work"),
+    }
+}

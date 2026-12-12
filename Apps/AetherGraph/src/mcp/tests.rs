@@ -2718,3 +2718,538 @@ fn removing_no_words_at_all_is_refused() {
     assert!(hocr_edit::remove_words(&mut page, &[]).is_err());
     assert!(hocr_edit::change_word_texts(&mut page, &[]).is_err());
 }
+
+// ── WORK ITEMS ───────────────────────────────────────────────────────────────
+
+/// An `add_work_items` entry, as the simplest useful case: a page item.
+fn work_entry(kind: &str, page: Option<&str>, ids: &[&str]) -> super::NewWorkItemArgs {
+    super::NewWorkItemArgs {
+        kind: kind.to_string(),
+        title: format!("A {kind} item"),
+        body: None,
+        scope: None,
+        page: page.map(|p| p.to_string()),
+        section: None,
+        element_ids: if ids.is_empty() {
+            None
+        } else {
+            Some(ids.iter().map(|id| id.to_string()).collect())
+        },
+        excerpt: None,
+        audience: None,
+    }
+}
+
+fn add_args(items: Vec<super::NewWorkItemArgs>) -> super::AddWorkItemsArgs {
+    super::AddWorkItemsArgs {
+        machine_name: "book".to_string(),
+        items,
+        agent_label: Some("Claude".to_string()),
+    }
+}
+
+fn list_args(status: Option<&str>) -> super::ListWorkItemsArgs {
+    super::ListWorkItemsArgs {
+        machine_name: "book".to_string(),
+        status: status.map(|s| s.to_string()),
+        scope: None,
+        page: None,
+        kind: None,
+        audience: None,
+        limit: None,
+    }
+}
+
+/// The work-item file as it stands on disk.
+fn worknotes_on_disk(state: &crate::state::AppState) -> crate::routes::projects::models::WorkNotes {
+    crate::routes::projects::worknotes::try_load(&state.project_worknotes_path("book")).unwrap()
+}
+
+#[tokio::test]
+async fn filing_work_items_writes_them_into_the_projects_metadata() {
+    let scratch = Scratch::new("work-add");
+    let state = scratch_project(&scratch, vec![], &two_column_hocr());
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let result = mcp
+        .add_work_items(Parameters(add_args(vec![
+            work_entry("note", None, &[]),
+            work_entry("fix_hocr", Some("side-011"), &["par_1_1"]),
+        ])))
+        .await
+        .expect("a note and a page item")
+        .0;
+
+    assert_eq!(result.created.len(), 2);
+    assert_eq!(result.created[0].id, "wi-1");
+    assert_eq!(result.created[0].scope, "book", "a note naming no page is about the book");
+    assert_eq!(result.created[1].scope, "page", "naming a page implies page scope");
+    assert_eq!(result.created[1].page.as_deref(), Some("side-011"));
+    assert_eq!(
+        result.created[1].page_name.as_deref(),
+        Some("11"),
+        "the printed name is what the user will say"
+    );
+    assert_eq!(result.created[1].author_label.as_deref(), Some("Claude"));
+    assert_eq!(result.open_total, 2);
+
+    let db = worknotes_on_disk(&state);
+    assert_eq!(db.items.len(), 2);
+    assert!(
+        state.project_worknotes_path("book").ends_with("metadata/worknotes.json"),
+        "work items live beside the project's other metadata"
+    );
+}
+
+#[tokio::test]
+async fn the_printed_page_name_may_be_used_to_file_an_item() {
+    // An agent that has been talking to the user in printed page numbers must
+    // not have to translate before filing, but what gets stored is the stem.
+    let scratch = Scratch::new("work-printed");
+    let state = scratch_project(&scratch, vec![], &two_column_hocr());
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let result = mcp
+        .add_work_items(Parameters(add_args(vec![work_entry("rescan", Some("11"), &[])])))
+        .await
+        .expect("page 11 is side-011")
+        .0;
+
+    assert_eq!(result.created[0].page.as_deref(), Some("side-011"));
+}
+
+#[tokio::test]
+async fn an_item_naming_element_ids_without_an_excerpt_is_warned_about() {
+    let scratch = Scratch::new("work-excerpt");
+    let state = scratch_project(&scratch, vec![], &two_column_hocr());
+    let mcp = super::AetherGraphMcp::new(state);
+
+    let result = mcp
+        .add_work_items(Parameters(add_args(vec![work_entry(
+            "fix_hocr",
+            Some("side-011"),
+            &["par_1_1"],
+        )])))
+        .await
+        .expect("filed")
+        .0;
+
+    assert!(
+        result.warnings.iter().any(|w| w.contains("excerpt")),
+        "ids go stale, so an item without an excerpt can become unusable: {:?}",
+        result.warnings
+    );
+}
+
+#[tokio::test]
+async fn one_bad_entry_files_none_of_the_batch() {
+    // Filing is the tail end of a long sweep. A half-written queue would leave
+    // the agent unable to tell what it had already reported.
+    let scratch = Scratch::new("work-batch");
+    let state = scratch_project(&scratch, vec![], &two_column_hocr());
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let err = mcp
+        .add_work_items(Parameters(add_args(vec![
+            work_entry("note", None, &[]),
+            work_entry("rescan", Some("no-such-page"), &[]),
+        ])))
+        .await
+        .map(|_| ())
+        .expect_err("the second entry names a page that does not exist");
+
+    assert!(err.message.contains("Item 2"), "{}", err.message);
+    assert!(err.message.contains("NOTHING was filed"), "{}", err.message);
+    assert!(
+        !state.project_worknotes_path("book").exists(),
+        "a refused batch must not even create the file"
+    );
+}
+
+#[tokio::test]
+async fn an_unknown_kind_is_refused_with_the_real_ones() {
+    let scratch = Scratch::new("work-kind");
+    let state = scratch_project(&scratch, vec![], &two_column_hocr());
+    let mcp = super::AetherGraphMcp::new(state);
+
+    let err = mcp
+        .add_work_items(Parameters(add_args(vec![work_entry("todo", None, &[])])))
+        .await
+        .map(|_| ())
+        .expect_err("there is no such kind");
+
+    assert!(err.message.contains("interpret_word"), "{}", err.message);
+    assert!(err.message.contains("fix_hocr"), "{}", err.message);
+}
+
+#[tokio::test]
+async fn listing_shows_open_items_by_default_and_filters_as_asked() {
+    let scratch = Scratch::new("work-list");
+    let state = scratch_project(&scratch, vec![], &two_column_hocr());
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    mcp.add_work_items(Parameters(add_args(vec![
+        work_entry("note", None, &[]),
+        work_entry("rescan", Some("side-011"), &[]),
+        super::NewWorkItemArgs {
+            audience: Some("agent".to_string()),
+            ..work_entry("note", None, &[])
+        },
+    ])))
+    .await
+    .unwrap();
+
+    mcp.complete_work_item(Parameters(super::CompleteWorkItemArgs {
+        machine_name: "book".to_string(),
+        item_id: "wi-1".to_string(),
+        note: Some("Dealt with.".to_string()),
+        reopen: None,
+        agent_label: None,
+    }))
+    .await
+    .unwrap();
+
+    let open = mcp.list_work_items(Parameters(list_args(None))).await.unwrap().0;
+    assert_eq!(open.matched, 2, "the closed item is out of the queue by default");
+    assert_eq!(open.open_total, 2);
+    assert_eq!(open.open_for_agent, 1, "one item is waiting on an agent");
+
+    let all = mcp.list_work_items(Parameters(list_args(Some("all")))).await.unwrap().0;
+    assert_eq!(all.matched, 3);
+
+    let done = mcp.list_work_items(Parameters(list_args(Some("done")))).await.unwrap().0;
+    assert_eq!(done.matched, 1);
+    assert_eq!(done.items[0].id, "wi-1");
+
+    let for_agent = mcp
+        .list_work_items(Parameters(super::ListWorkItemsArgs {
+            audience: Some("agent".to_string()),
+            ..list_args(Some("all"))
+        }))
+        .await
+        .unwrap()
+        .0;
+    assert_eq!(for_agent.matched, 1);
+    assert_eq!(for_agent.items[0].id, "wi-3");
+
+    // By page, given as the printed name the user would have said.
+    let on_page = mcp
+        .list_work_items(Parameters(super::ListWorkItemsArgs {
+            page: Some("11".to_string()),
+            ..list_args(Some("all"))
+        }))
+        .await
+        .unwrap()
+        .0;
+    assert_eq!(on_page.matched, 1);
+    assert_eq!(on_page.items[0].kind, "rescan");
+}
+
+#[tokio::test]
+async fn completing_an_item_closes_it_and_keeps_the_note() {
+    let scratch = Scratch::new("work-complete");
+    let state = scratch_project(&scratch, vec![], &two_column_hocr());
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    mcp.add_work_items(Parameters(add_args(vec![work_entry("note", None, &[])])))
+        .await
+        .unwrap();
+
+    let result = mcp
+        .complete_work_item(Parameters(super::CompleteWorkItemArgs {
+            machine_name: "book".to_string(),
+            item_id: "wi-1".to_string(),
+            note: Some("  Rescanned at 600 dpi.  ".to_string()),
+            reopen: None,
+            agent_label: Some("Claude".to_string()),
+        }))
+        .await
+        .expect("closed")
+        .0;
+
+    assert_eq!(result.item.status, "done");
+    assert_eq!(
+        result.item.closed_by.as_deref(),
+        Some("agent"),
+        "who closed it stays visible"
+    );
+    assert_eq!(result.item.replies.len(), 1);
+    assert_eq!(result.item.replies[0].text, "Rescanned at 600 dpi.");
+
+    // One write, not two: the status and the note land together.
+    let stored = worknotes_on_disk(&state);
+    assert_eq!(stored.items[0].replies.len(), 1);
+
+    let reopened = mcp
+        .complete_work_item(Parameters(super::CompleteWorkItemArgs {
+            machine_name: "book".to_string(),
+            item_id: "wi-1".to_string(),
+            note: None,
+            reopen: Some(true),
+            agent_label: None,
+        }))
+        .await
+        .unwrap()
+        .0;
+
+    assert_eq!(reopened.item.status, "open");
+    assert_eq!(reopened.item.closed_by, None);
+}
+
+#[tokio::test]
+async fn closing_an_interpret_word_item_with_no_answer_is_warned_about() {
+    // The whole point of the item was to get a reading from the user. Closing
+    // it unanswered means somebody is about to trust a word nobody confirmed.
+    let scratch = Scratch::new("work-unanswered");
+    let state = scratch_project(&scratch, vec![], &two_column_hocr());
+    let mcp = super::AetherGraphMcp::new(state);
+
+    mcp.add_work_items(Parameters(add_args(vec![work_entry(
+        "interpret_word",
+        Some("side-011"),
+        &["word_lorem"],
+    )])))
+    .await
+    .unwrap();
+
+    let result = mcp
+        .complete_work_item(Parameters(super::CompleteWorkItemArgs {
+            machine_name: "book".to_string(),
+            item_id: "wi-1".to_string(),
+            note: None,
+            reopen: None,
+            agent_label: None,
+        }))
+        .await
+        .unwrap()
+        .0;
+
+    assert!(
+        result.warnings.iter().any(|w| w.contains("no answer")),
+        "{:?}",
+        result.warnings
+    );
+}
+
+#[tokio::test]
+async fn updating_touches_only_the_fields_given() {
+    let scratch = Scratch::new("work-update");
+    let state = scratch_project(&scratch, vec![], &two_column_hocr());
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    mcp.add_work_items(Parameters(add_args(vec![super::NewWorkItemArgs {
+        body: Some("The block boundary sits a line too low.".to_string()),
+        ..work_entry("fix_hocr", Some("side-011"), &["par_1_1"])
+    }])))
+    .await
+    .unwrap();
+
+    let result = mcp
+        .update_work_item(Parameters(super::UpdateWorkItemArgs {
+            machine_name: "book".to_string(),
+            item_id: "wi-1".to_string(),
+            title: None,
+            body: None,
+            excerpt: Some("…hvilket ikke kan bestrides.".to_string()),
+            element_ids: None,
+            audience: None,
+        }))
+        .await
+        .expect("the excerpt it should have carried")
+        .0;
+
+    assert_eq!(
+        result.item.excerpt.as_deref(),
+        Some("…hvilket ikke kan bestrides.")
+    );
+    assert_eq!(
+        result.item.body.as_deref(),
+        Some("The block boundary sits a line too low."),
+        "a field not named must be left alone"
+    );
+    assert_eq!(
+        result.item.element_ids,
+        vec!["par_1_1".to_string()],
+        "and so must the ids"
+    );
+    assert_eq!(result.item.page.as_deref(), Some("side-011"), "and the page");
+}
+
+#[tokio::test]
+async fn re_pointing_an_items_ids_keeps_its_page() {
+    // The use this exists for: a page was reworked, the ids were renumbered,
+    // and the item needs aiming at the blocks that are there now.
+    let scratch = Scratch::new("work-repoint");
+    let state = scratch_project(&scratch, vec![], &two_column_hocr());
+    let mcp = super::AetherGraphMcp::new(state);
+
+    mcp.add_work_items(Parameters(add_args(vec![work_entry(
+        "fix_hocr",
+        Some("side-011"),
+        &["par_1_1"],
+    )])))
+    .await
+    .unwrap();
+
+    let result = mcp
+        .update_work_item(Parameters(super::UpdateWorkItemArgs {
+            machine_name: "book".to_string(),
+            item_id: "wi-1".to_string(),
+            title: None,
+            body: None,
+            excerpt: None,
+            element_ids: Some(vec!["par_1_2".to_string()]),
+            audience: None,
+        }))
+        .await
+        .unwrap()
+        .0;
+
+    assert_eq!(result.item.element_ids, vec!["par_1_2".to_string()]);
+    assert_eq!(result.item.page.as_deref(), Some("side-011"));
+    assert_eq!(result.item.scope, "page");
+}
+
+#[tokio::test]
+async fn an_update_that_names_nothing_is_refused() {
+    let scratch = Scratch::new("work-noop");
+    let state = scratch_project(&scratch, vec![], &two_column_hocr());
+    let mcp = super::AetherGraphMcp::new(state);
+
+    mcp.add_work_items(Parameters(add_args(vec![work_entry("note", None, &[])])))
+        .await
+        .unwrap();
+
+    let err = mcp
+        .update_work_item(Parameters(super::UpdateWorkItemArgs {
+            machine_name: "book".to_string(),
+            item_id: "wi-1".to_string(),
+            title: None,
+            body: None,
+            excerpt: None,
+            element_ids: None,
+            audience: None,
+        }))
+        .await
+        .map(|_| ())
+        .expect_err("nothing to do");
+
+    assert!(err.message.contains("at least one"), "{}", err.message);
+}
+
+#[tokio::test]
+async fn deleting_hands_back_every_field_of_the_item() {
+    // There is no history on work items, so this answer is the only copy and
+    // the only way back from a deletion that should not have happened.
+    let scratch = Scratch::new("work-delete");
+    let state = scratch_project(&scratch, vec![], &two_column_hocr());
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    mcp.add_work_items(Parameters(add_args(vec![super::NewWorkItemArgs {
+        title: "Paragraph runs into the footnote".to_string(),
+        body: Some("Lines 3 and 4 belong to the footnote flow.".to_string()),
+        excerpt: Some("…Se noten nedenfor.".to_string()),
+        ..work_entry("fix_hocr", Some("side-011"), &["par_1_1", "par_1_2"])
+    }])))
+    .await
+    .unwrap();
+
+    let result = mcp
+        .delete_work_item(Parameters(super::DeleteWorkItemArgs {
+            machine_name: "book".to_string(),
+            item_id: "wi-1".to_string(),
+        }))
+        .await
+        .expect("deleted")
+        .0;
+
+    let gone = &result.deleted;
+    assert_eq!(gone.title, "Paragraph runs into the footnote");
+    assert_eq!(
+        gone.body.as_deref(),
+        Some("Lines 3 and 4 belong to the footnote flow.")
+    );
+    assert_eq!(gone.excerpt.as_deref(), Some("…Se noten nedenfor."));
+    assert_eq!(gone.element_ids, vec!["par_1_1".to_string(), "par_1_2".to_string()]);
+    assert_eq!(gone.page.as_deref(), Some("side-011"));
+    assert_eq!(gone.kind, "fix_hocr");
+    assert!(
+        result.warnings.iter().any(|w| w.contains("only way back")),
+        "{:?}",
+        result.warnings
+    );
+
+    assert!(worknotes_on_disk(&state).items.is_empty());
+}
+
+#[tokio::test]
+async fn an_unknown_item_id_is_refused_with_where_the_real_ones_come_from() {
+    let scratch = Scratch::new("work-missing");
+    let state = scratch_project(&scratch, vec![], &two_column_hocr());
+    let mcp = super::AetherGraphMcp::new(state);
+
+    let err = mcp
+        .reply_to_work_item(Parameters(super::ReplyWorkItemArgs {
+            machine_name: "book".to_string(),
+            item_id: "wi-99".to_string(),
+            text: "Done".to_string(),
+            agent_label: None,
+        }))
+        .await
+        .map(|_| ())
+        .expect_err("no such item");
+
+    assert!(err.message.contains("list_work_items"), "{}", err.message);
+}
+
+#[tokio::test]
+async fn a_reply_reads_back_from_the_queue() {
+    // How an interpret_word answer reaches the agent: the user replies in the
+    // interface, and the next list_work_items carries it.
+    let scratch = Scratch::new("work-reply");
+    let state = scratch_project(&scratch, vec![], &two_column_hocr());
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    mcp.add_work_items(Parameters(add_args(vec![work_entry(
+        "interpret_word",
+        Some("side-011"),
+        &["word_lorem"],
+    )])))
+    .await
+    .unwrap();
+
+    // The user answering, through the same path the REST handler takes.
+    crate::routes::projects::worknotes::with_worknotes(&state, "book", |db| {
+        let item = crate::routes::projects::worknotes::append_reply(
+            db,
+            "wi-1",
+            crate::routes::projects::models::Actor::human(),
+            "It says Vindruer.",
+        )?;
+        Ok((item, true))
+    })
+    .unwrap();
+
+    let listed = mcp.list_work_items(Parameters(list_args(None))).await.unwrap().0;
+    assert_eq!(listed.items[0].replies.len(), 1);
+    assert_eq!(listed.items[0].replies[0].by, "human");
+    assert_eq!(listed.items[0].replies[0].text, "It says Vindruer.");
+}
+
+#[tokio::test]
+async fn work_items_are_refused_on_a_project_that_does_not_exist() {
+    let scratch = Scratch::new("work-noproject");
+    let state = scratch_project(&scratch, vec![], &two_column_hocr());
+    let mcp = super::AetherGraphMcp::new(state);
+
+    let err = mcp
+        .list_work_items(Parameters(super::ListWorkItemsArgs {
+            machine_name: "no-such-book".to_string(),
+            ..list_args(None)
+        }))
+        .await
+        .map(|_| ())
+        .expect_err("no such project");
+
+    assert!(err.message.contains("list_projects"), "{}", err.message);
+}

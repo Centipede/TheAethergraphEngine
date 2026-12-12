@@ -4,6 +4,7 @@
         :machineName="machineName"
         :projectName="projectName"
         :panels="activePanels"
+        :open-work-items="openWorkItems"
         @toggle-panel="togglePanel"
     />
     <RouterView v-slot="{ Component, route }">
@@ -33,6 +34,7 @@ import type {PanelId} from './types';
 import { providePanelVisibilityContext } from './composables/usePanelVisibility';
 import { provideActiveProjectContext } from './composables/useActiveProject';
 import { provideAgentFocusContext } from './composables/useAgentFocus';
+import { provideWorkNotesContext } from './composables/useWorkNotes';
 import { isTypingElement } from './utils/dom';
 
 const route = useRoute();
@@ -57,6 +59,17 @@ const { activePanels } = providePanelVisibilityContext();
 // new page and does not fight the user if they navigate somewhere else in between: the
 // next set_focus brings them back, nothing else does.
 const { focus: agentFocus } = provideAgentFocusContext();
+
+// The project's work items, so the nav bar can show how many are outstanding
+// from anywhere in the project. Given the agent's sequence number, it also
+// refetches when an agent moves -- an agent filing items while the user watches
+// is the one case where the queue changes without them touching anything. The
+// focus context is provided above rather than injected, because a component
+// cannot inject what it provides itself.
+const { openCount: openWorkItems } = provideWorkNotesContext(
+    machineName,
+    computed(() => agentFocus.value?.seq),
+);
 
 watch(
     () => agentFocus.value?.seq,
