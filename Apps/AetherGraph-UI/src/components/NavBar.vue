@@ -12,13 +12,38 @@
         </div>
 
         <template v-if="hasProject">
-          <RouterLink
-              :to="{ name: 'project-detail', params: { machineName } }"
-              class="nav-link"
-          >
-            <sl-icon src="/icons/overview.svg" label="Overview" class="nav-icon"></sl-icon>
-            <span class="nav-label">Overview</span>
-          </RouterLink>
+          <div class="nav-group">
+            <RouterLink
+                :to="{ name: 'project-setup', params: { machineName } }"
+                class="nav-link"
+                :class="{ active: isProjectRoute }"
+            >
+              <sl-icon src="/icons/overview.svg" label="Overview" class="nav-icon"></sl-icon>
+              <span class="nav-label">Overview</span>
+              <span
+                  v-if="openWorkItems > 0"
+                  class="nav-badge"
+                  :title="`${openWorkItems} work item(s) to do`"
+              >{{ openWorkItems }}</span>
+            </RouterLink>
+            <Transition name="subsection">
+              <div v-if="isProjectRoute" class="subpage-links">
+                <RouterLink
+                    :to="{ name: 'project-setup', params: { machineName } }"
+                    class="subpage-link"
+                >
+                  Setup
+                </RouterLink>
+                <RouterLink
+                    :to="{ name: 'project-work', params: { machineName } }"
+                    class="subpage-link"
+                >
+                  Work
+                  <span v-if="openWorkItems > 0" class="subpage-count">{{ openWorkItems }}</span>
+                </RouterLink>
+              </div>
+            </Transition>
+          </div>
 
           <div class="nav-group">
             <RouterLink
@@ -173,6 +198,12 @@
               :class="{ active: panels['section-structure'] }"
               @click="emit('togglePanel', 'section-structure')"
           />
+          <sl-icon-button
+              name="check2-square"
+              :label="openWorkItems ? `Toggle work items (${openWorkItems} to do)` : 'Toggle work items'"
+              :class="{ active: panels['work-items'], 'has-work': openWorkItems > 0 }"
+              @click="emit('togglePanel', 'work-items')"
+          />
 
           <span class="nav-separator" aria-hidden="true"></span>
 
@@ -246,6 +277,8 @@ const props = defineProps<{
   machineName: string;
   projectName: string;
   panels: PanelVisibility | null;
+  /** Work items still to do on this project, for the Overview badge. */
+  openWorkItems?: number;
 }>();
 
 const emit = defineEmits<{
@@ -262,7 +295,11 @@ function releaseControl() {
 }
 
 const hasProject = computed(() => props.machineName.length > 0);
+const openWorkItems = computed(() => props.openWorkItems ?? 0);
 const currentPageParam = computed(() => route.params.page ? String(route.params.page) : undefined);
+const isProjectRoute = computed(() => {
+  return typeof route.name === 'string' && route.name.startsWith('project-');
+});
 const isIngestorRoute = computed(() => {
   return typeof route.name === 'string' && route.name.startsWith('ingestor-');
 });
@@ -419,6 +456,32 @@ nav {
   font-weight: 600;
 }
 
+/* How many work items are waiting, wherever in the project the user is. */
+.nav-badge {
+  position: absolute;
+  top: 6px;
+  right: 0;
+  min-width: 14px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: var(--color-accent, #0d6efd);
+  color: #fff;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 14px;
+  text-align: center;
+}
+
+.subpage-count {
+  display: inline-block;
+  margin-left: 0.2rem;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--color-bg-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
 .nav-brand-icon {
   font-size: 36px;
   color: inherit;
@@ -554,6 +617,13 @@ sl-icon-button::part(base) {
 sl-icon-button.active::part(base) {
   background: var(--color-bg-selected);
   color: var(--color-accent);
+}
+
+/* Work left to do is worth seeing with the panel shut, which is how it will
+   normally sit -- but it is a hint, not a badge: the count is on the Overview
+   link and inside the panel. */
+sl-icon-button.has-work::part(base) {
+  color: var(--sl-color-primary-600);
 }
 
 

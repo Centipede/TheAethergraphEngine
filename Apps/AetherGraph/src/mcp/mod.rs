@@ -44,9 +44,13 @@ use rmcp::{
 };
 
 use crate::hocr_parser::{self, HocrBlockKind, HocrPage, HocrPath, ParserConfig};
-use crate::routes::projects::models::{Page, PageDb, Project};
+use crate::routes::projects::models::{
+    Actor, Audience, Page, PageDb, Project, WorkItem, WorkItemKind, WorkScope, WorkStatus,
+    WorkTarget,
+};
 use crate::routes::projects::hocr_edit;
 use crate::routes::projects::storage;
+use crate::routes::projects::worknotes::{self, NewWorkItem, WorkError, WorkItemPatch};
 use crate::state::{AgentFocus, AppState};
 
 /// How many pages either side of the requested one are examined when deciding whether a
@@ -257,6 +261,146 @@ pub struct FocusArgs {
     /// Which folio mode to show: `assist`, `crop`, `hint`, `recognise`, `edit` or
     /// `bridge`. Use `edit` for working on blocks and their types.
     pub mode: String,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct ListWorkItemsArgs {
+    /// The project's `machine_name`.
+    pub machine_name: String,
+    /// Which items to list: `open` (the default), `done`, or `all`. Open items
+    /// are the queue; done ones are the record of what has been dealt with.
+    pub status: Option<String>,
+    /// Only items at this level: `book`, `page` or `section`.
+    pub scope: Option<String>,
+    /// Only items on this page, by stem (`side-011`) or printed name (`11`).
+    pub page: Option<String>,
+    /// Only items of this kind: `message`, `note`, `rescan`, `fix_hocr` or
+    /// `interpret_word`.
+    pub kind: Option<String>,
+    /// Only items waiting on somebody in particular: `agent` is the work the
+    /// user has left for you, `human` what is waiting on them, `anyone` what
+    /// either may pick up. Left out, every item matches whoever it is for.
+    pub audience: Option<String>,
+    /// How many items to return. Defaults to 50, capped at 200. The result
+    /// always says how many matched, so a truncated list is visible.
+    pub limit: Option<usize>,
+}
+
+/// One work item to file.
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct NewWorkItemArgs {
+    /// What kind of item this is:
+    ///
+    /// - `message`: something you want the user to read and acknowledge.
+    /// - `note`: a note for whoever comes back to this page, yourself included.
+    /// - `rescan`: this page, or these areas of it, is too poor to repair and
+    ///   wants scanning again.
+    /// - `fix_hocr`: the markup here is wrong, and the body says how.
+    /// - `interpret_word`: you cannot read a word and are asking the user what
+    ///   it says. Their answer comes back as a reply on the item.
+    ///
+    /// `rescan`, `fix_hocr` and `interpret_word` are about one page, so they
+    /// need `page`. Only `message` and `note` make sense for a whole book.
+    pub kind: String,
+    /// One short line naming what has to be done, as it will appear in the
+    /// user's list. Put the detail in `body`, not here.
+    pub title: String,
+    /// The detail: what is wrong, what you tried, what you want done. Write it
+    /// for somebody who has not read your conversation with the user.
+    pub body: Option<String>,
+    /// `book`, `page` or `section`. Left out, it is `page` when you give a
+    /// page and `book` otherwise, which is almost always what you meant.
+    pub scope: Option<String>,
+    /// Which page, by stem (`side-011`) or printed name (`11`). Required for
+    /// `rescan`, `fix_hocr` and `interpret_word`.
+    pub page: Option<String>,
+    /// A section's `path_id`, for a section-scoped item.
+    pub section: Option<String>,
+    /// The careas, blocks, lines or words this item is about, from `get_page`.
+    /// Required for `fix_hocr` and `interpret_word`. Optional for `rescan`,
+    /// where naming no ids means the whole page and naming careas means just
+    /// those areas.
+    pub element_ids: Option<Vec<String>>,
+    /// What the text says now, in your own transcription.
+    ///
+    /// Send this whenever you name element ids. Ids are renumbered by any
+    /// merge, split or rescan, so by the time the user works the item its ids
+    /// may point at nothing; the excerpt is then the only thing that says what
+    /// the item was about. A `fix_hocr` item without one can become
+    /// unusable.
+    pub excerpt: Option<String>,
+    /// Who this is waiting on: `human` (the default for anything you are
+    /// handing over), `agent`, or `anyone`.
+    pub audience: Option<String>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct AddWorkItemsArgs {
+    /// The project's `machine_name`.
+    pub machine_name: String,
+    /// The items to file. Send every item from one sweep in a single call: a
+    /// run over forty pages is one call, not forty. If any item is refused,
+    /// none of them is filed, so a refusal is always safe to correct and retry.
+    pub items: Vec<NewWorkItemArgs>,
+    /// The name you go by, such as your model name. Shown to the user beside
+    /// each item so they can tell who left it.
+    pub agent_label: Option<String>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct CompleteWorkItemArgs {
+    /// The project's `machine_name`.
+    pub machine_name: String,
+    /// The item's id, such as `wi-11`, from `list_work_items`.
+    pub item_id: String,
+    /// What you did, or why it needed nothing doing. Left as a reply on the
+    /// item, which is how the user finds out what became of it. Worth sending
+    /// on anything you are closing that somebody else wrote.
+    pub note: Option<String>,
+    /// Open it again instead of closing it. For an item closed too early.
+    pub reopen: Option<bool>,
+    /// The name you go by, shown beside your note.
+    pub agent_label: Option<String>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct ReplyWorkItemArgs {
+    /// The project's `machine_name`.
+    pub machine_name: String,
+    /// The item's id, such as `wi-11`.
+    pub item_id: String,
+    /// What you have to say about it.
+    pub text: String,
+    /// The name you go by, shown beside your reply.
+    pub agent_label: Option<String>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct UpdateWorkItemArgs {
+    /// The project's `machine_name`.
+    pub machine_name: String,
+    /// The item's id, such as `wi-11`.
+    pub item_id: String,
+    /// A new title. Left out, the title is untouched.
+    pub title: Option<String>,
+    /// A new body. The empty string clears it; left out, it is untouched.
+    pub body: Option<String>,
+    /// A new excerpt. The empty string clears it; left out, it is untouched.
+    pub excerpt: Option<String>,
+    /// A new set of element ids, replacing the old set entirely. Left out, the
+    /// ids are untouched. This is how to re-point an item whose ids went stale
+    /// after a page was reworked.
+    pub element_ids: Option<Vec<String>>,
+    /// Who the item is now waiting on: `human`, `agent` or `anyone`.
+    pub audience: Option<String>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct DeleteWorkItemArgs {
+    /// The project's `machine_name`.
+    pub machine_name: String,
+    /// The item's id, such as `wi-11`.
+    pub item_id: String,
 }
 
 // ── HANDLER ──────────────────────────────────────────────────────────────────
@@ -472,6 +616,90 @@ impl AetherGraphMcp {
         let mut out = vec![refs[idx].clone()];
         out.extend(refs[lo..hi].iter().filter(|r| r.stem != stem).cloned());
         out
+    }
+
+    /// Printed page names by scan stem.
+    ///
+    /// A work item stores the stem, because that is what every tool and route
+    /// takes; the printed name is what the user will say, so both go into the
+    /// answer.
+    fn page_names(&self, machine_name: &str) -> std::collections::HashMap<String, String> {
+        self.page_db(machine_name)
+            .pages
+            .iter()
+            .map(|p| (pages::stem_of(&p.scan), p.name.clone()))
+            .collect()
+    }
+
+    fn work_view(
+        &self,
+        machine_name: &str,
+        item: &WorkItem,
+        names: &std::collections::HashMap<String, String>,
+    ) -> dto::WorkItemView {
+        let page_name = item
+            .target
+            .page
+            .as_ref()
+            .and_then(|stem| names.get(stem).cloned());
+        dto::work_item_view(item, machine_name, page_name)
+    }
+
+    /// Turn one `add_work_items` entry into something storable.
+    ///
+    /// The page is resolved here rather than taken on trust, so a printed name
+    /// becomes a stem and a page that does not exist is refused before
+    /// anything is written -- an item filed against a mistyped page would never
+    /// be seen by anybody.
+    fn new_work_item(
+        &self,
+        machine_name: &str,
+        entry: &NewWorkItemArgs,
+    ) -> Result<NewWorkItem, McpError> {
+        let kind = parse_work_kind(&entry.kind)?;
+
+        let scope = match entry.scope.as_deref() {
+            Some(name) => parse_work_scope(name)?,
+            // What the caller plainly meant: an item naming a page is about
+            // that page, and one naming nothing is about the book.
+            None if entry.page.is_some() => WorkScope::Page,
+            None if entry.section.is_some() => WorkScope::Section,
+            None => WorkScope::Book,
+        };
+
+        let page = match &entry.page {
+            Some(query) => Some(self.resolve(machine_name, query)?.0.stem),
+            None => None,
+        };
+
+        Ok(NewWorkItem {
+            kind,
+            target: WorkTarget {
+                scope,
+                page,
+                section: entry.section.clone(),
+                element_ids: entry.element_ids.clone().unwrap_or_default(),
+            },
+            title: entry.title.clone(),
+            body: entry.body.clone(),
+            excerpt: entry.excerpt.clone(),
+            audience: match entry.audience.as_deref() {
+                Some(name) => Some(parse_work_audience(name)?),
+                None => None,
+            },
+        })
+    }
+
+    fn work_counts(items: &[WorkItem]) -> (usize, usize) {
+        let open: Vec<&WorkItem> = items
+            .iter()
+            .filter(|i| i.status == WorkStatus::Open)
+            .collect();
+        let for_agent = open
+            .iter()
+            .filter(|i| i.audience == Audience::Agent)
+            .count();
+        (open.len(), for_agent)
     }
 
     fn folio_url(machine_name: &str, mode: &str, stem: &str) -> String {
@@ -1530,6 +1758,445 @@ impl AetherGraphMcp {
     }
 
     #[tool(
+        description = "List a project's work items: the queue the user and you \
+                       share. An item is something to be done on a book, a page \
+                       or a section -- a message, a note, a page to rescan, \
+                       markup to fix, a word neither of you can read. Call this \
+                       at the start of a session to see what is outstanding, and \
+                       with audience 'agent' to find what the user has left for \
+                       you. Defaults to open items only; pass status 'all' for \
+                       the record of what has been dealt with. Each item reports \
+                       both the page's scan stem and its printed name: say the \
+                       printed name to the user, pass the stem to tools."
+    )]
+    async fn list_work_items(
+        &self,
+        Parameters(args): Parameters<ListWorkItemsArgs>,
+    ) -> Result<Json<dto::WorkItemList>, McpError> {
+        self.project(&args.machine_name)?;
+
+        let status = match args.status.as_deref() {
+            None => Some(WorkStatus::Open),
+            Some(s) if s.trim() == "all" => None,
+            Some(s) => Some(parse_work_status(s)?),
+        };
+        let scope = match args.scope.as_deref() {
+            Some(s) => Some(parse_work_scope(s)?),
+            None => None,
+        };
+        let kind = match args.kind.as_deref() {
+            Some(k) => Some(parse_work_kind(k)?),
+            None => None,
+        };
+        let audience = match args.audience.as_deref() {
+            Some(a) => Some(parse_work_audience(a)?),
+            None => None,
+        };
+        // Resolved, so filtering by the printed name the user said works.
+        let page = match &args.page {
+            Some(query) => Some(self.resolve(&args.machine_name, query)?.0.stem),
+            None => None,
+        };
+
+        let db = worknotes::read(&self.state, &args.machine_name).map_err(work_error)?;
+        let (open_total, open_for_agent) = Self::work_counts(&db.items);
+
+        let matching: Vec<&WorkItem> = db
+            .items
+            .iter()
+            .filter(|item| status.map_or(true, |s| item.status == s))
+            .filter(|item| scope.map_or(true, |s| item.target.scope == s))
+            .filter(|item| kind.map_or(true, |k| item.kind == k))
+            .filter(|item| audience.map_or(true, |a| item.audience == a))
+            .filter(|item| {
+                page.as_ref()
+                    .map_or(true, |stem| item.target.page.as_deref() == Some(stem.as_str()))
+            })
+            .collect();
+
+        let limit = args.limit.unwrap_or(50).min(200).max(1);
+        let names = self.page_names(&args.machine_name);
+        let items: Vec<dto::WorkItemView> = matching
+            .iter()
+            .take(limit)
+            .map(|item| self.work_view(&args.machine_name, item, &names))
+            .collect();
+
+        let mut warnings = Vec::new();
+        if matching.len() > items.len() {
+            warnings.push(format!(
+                "{} items matched and the first {} are here. Narrow the filter, by page \
+                 or kind, rather than raising the limit to read a whole book's queue at \
+                 once.",
+                matching.len(),
+                items.len()
+            ));
+        }
+
+        Ok(Json(dto::WorkItemList {
+            machine_name: args.machine_name,
+            matched: matching.len(),
+            items,
+            open_total,
+            open_for_agent,
+            warnings,
+        }))
+    }
+
+    #[tool(
+        description = "File work items for the user: the way to hand back what \
+                       you cannot or should not do yourself. This is how a sweep \
+                       ends. 'Find all pages where the paragraphs look \
+                       discontinuous and mark them for me' is this tool, once, \
+                       with every page in the one call. \
+                       Leave an item rather than guessing. A carea no layout \
+                       describes, a word the scan will not yield, a page whose \
+                       boxes are plainly wrong: these are the user's to decide, \
+                       and an item is how they find the page again without \
+                       reading back through your conversation. Say in the body \
+                       what you tried and what you think is wrong, written for \
+                       somebody who has not been talking to you. \
+                       Send an excerpt with anything that names element ids: ids \
+                       are renumbered by any merge, split or rescan, so by the \
+                       time the user gets to the item its ids may point at \
+                       nothing, and the excerpt is then all that says what the \
+                       item was about. \
+                       This writes no page and changes no book -- it adds to a \
+                       list. Tell the user how many items you filed and where to \
+                       find them; items nobody is told about are items nobody \
+                       works."
+    )]
+    async fn add_work_items(
+        &self,
+        Parameters(args): Parameters<AddWorkItemsArgs>,
+    ) -> Result<Json<dto::AddWorkItemsResult>, McpError> {
+        self.project(&args.machine_name)?;
+
+        if args.items.is_empty() {
+            return Err(McpError::invalid_params(
+                "No items given. Pass at least one; pass every item from this run in the \
+                 same call."
+                    .to_string(),
+                None,
+            ));
+        }
+
+        // Every page is resolved, and every kind and scope parsed, before the
+        // file is touched at all: a bad entry in a long batch must cost nothing.
+        let batched = args.items.len() > 1;
+        let mut proposed = Vec::with_capacity(args.items.len());
+        for (position, entry) in args.items.iter().enumerate() {
+            proposed.push(self.new_work_item(&args.machine_name, entry).map_err(|e| {
+                if !batched {
+                    return e;
+                }
+                McpError::invalid_params(
+                    format!(
+                        "Item {} of this call was refused, so NOTHING was filed: {}",
+                        position + 1,
+                        e.message
+                    ),
+                    None,
+                )
+            })?);
+        }
+
+        let author = Actor::agent(args.agent_label.clone());
+        let (created, open_total) =
+            worknotes::with_worknotes(&self.state, &args.machine_name, |db| {
+                let created = worknotes::add(db, proposed, author)?;
+                let (open_total, _) = Self::work_counts(&db.items);
+                Ok(((created, open_total), true))
+            })
+            .map_err(work_error)?;
+
+        let names = self.page_names(&args.machine_name);
+        let mut warnings = Vec::new();
+
+        let without_excerpt: Vec<&str> = created
+            .iter()
+            .filter(|item| !item.target.element_ids.is_empty() && item.excerpt.is_none())
+            .map(|item| item.id.as_str())
+            .collect();
+        if !without_excerpt.is_empty() {
+            warnings.push(format!(
+                "Item(s) {} name element ids but carry no excerpt. hOCR ids are renumbered \
+                 by any merge, split or rescan, so these may point at nothing by the time \
+                 the user reads them. Add the text with update_work_item.",
+                without_excerpt.join(", ")
+            ));
+        }
+
+        let unnamed_pages: Vec<&str> = created
+            .iter()
+            .filter(|item| {
+                item.target
+                    .page
+                    .as_ref()
+                    .map_or(false, |stem| {
+                        names.get(stem).map_or(true, |name| name.trim().is_empty())
+                    })
+            })
+            .map(|item| item.id.as_str())
+            .collect();
+        if !unnamed_pages.is_empty() {
+            warnings.push(format!(
+                "Item(s) {} are on pages with no printed page name, so you can only refer \
+                 to those pages by their scan stem when you tell the user about them.",
+                unnamed_pages.join(", ")
+            ));
+        }
+
+        Ok(Json(dto::AddWorkItemsResult {
+            created: created
+                .iter()
+                .map(|item| self.work_view(&args.machine_name, item, &names))
+                .collect(),
+            open_total,
+            warnings,
+            work_url: format!("/projects/{}/work", args.machine_name),
+            machine_name: args.machine_name,
+        }))
+    }
+
+    #[tool(
+        description = "Close a work item, or with reopen true open it again. \
+                       Close an item when the thing it asked for has actually \
+                       been done -- not when you have decided it does not \
+                       matter. Send a note saying what you did: the item is the \
+                       only place the user will look for that, and an item that \
+                       went from open to done with nothing said is indis\
+                       tinguishable from one that was dismissed. \
+                       You may close an item the user wrote; that is the point \
+                       of the queue. It records that you were the one who closed \
+                       it, so they can see what happened, but say so in your \
+                       reply to them as well."
+    )]
+    async fn complete_work_item(
+        &self,
+        Parameters(args): Parameters<CompleteWorkItemArgs>,
+    ) -> Result<Json<dto::WorkItemResult>, McpError> {
+        self.project(&args.machine_name)?;
+
+        let reopen = args.reopen.unwrap_or(false);
+        let status = if reopen { WorkStatus::Open } else { WorkStatus::Done };
+        let actor = Actor::agent(args.agent_label.clone());
+        let note = args.note.clone();
+
+        let item = worknotes::with_worknotes(&self.state, &args.machine_name, |db| {
+            let mut item = worknotes::set_status(db, &args.item_id, status, actor.clone())?;
+            if let Some(text) = note.as_deref() {
+                if !text.trim().is_empty() {
+                    item = worknotes::append_reply(db, &args.item_id, actor.clone(), text)?;
+                }
+            }
+            Ok((item, true))
+        })
+        .map_err(work_error)?;
+
+        let mut warnings = Vec::new();
+        if item.author.by == crate::routes::projects::models::Worker::Human && note.is_none() {
+            warnings.push(format!(
+                "{} was written by the user and you closed it without a note, so they \
+                 have no way of knowing what you did. Add one with reply_to_work_item.",
+                item.id
+            ));
+        }
+        if !reopen && item.kind == WorkItemKind::InterpretWord && item.replies.is_empty() {
+            warnings.push(format!(
+                "{} asked the user to read a word and was closed with no answer on it. If \
+                 the word is still unread, reopen the item rather than leaving the page \
+                 with a reading nobody confirmed.",
+                item.id
+            ));
+        }
+
+        let names = self.page_names(&args.machine_name);
+        Ok(Json(dto::WorkItemResult {
+            item: self.work_view(&args.machine_name, &item, &names),
+            warnings,
+            machine_name: args.machine_name,
+        }))
+    }
+
+    #[tool(
+        description = "Say something on an existing work item. This is how you \
+                       answer the user without touching what they wrote, and how \
+                       you add to an item of your own after the fact. It is also \
+                       where you read their answer to an interpret_word \
+                       question: call list_work_items and look at that item's \
+                       replies."
+    )]
+    async fn reply_to_work_item(
+        &self,
+        Parameters(args): Parameters<ReplyWorkItemArgs>,
+    ) -> Result<Json<dto::WorkItemResult>, McpError> {
+        self.project(&args.machine_name)?;
+
+        let actor = Actor::agent(args.agent_label.clone());
+        let item = worknotes::with_worknotes(&self.state, &args.machine_name, |db| {
+            let item = worknotes::append_reply(db, &args.item_id, actor, &args.text)?;
+            Ok((item, true))
+        })
+        .map_err(work_error)?;
+
+        let names = self.page_names(&args.machine_name);
+        Ok(Json(dto::WorkItemResult {
+            item: self.work_view(&args.machine_name, &item, &names),
+            warnings: vec![],
+            machine_name: args.machine_name,
+        }))
+    }
+
+    #[tool(
+        description = "Change a work item's wording, its element ids or who it \
+                       is waiting on. Only the fields you pass are touched. \
+                       Use it to re-point an item whose ids went stale after a \
+                       page was reworked, or to add the excerpt you should have \
+                       sent with it. \
+                       AN ITEM THE USER WROTE IS THEIRS. Reply to it rather than \
+                       rewriting it, unless they have asked you to change it: a \
+                       note of theirs that now says something else, in their own \
+                       list, is worse than a wrong note, because they will read \
+                       it as their own. Before changing any item you did not \
+                       write, say which item it is and what you are about to \
+                       change it to, and let the user answer."
+    )]
+    async fn update_work_item(
+        &self,
+        Parameters(args): Parameters<UpdateWorkItemArgs>,
+    ) -> Result<Json<dto::WorkItemResult>, McpError> {
+        self.project(&args.machine_name)?;
+
+        if args.title.is_none()
+            && args.body.is_none()
+            && args.excerpt.is_none()
+            && args.element_ids.is_none()
+            && args.audience.is_none()
+        {
+            return Err(McpError::invalid_params(
+                "Nothing to change: pass at least one of title, body, excerpt, \
+                 element_ids or audience."
+                    .to_string(),
+                None,
+            ));
+        }
+
+        let audience = match args.audience.as_deref() {
+            Some(name) => Some(parse_work_audience(name)?),
+            None => None,
+        };
+
+        let item = worknotes::with_worknotes(&self.state, &args.machine_name, |db| {
+            // The ids replace the old set, so the target has to be built from
+            // the item as it stands: a patch that named ids alone would
+            // otherwise lose the page.
+            let current = db
+                .items
+                .iter()
+                .find(|i| i.id == args.item_id)
+                .ok_or_else(|| {
+                    WorkError::NotFound(format!(
+                        "No work item '{}' in this project. list_work_items gives the ones \
+                         that exist.",
+                        args.item_id
+                    ))
+                })?;
+
+            let target = args.element_ids.clone().map(|ids| WorkTarget {
+                element_ids: ids,
+                ..current.target.clone()
+            });
+
+            let item = worknotes::patch(
+                db,
+                &args.item_id,
+                WorkItemPatch {
+                    title: args.title.clone(),
+                    body: args.body.clone(),
+                    excerpt: args.excerpt.clone(),
+                    target,
+                    audience,
+                    status: None,
+                },
+                Actor::agent(None),
+            )?;
+            Ok((item, true))
+        })
+        .map_err(work_error)?;
+
+        let mut warnings = Vec::new();
+        if item.author.by == crate::routes::projects::models::Worker::Human {
+            warnings.push(format!(
+                "{} was written by the user, and you have just rewritten it. Tell them \
+                 exactly what you changed.",
+                item.id
+            ));
+        }
+
+        let names = self.page_names(&args.machine_name);
+        Ok(Json(dto::WorkItemResult {
+            item: self.work_view(&args.machine_name, &item, &names),
+            warnings,
+            machine_name: args.machine_name,
+        }))
+    }
+
+    #[tool(
+        description = "Delete a work item. \
+                       This is the one action here that leaves nothing behind: \
+                       there is no history on work items and no undo, so a \
+                       deleted item exists only in this tool's answer, which \
+                       returns it in full. If you delete the wrong one, file it \
+                       again from those fields immediately, before anything \
+                       else; it will come back with a new id. \
+                       Name the item and say what it says before you delete it, \
+                       and delete an item the user wrote only when they have \
+                       asked you to. Closing an item is almost always what is \
+                       wanted instead: a done item is the record that the work \
+                       happened, and deleting it erases that. Tidying a queue \
+                       is the user's job, not yours."
+    )]
+    async fn delete_work_item(
+        &self,
+        Parameters(args): Parameters<DeleteWorkItemArgs>,
+    ) -> Result<Json<dto::DeletedWorkItemResult>, McpError> {
+        self.project(&args.machine_name)?;
+
+        let item = worknotes::with_worknotes(&self.state, &args.machine_name, |db| {
+            let item = worknotes::remove(db, &args.item_id)?;
+            Ok((item, true))
+        })
+        .map_err(work_error)?;
+
+        let mut warnings = vec![format!(
+            "{} is gone and nothing else holds a copy of it. The fields in this answer are \
+             the only way back.",
+            item.id
+        )];
+        if item.author.by == crate::routes::projects::models::Worker::Human {
+            warnings.push(
+                "The user wrote this item. Tell them it is gone and what it said."
+                    .to_string(),
+            );
+        }
+        if item.status == WorkStatus::Open {
+            warnings.push(
+                "It was still open, so whatever it asked for has not been recorded as \
+                 done anywhere."
+                    .to_string(),
+            );
+        }
+
+        let names = self.page_names(&args.machine_name);
+        Ok(Json(dto::DeletedWorkItemResult {
+            deleted: self.work_view(&args.machine_name, &item, &names),
+            warnings,
+            machine_name: args.machine_name,
+        }))
+    }
+
+    #[tool(
         description = "Stop steering the user's browser and clear the 'agent is driving' \
                        indicator. Call this when you have finished a run of page work."
     )]
@@ -1541,6 +2208,85 @@ impl AetherGraphMcp {
             .map_err(|_| McpError::internal_error("focus lock poisoned", None))?;
         *guard = None;
         Ok("Focus released; the user is back in control of the view.".to_string())
+    }
+}
+
+// ── WORK-ITEM ARGUMENT PARSING ───────────────────────────────────────────────
+//
+// The work-item tools take these as plain strings rather than as schemars
+// enums, so that a mistyped value comes back as a message naming the accepted
+// values instead of a deserialisation failure from inside rmcp.
+
+fn parse_work_kind(name: &str) -> Result<WorkItemKind, McpError> {
+    WorkItemKind::from_json_name(name).ok_or_else(|| {
+        McpError::invalid_params(
+            format!(
+                "'{name}' is not a work-item kind. They are: {}. Use `message` for \
+                 something to be read, `note` for a reminder, `rescan` for a page that \
+                 wants scanning again, `fix_hocr` for markup to put right, and \
+                 `interpret_word` to ask what a word says.",
+                WorkItemKind::ALL
+                    .iter()
+                    .map(|k| k.json_name())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            None,
+        )
+    })
+}
+
+fn parse_work_scope(name: &str) -> Result<WorkScope, McpError> {
+    WorkScope::from_json_name(name).ok_or_else(|| {
+        McpError::invalid_params(
+            format!(
+                "'{name}' is not a scope. They are: {}.",
+                WorkScope::ALL
+                    .iter()
+                    .map(|s| s.json_name())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            None,
+        )
+    })
+}
+
+fn parse_work_status(name: &str) -> Result<WorkStatus, McpError> {
+    WorkStatus::from_json_name(name).ok_or_else(|| {
+        McpError::invalid_params(
+            format!("'{name}' is not a status. Pass open, done, or all."),
+            None,
+        )
+    })
+}
+
+fn parse_work_audience(name: &str) -> Result<Audience, McpError> {
+    Audience::from_json_name(name).ok_or_else(|| {
+        McpError::invalid_params(
+            format!(
+                "'{name}' is not an audience. They are: {}.",
+                Audience::ALL
+                    .iter()
+                    .map(|a| a.json_name())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            None,
+        )
+    })
+}
+
+/// Map a work-item failure onto the MCP error that says the same thing.
+///
+/// The three cases are kept apart so a missing item reads as a missing
+/// resource and a bad argument as a bad argument; the messages themselves are
+/// written in `worknotes.rs` for whoever hits them.
+fn work_error(e: WorkError) -> McpError {
+    match e {
+        WorkError::NotFound(m) => McpError::resource_not_found(m, None),
+        WorkError::Invalid(m) => McpError::invalid_params(m, None),
+        WorkError::Io(m) => McpError::internal_error(m, None),
     }
 }
 
@@ -1723,7 +2469,34 @@ impl ServerHandler for AetherGraphMcp {
                  the carea and say what is wrong with it, and ask them to rework it by \
                  hand -- sometimes that means deleting the page and rescanning it under \
                  controlled conditions. Wait for them, then resume from that page. \
-                 Working this way the two of you can ping-pong through a book."
+                 Working this way the two of you can ping-pong through a book.\n\n\
+                 Work items are how that handover survives you stopping. An item is a \
+                 short typed record on a book or a page -- a message to be read, a note, \
+                 a page that wants rescanning, markup to be put right, a word you cannot \
+                 read -- and the user works through them on the project's Work page, \
+                 which lets them jump straight to the page each one is about. File them \
+                 with add_work_items, all of a run's items in one call. \n\n\
+                 This changes what to do when you cannot finish a page. If the user is \
+                 there, still stop and ask: a conversation settles it faster than a \
+                 queue. But when you are working through many pages, or they have left \
+                 you to it, file an item and carry on rather than abandoning the run or \
+                 guessing -- then tell them at the end how many you filed and what the \
+                 commonest problem was. An honest queue of twelve items is worth far \
+                 more than five pages done and seven guessed at. \n\n\
+                 Two things make an item usable. Write the body for somebody who has not \
+                 read your conversation: what is wrong, what you tried, what you think \
+                 should happen. And whenever you name element ids, send an excerpt of \
+                 what the text says, because ids are renumbered by any merge, split or \
+                 rescan, and an item whose ids have gone stale is worth only as much as \
+                 its excerpt. \n\n\
+                 Read the queue as well as writing it. list_work_items at the start of a \
+                 session says what is outstanding, and with audience 'agent' it says what \
+                 the user has left for you to do. An interpret_word answer comes back as \
+                 a reply on that item, so that is where to look for the reading they \
+                 gave you. Close an item when the thing it asked for has actually been \
+                 done, with a note saying what you did; closing one of theirs in silence \
+                 looks exactly like dismissing it. An item the user wrote is theirs: \
+                 reply to it rather than rewriting it, and delete nothing without asking."
                     .to_string(),
             )
     }

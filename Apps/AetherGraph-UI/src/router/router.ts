@@ -1,6 +1,8 @@
 import { createRouter, createWebHistory } from 'vue-router';
 import Projects from '../projects/Projects.vue';
-import ProjectDetailView from '../projects/ProjectDetailView.vue';
+import ProjectView from '../projects/ProjectView.vue';
+import SetupMode from '../projects/SetupMode.vue';
+import WorkMode from '../projects/WorkMode.vue';
 import IngestorView from '../ingestor/IngestorView.vue';
 import AssembleMode from '../ingestor/AssembleMode.vue';
 import ProcessMode from '../ingestor/ProcessMode.vue';
@@ -40,10 +42,31 @@ export const router = createRouter({
             component: Projects,
         },
         {
+            // The project's own index: its setup, and the work items on it.
+            // Same shape as the Ingestor, Folios and Codex groups below -- a
+            // shell with named children, which is what the nav bar's subpage
+            // strip is built on.
             path: '/projects/:machineName',
-            name: 'project-detail',
-            component: ProjectDetailView,
+            component: ProjectView,
             props: projectProps,
+            children: [
+                {
+                    path: '',
+                    redirect: { name: 'project-setup' },
+                },
+                {
+                    path: 'setup',
+                    name: 'project-setup',
+                    component: SetupMode,
+                    props: projectProps,
+                },
+                {
+                    path: 'work',
+                    name: 'project-work',
+                    component: WorkMode,
+                    props: projectProps,
+                },
+            ],
         },
         {
             path: '/projects/:machineName/ingestor',

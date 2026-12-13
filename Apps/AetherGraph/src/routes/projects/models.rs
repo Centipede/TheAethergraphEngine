@@ -397,3 +397,303 @@ mod optional_date {
         Ok(Some(date))
     }
 }
+// ── WORK ITEMS ───────────────────────────────────────────────────────────────
+//
+// Small typed records attached to a book, a page or a section, written by
+// either the user or an agent and closed by either. See
+// `Documentation/Planning/WorkItems.md`.
+//
+// These are post-it notes, not source control: there is no history, no
+// revision counter and no undo. Deliberate -- a work item is expected to live
+// for days and be thrown away once the page it is about has been dealt with.
+
+/// Who did something: the user at the keyboard, or an agent over MCP.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Worker {
+    Human,
+    Agent,
+}
+
+/// A worker, plus whatever name they go by.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Actor {
+    pub by: Worker,
+    /// Free text, typically a model name. Display only: `by` is the identity,
+    /// and nothing may be decided from this field.
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+impl Actor {
+    pub fn human() -> Self {
+        Self { by: Worker::Human, label: None }
+    }
+
+    pub fn agent(label: Option<String>) -> Self {
+        Self { by: Worker::Agent, label }
+    }
+}
+
+/// Who a work item is waiting on.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Audience {
+    Human,
+    Agent,
+    #[default]
+    Anyone,
+}
+
+/// What a work item is attached to.
+///
+/// A generic level name, not an identity: what the item actually points at is
+/// decided by the ids in [`WorkTarget`].
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkScope {
+    #[default]
+    Book,
+    Page,
+    Section,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkItemKind {
+    /// A dispatch from one worker to another; done once it has been read and
+    /// acknowledged.
+    Message,
+    /// A note to self, where self is whoever comes back to this page.
+    Note,
+    /// This page, or these areas of it, is too poor to repair: scan it again.
+    Rescan,
+    /// The markup here is wrong, with instructions for putting it right.
+    FixHocr,
+    /// I cannot read this word -- what does it say?
+    InterpretWord,
+}
+
+impl WorkItemKind {
+    pub fn json_name(self) -> &'static str {
+        match self {
+            Self::Message => "message",
+            Self::Note => "note",
+            Self::Rescan => "rescan",
+            Self::FixHocr => "fix_hocr",
+            Self::InterpretWord => "interpret_word",
+        }
+    }
+
+    /// Every kind, for error messages that have to list them.
+    pub const ALL: [Self; 5] = [
+        Self::Message,
+        Self::Note,
+        Self::Rescan,
+        Self::FixHocr,
+        Self::InterpretWord,
+    ];
+
+    /// Whether this kind means anything away from a single page.
+    ///
+    /// Only a message and a note do: the other three name work on a scan, and
+    /// a book-level "rescan this page" says nothing about which page.
+    pub fn allows_scope(self, scope: WorkScope) -> bool {
+        match self {
+            Self::Message | Self::Note => true,
+            Self::Rescan | Self::FixHocr | Self::InterpretWord => scope == WorkScope::Page,
+        }
+    }
+
+    /// Whether this kind is meaningless without element ids.
+    ///
+    /// `Rescan` is not in here on purpose: no ids means the whole page, which
+    /// is the commonest rescan request there is.
+    pub fn requires_element_ids(self) -> bool {
+        matches!(self, Self::FixHocr | Self::InterpretWord)
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkStatus {
+    #[default]
+    Open,
+    Done,
+}
+
+/// What a work item points at.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct WorkTarget {
+    pub scope: WorkScope,
+    /// The page's scan stem (`side-011`), never its printed name. Pages are
+    /// keyed by stem everywhere else -- routes, agent focus, hOCR paths -- and
+    /// the printed name is looked up from the page database for display.
+    #[serde(default)]
+    pub page: Option<String>,
+    /// A section's `path_id`, when the scope is a section.
+    #[serde(default)]
+    pub section: Option<String>,
+    /// hOCR carea, block, line or word ids.
+    ///
+    /// These go stale: a merge, a split or a rescan renumbers them. Nothing
+    /// repairs them and nothing treats a stale id as an error; the item's
+    /// `excerpt` is what carries the meaning once an id no longer resolves.
+    #[serde(default)]
+    pub element_ids: Vec<String>,
+}
+
+/// One line of conversation on a work item.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct WorkReply {
+    #[serde(flatten)]
+    pub author: Actor,
+    /// RFC 3339, UTC.
+    pub at: String,
+    pub text: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct WorkItem {
+    /// Short and stable, e.g. `wi-11`. Agents cite these back to the user in
+    /// prose, which is why they are not UUIDs.
+    pub id: String,
+    pub kind: WorkItemKind,
+    pub status: WorkStatus,
+    pub target: WorkTarget,
+    pub title: String,
+    #[serde(default)]
+    pub body: Option<String>,
+    /// What the text said when the item was written.
+    ///
+    /// The fallback for a tile whose element ids no longer resolve, and the
+    /// reason a stale id is a shrug rather than a failure.
+    #[serde(default)]
+    pub excerpt: Option<String>,
+    pub author: Actor,
+    #[serde(default)]
+    pub audience: Audience,
+    /// RFC 3339, UTC.
+    pub created_at: String,
+    pub updated_at: String,
+    #[serde(default)]
+    pub closed_at: Option<String>,
+    /// Who closed it. Both sides may, so this is how "the AI closed this" stays
+    /// visible rather than silent.
+    #[serde(default)]
+    pub closed_by: Option<Worker>,
+    #[serde(default)]
+    pub replies: Vec<WorkReply>,
+}
+
+/// A project's work items, as `metadata/worknotes.json` holds them.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct WorkNotes {
+    /// Shape version, so a later change has something to branch on. There is
+    /// no migration machinery and this is not a revision counter.
+    pub version: u32,
+    /// The number the next item's id is made from. Monotonic, never reused, so
+    /// an id in a chat transcript still means what it meant.
+    pub next_id: u64,
+    pub items: Vec<WorkItem>,
+}
+
+pub const WORK_NOTES_VERSION: u32 = 1;
+
+impl Default for WorkNotes {
+    fn default() -> Self {
+        Self {
+            version: WORK_NOTES_VERSION,
+            next_id: 1,
+            items: vec![],
+        }
+    }
+}
+
+// Name <-> value mappings for the work-item enums.
+//
+// Needed because the MCP tools take these as plain strings: schemars would
+// happily generate an enum schema, but a mistyped value then comes back as a
+// deserialisation error from inside rmcp rather than as a message that says
+// what the accepted values are and which one the caller probably meant.
+
+impl WorkItemKind {
+    pub fn from_json_name(name: &str) -> Option<Self> {
+        match name.trim() {
+            "message" => Some(Self::Message),
+            "note" => Some(Self::Note),
+            "rescan" => Some(Self::Rescan),
+            "fix_hocr" => Some(Self::FixHocr),
+            "interpret_word" => Some(Self::InterpretWord),
+            _ => None,
+        }
+    }
+}
+
+impl WorkScope {
+    pub fn json_name(self) -> &'static str {
+        match self {
+            Self::Book => "book",
+            Self::Page => "page",
+            Self::Section => "section",
+        }
+    }
+
+    pub fn from_json_name(name: &str) -> Option<Self> {
+        match name.trim() {
+            "book" => Some(Self::Book),
+            "page" => Some(Self::Page),
+            "section" => Some(Self::Section),
+            _ => None,
+        }
+    }
+
+    pub const ALL: [Self; 3] = [Self::Book, Self::Page, Self::Section];
+}
+
+impl WorkStatus {
+    pub fn json_name(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Done => "done",
+        }
+    }
+
+    pub fn from_json_name(name: &str) -> Option<Self> {
+        match name.trim() {
+            "open" => Some(Self::Open),
+            "done" => Some(Self::Done),
+            _ => None,
+        }
+    }
+}
+
+impl Audience {
+    pub fn json_name(self) -> &'static str {
+        match self {
+            Self::Human => "human",
+            Self::Agent => "agent",
+            Self::Anyone => "anyone",
+        }
+    }
+
+    pub fn from_json_name(name: &str) -> Option<Self> {
+        match name.trim() {
+            "human" => Some(Self::Human),
+            "agent" => Some(Self::Agent),
+            "anyone" => Some(Self::Anyone),
+            _ => None,
+        }
+    }
+
+    pub const ALL: [Self; 3] = [Self::Human, Self::Agent, Self::Anyone];
+}
+
+impl Worker {
+    pub fn json_name(self) -> &'static str {
+        match self {
+            Self::Human => "human",
+            Self::Agent => "agent",
+        }
+    }
+}

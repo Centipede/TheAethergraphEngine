@@ -90,6 +90,7 @@ const panels = usePersistentPanels('panels.process', {
   'section-structure': false,
   'ocr-structure': false,
   tools: true,
+  'work-items': false,
   'structural-tree': false,
 });
 

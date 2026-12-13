@@ -260,6 +260,7 @@ const panels = usePersistentPanels('panels.edit', {
   'section-structure': false,
   'ocr-structure': false,
   tools: true,
+  'work-items': false,
   'structural-tree': false,
 });
 

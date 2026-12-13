@@ -254,6 +254,7 @@ const panels = usePersistentPanels('panels.bridge', {
 
   'tools': true,
   'ocr-structure': false,
+  'work-items': false,
   'structural-tree': false,
 });
 const { setActivePanels } = usePanelVisibilityContext();

@@ -132,6 +132,7 @@ const panels = usePersistentPanels('panels.hint', {
   'section-structure': false,
   'ocr-structure': false,
   tools: true,
+  'work-items': false,
   'structural-tree': false,
 });
 

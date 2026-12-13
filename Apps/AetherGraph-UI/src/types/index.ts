@@ -5,6 +5,7 @@ export type { OcrBackend, OcrLocalAvailability, OcrLocalSettings, OcrServer, Ocr
 export type { PdfImageFormat, PdfRenderBackend, PdfSettings, PdfAvailability, PdfSource, PdfProbePage, PdfProbe, PdfTextResponse, PdfNamePreview, PdfImportPageResult, PdfImportJobStatus, TextLayerKind } from './pdf';
 export { PDF_DPI_MIN, PDF_DPI_MAX } from './pdf';
 export type { PanelId, PanelVisibility } from './panels';
+export type { Worker, Actor, Audience, WorkScope, WorkItemKind, WorkStatus, WorkTarget, WorkReply, WorkItem, WorkNotes, NewWorkItem, WorkItemPatch } from './worknotes';
 export type { HocrBbox, HocrLevel, HocrCarea, HocrLine, HocrPage, HocrBlock, HocrBlockHints, HocrWord, HocrNode, MultiSelect, Evidence, DetectionThresholds } from './hocr';
 export type { OverlayRole, OverlayItem, DimLayers, PageInteractionUpdate, PageInteractionClick, PageInteractionDrag, PointerSettings, EditorPalette } from './hocr_interaction';
 export { findItem, getChildren, bboxContainsPoint, findSiblingsAroundCursor, sortBylevel, findMultilevelById, findMultiLevelItemByPoint, sortIdsByDocumentOrder } from './hocr';

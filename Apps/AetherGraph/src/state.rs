@@ -7,7 +7,7 @@ use rust_embed::RustEmbed;
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::{Arc, RwLock},
+    sync::{Arc, Mutex, RwLock},
     time::SystemTime,
 };
 use tokio::task::AbortHandle;
@@ -42,6 +42,21 @@ pub struct AppState {
     pub ocr_status: Arc<RwLock<OcrServerStatus>>,
     pub active_jobs: Arc<RwLock<HashMap<String, AbortHandle>>>,
     pub agent_focus: Arc<RwLock<Option<AgentFocus>>>,
+    /// Serialises every read-modify-write of a project's `worknotes.json`.
+    ///
+    /// Axum serialises nothing: two overlapping writes -- the user ticking a
+    /// note while an agent files ten items -- would both read the file, both
+    /// mutate their own copy, and the second rename would discard the first's
+    /// work. The atomic rename prevents a torn file, not a lost item.
+    ///
+    /// One lock for every project, because the whole critical section is a
+    /// small synchronous read, edit and rename, and the MCP tools share this
+    /// state with the REST handlers, so one lock covers both callers. A
+    /// `std::sync::Mutex` rather than Tokio's: nothing inside the section
+    /// awaits, so it cannot block the runtime, and it needs no async machinery.
+    /// See `routes::projects::worknotes::with_worknotes`, the only place it is
+    /// taken.
+    pub worknotes_lock: Arc<Mutex<()>>,
 }
 
 impl AppState {
@@ -64,6 +79,10 @@ impl AppState {
 
     pub fn project_structuredb_path(&self, machine_name: &str) -> PathBuf {
         crate::routes::projects::storage::structuredb_path(&self.projects_dir, machine_name)
+    }
+
+    pub fn project_worknotes_path(&self, machine_name: &str) -> PathBuf {
+        crate::routes::projects::worknotes::worknotes_path(&self.projects_dir, machine_name)
     }
 }
 
@@ -161,6 +180,7 @@ impl AppState {
             ocr_status,
             active_jobs: Arc::new(RwLock::new(HashMap::new())),
             agent_focus: Arc::new(RwLock::new(None)),
+            worknotes_lock: Arc::new(Mutex::new(())),
         }
     }
 
@@ -179,6 +199,7 @@ impl AppState {
             ocr_status: Arc::new(RwLock::new(OcrServerStatus::default())),
             active_jobs: Arc::new(RwLock::new(HashMap::new())),
             agent_focus: Arc::new(RwLock::new(None)),
+            worknotes_lock: Arc::new(Mutex::new(())),
         }
     }
 }
