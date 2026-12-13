@@ -54,6 +54,22 @@ pub struct ProjectList {
     pub projects: Vec<ProjectSummary>,
 }
 
+/// A flow: a named reading stream through the book, such as body text, footnotes or
+/// callouts. Every carea belongs to one, so that a footnote does not interrupt the
+/// sentence it hangs off.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct FlowView {
+    /// The flow's name, which is also its identity. Pass this exact string when
+    /// assigning a carea to it; the names are the user's own and cannot be invented.
+    pub name: String,
+    /// The user's own prose description of which reading stream this is, written by them
+    /// in the project Overview. This is what to match a carea's blocks and their text
+    /// against -- a flow is decided from what the text is, not from where the box sits.
+    /// `null` means they have not described it yet -- ask them to, rather than guessing
+    /// from the name.
+    pub description: Option<String>,
+}
+
 /// A layout: a named area of a page that recurs throughout the book, such as a column
 /// or a margin. Every carea belongs to one.
 #[derive(serde::Serialize, schemars::JsonSchema)]
@@ -73,10 +89,11 @@ pub struct LayoutView {
 pub struct ProjectDetail {
     #[serde(flatten)]
     pub summary: ProjectSummary,
-    /// Names of the text flows defined for this project. A flow is an independent
-    /// reading stream through the book: body text, footnotes and callouts are separate
-    /// flows, so a footnote does not interrupt the sentence it hangs off.
-    pub flows: Vec<String>,
+    /// The text flows defined for this project, with the user's description of each. A
+    /// flow is an independent reading stream through the book: body text, footnotes and
+    /// callouts are separate flows, so a footnote does not interrupt the sentence it
+    /// hangs off.
+    pub flows: Vec<FlowView>,
     /// The layouts defined for this project, with the user's description of each.
     pub layouts: Vec<LayoutView>,
     /// Total number of pages registered for this project.
@@ -130,7 +147,14 @@ pub fn summarise(projects: Vec<Project>) -> ProjectList {
 }
 
 pub fn detail(project: Project, page_count: usize, pages_with_hocr: usize) -> ProjectDetail {
-    let flows = project.flows.iter().map(|f| f.name.clone()).collect();
+    let flows = project
+        .flows
+        .iter()
+        .map(|f| FlowView {
+            name: f.name.clone(),
+            description: non_empty(f.description.clone()),
+        })
+        .collect();
     let layouts = project
         .layouts
         .iter()
@@ -753,6 +777,79 @@ pub struct AssignLayoutsResult {
     pub skipped: Vec<SkippedLayout>,
     /// Careas on this page that still have no layout, by id. The page is only finished
     /// when this is empty. A carea that stays here because no layout describes it is the
+    /// signal to stop: show the user the page in `edit` mode and ask them to rework it.
+    pub unassigned_carea_ids: Vec<String>,
+    /// False when nothing needed changing and no file was written.
+    pub changed: bool,
+    /// Anything the user should know about what just happened.
+    pub warnings: Vec<String>,
+    /// Where to look at the result in the user's browser.
+    pub folio_url: String,
+}
+
+// ── FLOWS ─────────────────────────────────────────────────────────────────
+
+/// A carea that now carries a flow.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct AssignedFlow {
+    pub carea_id: String,
+    /// The flow it now has. `null` means the assignment was cleared.
+    pub flow: Option<String>,
+}
+
+/// A carea that was left alone because it already had a flow.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct SkippedFlow {
+    pub carea_id: String,
+    /// The flow it kept. Nothing was written for this carea.
+    pub kept: String,
+    /// What you asked for, which was not applied. `null` if you asked to clear it.
+    pub requested: Option<String>,
+}
+
+/// A group of careas that became one, in the course of a flow assignment.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct MergedCareasForFlow {
+    /// The carea that survives and now carries the flow: the first of the group in
+    /// document order, which is not necessarily the first id you passed. The others no
+    /// longer exist.
+    pub carea_id: String,
+    /// The careas that were merged into `carea_id` and are gone. Any ids you were
+    /// holding for them are stale — call `get_page` again before using them.
+    pub merged_from: Vec<String>,
+    /// The flow `carea_id` now has. `null` means the group was left without one.
+    pub flow: Option<String>,
+    /// Flows the merged-away careas carried, which the merge discarded. Not empty only
+    /// when you passed `reassign: true`, since otherwise the merge would have been
+    /// refused.
+    pub dropped_flows: Vec<String>,
+    /// Layouts the merged-away careas carried, which the merge discarded. A layout is
+    /// the area of the page a carea occupies: if one of these mattered, set it again on
+    /// `carea_id` with `assign_layouts` or in the Folios editor.
+    pub dropped_layouts: Vec<String>,
+}
+
+/// What `assign_flows` did to the page.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct AssignFlowsResult {
+    pub machine_name: String,
+    pub stem: String,
+    /// The page number as printed in the book.
+    pub name: String,
+    /// The careas that were changed without being merged, with the flow each now has. A
+    /// group that was merged reports its own flow under `merged` instead, so nothing
+    /// appears in both.
+    pub assigned: Vec<AssignedFlow>,
+    /// The groups of careas that were merged into one. Every id listed in a group's
+    /// `merged_from` no longer exists.
+    pub merged: Vec<MergedCareasForFlow>,
+    /// The careas that already had a flow and were therefore left untouched. Empty when
+    /// you passed `reassign: true`. If this is not empty and you meant to replace those
+    /// flows, ask the user before calling again with `reassign` — somebody chose them,
+    /// quite possibly by hand.
+    pub skipped: Vec<SkippedFlow>,
+    /// Careas on this page that still have no flow, by id. The page is only finished
+    /// when this is empty. A carea that stays here because no flow describes it is the
     /// signal to stop: show the user the page in `edit` mode and ask them to rework it.
     pub unassigned_carea_ids: Vec<String>,
     /// False when nothing needed changing and no file was written.

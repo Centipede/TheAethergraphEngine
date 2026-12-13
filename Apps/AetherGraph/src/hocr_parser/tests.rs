@@ -761,7 +761,7 @@ fn test_auto_layout_default_flow() {
         unknowns: vec![],
     };
 
-    let flows = vec![FlowSchema { name: "default".to_string(), color: Some(ColorSpecification::default()) }];
+    let flows = vec![FlowSchema { name: "default".to_string(), description: None, color: Some(ColorSpecification::default()) }];
     page.auto_flow(flows, vec![], true, None);
 
     assert_eq!(page.careas[0].flow, Some("default".to_string()));
@@ -834,8 +834,8 @@ fn test_auto_layout_merging() {
     };
 
     let flows = vec![
-        FlowSchema { name: "F1".to_string(), color: Some(ColorSpecification::default()) },
-        FlowSchema { name: "F2".to_string(), color: Some(ColorSpecification::default()) },
+        FlowSchema { name: "F1".to_string(), description: None, color: Some(ColorSpecification::default()) },
+        FlowSchema { name: "F2".to_string(), description: None, color: Some(ColorSpecification::default()) },
     ];
     page.auto_flow(flows, vec![], true, None);
 
@@ -892,7 +892,7 @@ fn test_auto_layout_consecutive_layout_grouping() {
         unknowns: vec![],
     };
 
-    let flows = vec![FlowSchema { name: "F1".to_string(), color: Some(ColorSpecification::default()) }];
+    let flows = vec![FlowSchema { name: "F1".to_string(), description: None, color: Some(ColorSpecification::default()) }];
     page.auto_flow(flows, vec![], true, None);
 
     // Result should be 3 careas because L1 is interrupted by L2
@@ -941,8 +941,8 @@ fn test_auto_flow_carea_selection() {
     };
 
     let flows = vec![
-        FlowSchema { name: "F1".to_string(), color: Some(ColorSpecification::default()) },
-        FlowSchema { name: "F2".to_string(), color: Some(ColorSpecification::default()) },
+        FlowSchema { name: "F1".to_string(), description: None, color: Some(ColorSpecification::default()) },
+        FlowSchema { name: "F2".to_string(), description: None, color: Some(ColorSpecification::default()) },
     ];
     
     // Only select c1 and c3. c2 should act as a barrier and NOT be merged.
@@ -1405,9 +1405,10 @@ fn y_gap_to_is_negative_when_the_boxes_overlap_vertically() {
 
 /// What a merge keeps and what it throws away.
 ///
-/// The MCP `assign_layouts` tool refuses a merge that would discard a layout or a flow
-/// somebody chose, and those rules are only correct as long as this is what happens. If
-/// this test ever has to change, that refusal has to be revisited with it.
+/// The MCP `assign_layouts` and `assign_flows` tools refuse a merge that would discard a
+/// layout or a flow somebody chose -- each guards the name it is not itself setting --
+/// and those rules are only correct as long as this is what happens. If this test ever
+/// has to change, both refusals have to be revisited with it.
 #[test]
 fn test_merge_careas_keeps_only_the_survivors_metadata() {
     let mut page = parse(SAMPLE_3CAREAS, ParserConfig::default()).unwrap();

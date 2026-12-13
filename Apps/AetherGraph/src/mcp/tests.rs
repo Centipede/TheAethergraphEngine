@@ -1265,6 +1265,14 @@ fn layout(name: &str, description: Option<&str>) -> crate::hocr_parser::LayoutSc
     }
 }
 
+fn flow(name: &str, description: Option<&str>) -> crate::hocr_parser::FlowSchema {
+    crate::hocr_parser::FlowSchema {
+        name: name.to_string(),
+        description: description.map(|d| d.to_string()),
+        color: None,
+    }
+}
+
 /// A two-column page, neither column assigned to a layout yet.
 fn two_column_hocr() -> HocrPage {
     hocr_page(vec![
@@ -1282,9 +1290,21 @@ fn scratch_project(
     layouts: Vec<crate::hocr_parser::LayoutSchema>,
     page: &HocrPage,
 ) -> crate::state::AppState {
+    scratch_project_with_flows(scratch, layouts, vec![], page)
+}
+
+/// [`scratch_project`] for the flow tools, which need the project to declare flows as
+/// well. The layout tests outnumber these by a long way, so they keep the short name.
+fn scratch_project_with_flows(
+    scratch: &Scratch,
+    layouts: Vec<crate::hocr_parser::LayoutSchema>,
+    flows: Vec<crate::hocr_parser::FlowSchema>,
+    page: &HocrPage,
+) -> crate::state::AppState {
     let projects_dir = scratch.0.clone();
     let mut proj = project("book", "A Book");
     proj.layouts = layouts;
+    proj.flows = flows;
     storage::write_project(&projects_dir, "book", &proj).unwrap();
 
     let db = PageDb {
@@ -1329,6 +1349,32 @@ fn assign_args(assignments: Vec<super::LayoutAssignment>, reassign: Option<bool>
     }
 }
 
+/// One carea, assigned to a flow on its own.
+fn flow_assignment(carea_id: &str, flow: &str) -> super::FlowAssignment {
+    flow_group(&[carea_id], flow, false)
+}
+
+/// A group of careas sharing a flow, optionally merged into one.
+fn flow_group(carea_ids: &[&str], flow: &str, merge: bool) -> super::FlowAssignment {
+    super::FlowAssignment {
+        carea_ids: carea_ids.iter().map(|id| id.to_string()).collect(),
+        flow: flow.to_string(),
+        merge: Some(merge),
+    }
+}
+
+fn flow_assign_args(
+    assignments: Vec<super::FlowAssignment>,
+    reassign: Option<bool>,
+) -> super::AssignFlowsArgs {
+    super::AssignFlowsArgs {
+        machine_name: "book".to_string(),
+        page: "side-011".to_string(),
+        assignments,
+        reassign,
+    }
+}
+
 /// A two-column page whose left column the recogniser cut in two: the shape a merge is
 /// for. Document order runs down the left column, then the right.
 fn split_column_hocr() -> HocrPage {
@@ -1361,6 +1407,15 @@ fn layouts_on_disk(state: &crate::state::AppState) -> Vec<Option<String>> {
     let page = crate::hocr_parser::parse(&html, crate::hocr_parser::ParserConfig::default())
         .expect("the page we just wrote");
     page.careas.into_iter().map(|c| c.layout).collect()
+}
+
+/// The flow each carea carries, as it stands on disk.
+fn flows_on_disk(state: &crate::state::AppState) -> Vec<Option<String>> {
+    let path = storage::hocr_active_path(&state.projects_dir, "book", "side-011").unwrap();
+    let html = std::fs::read_to_string(path).unwrap();
+    let page = crate::hocr_parser::parse(&html, crate::hocr_parser::ParserConfig::default())
+        .expect("the page we just wrote");
+    page.careas.into_iter().map(|c| c.flow).collect()
 }
 
 #[test]
@@ -2235,6 +2290,557 @@ async fn an_entry_naming_no_careas_is_refused_before_the_page_is_read() {
             vec![
                 assignment("block_1_1", "column1"),
                 group(&[], "column1", false),
+            ],
+            None,
+        )))
+        .await
+        .map(|_| ())
+        .expect_err("an entry about no careas says nothing");
+
+    assert!(err.message.contains("no careas"), "{}", err.message);
+    assert!(!has_been_written(&state));
+}
+
+// ── FLOWS ────────────────────────────────────────────────────────────────────
+
+#[test]
+fn get_project_hands_the_agent_each_flows_description() {
+    let mut proj = project("book", "A Book");
+    proj.flows = vec![
+        flow("main", Some("the body text of the page")),
+        // Clearing the field in the UI leaves "" behind rather than removing the key.
+        flow("notes", Some("   ")),
+        flow("captions", None),
+    ];
+
+    let detail = dto::detail(proj, 1, 1);
+
+    assert_eq!(detail.flows.len(), 3);
+    assert_eq!(detail.flows[0].name, "main");
+    assert_eq!(
+        detail.flows[0].description.as_deref(),
+        Some("the body text of the page")
+    );
+    assert_eq!(
+        detail.flows[1].description, None,
+        "a blank description must look the same as none, or the agent treats whitespace \
+         as a description of a reading stream"
+    );
+    assert_eq!(detail.flows[2].description, None);
+}
+
+/// The TOML field-order guard.
+///
+/// `color` serialises as a sub-table inside `[[flows]]` and `[[layouts]]`, and TOML
+/// rejects a plain value written after a table, so a description declared below `color`
+/// would make `project.toml` unwritable. This test is what catches that, and it is the
+/// reason for the ordering comments on both schemas.
+#[test]
+fn flow_and_layout_descriptions_survive_a_round_trip_through_project_toml() {
+    let scratch = Scratch::new("toml-round-trip");
+    let projects_dir = scratch.0.clone();
+    let mut proj = project("book", "A Book");
+    proj.flows = vec![
+        flow("main", Some("the body text")),
+        flow("notes", None),
+    ];
+    proj.layouts = vec![layout("column1", Some("the left column"))];
+    // A colour on at least one of each, since it is the sub-table that forces the order.
+    proj.flows[0].color = Some(crate::hocr_parser::ColorSpecification::default());
+    proj.layouts[0].color = Some(crate::hocr_parser::ColorSpecification::default());
+
+    storage::write_project(&projects_dir, "book", &proj).expect("the project must save");
+    let read_back = storage::read_project(&projects_dir, "book").expect("and load again");
+
+    assert_eq!(
+        read_back.flows[0].description.as_deref(),
+        Some("the body text")
+    );
+    assert_eq!(read_back.flows[1].description, None);
+    assert_eq!(
+        read_back.layouts[0].description.as_deref(),
+        Some("the left column")
+    );
+}
+
+#[tokio::test]
+async fn assigning_flows_writes_them_onto_the_careas() {
+    let scratch = Scratch::new("assign-flow");
+    let state = scratch_project_with_flows(
+        &scratch,
+        vec![],
+        vec![flow("main", Some("body text")), flow("notes", Some("footnotes"))],
+        &two_column_hocr(),
+    );
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let result = mcp
+        .assign_flows(Parameters(flow_assign_args(
+            vec![
+                flow_assignment("block_1_1", "main"),
+                flow_assignment("block_1_2", "notes"),
+            ],
+            None,
+        )))
+        .await
+        .expect("both careas match a flow")
+        .0;
+
+    assert!(result.changed);
+    assert_eq!(result.assigned.len(), 2);
+    assert!(result.skipped.is_empty());
+    assert!(
+        result.unassigned_carea_ids.is_empty(),
+        "a page with every carea assigned is finished"
+    );
+    assert_eq!(result.name, "11", "talk to the user in printed page numbers");
+    assert_eq!(
+        flows_on_disk(&state),
+        vec![Some("main".to_string()), Some("notes".to_string())]
+    );
+}
+
+#[tokio::test]
+async fn a_project_with_no_flows_refuses_rather_than_inventing_one() {
+    let scratch = Scratch::new("no-flows");
+    let state = scratch_project_with_flows(&scratch, vec![], vec![], &two_column_hocr());
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let err = mcp
+        .assign_flows(Parameters(flow_assign_args(
+            vec![flow_assignment("block_1_1", "main")],
+            None,
+        )))
+        .await
+        .map(|_| ())
+        .expect_err("there is nothing to assign to");
+
+    let message = err.message.to_string();
+    assert!(
+        message.contains("Overview"),
+        "point the agent at where the user sets them up: {message}"
+    );
+    assert!(!has_been_written(&state));
+}
+
+#[tokio::test]
+async fn an_unknown_flow_name_refuses_the_whole_call() {
+    let scratch = Scratch::new("bad-flow");
+    let state = scratch_project_with_flows(
+        &scratch,
+        vec![],
+        vec![flow("main", Some("body text"))],
+        &two_column_hocr(),
+    );
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let err = mcp
+        .assign_flows(Parameters(flow_assign_args(
+            vec![
+                flow_assignment("block_1_1", "main"),
+                flow_assignment("block_1_2", "sidebar"),
+            ],
+            None,
+        )))
+        .await
+        .map(|_| ())
+        .expect_err("'sidebar' is not one of the user's flows");
+
+    let message = err.message.to_string();
+    assert!(message.contains("sidebar"), "{message}");
+    assert!(
+        message.contains("main"),
+        "list what the flows actually are: {message}"
+    );
+    assert!(
+        !has_been_written(&state),
+        "the good entry must not have been applied either"
+    );
+}
+
+#[tokio::test]
+async fn a_carea_named_twice_in_flow_assignments_is_refused() {
+    let scratch = Scratch::new("flow-twice");
+    let state = scratch_project_with_flows(
+        &scratch,
+        vec![],
+        vec![flow("main", Some("body")), flow("notes", Some("footnotes"))],
+        &two_column_hocr(),
+    );
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let err = mcp
+        .assign_flows(Parameters(flow_assign_args(
+            vec![
+                flow_assignment("block_1_1", "main"),
+                flow_assignment("block_1_1", "notes"),
+            ],
+            None,
+        )))
+        .await
+        .map(|_| ())
+        .expect_err("which flow was meant is unclear");
+
+    assert!(err.message.contains("twice"), "{}", err.message);
+    assert!(!has_been_written(&state));
+}
+
+#[tokio::test]
+async fn an_existing_flow_is_left_alone_by_default() {
+    // The user assigns flows by hand with the (W) tool, so the default must not be able
+    // to undo their work.
+    let scratch = Scratch::new("keep-flow");
+    let mut page = two_column_hocr();
+    page.careas[0].flow = Some("notes".to_string());
+    let state = scratch_project_with_flows(
+        &scratch,
+        vec![],
+        vec![flow("main", Some("body")), flow("notes", Some("footnotes"))],
+        &page,
+    );
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let result = mcp
+        .assign_flows(Parameters(flow_assign_args(
+            vec![flow_assignment("block_1_1", "main")],
+            None,
+        )))
+        .await
+        .expect("a clash with an existing flow is reported, not refused")
+        .0;
+
+    assert!(!result.changed, "nothing may be written");
+    assert!(result.assigned.is_empty());
+    assert_eq!(result.skipped.len(), 1);
+    assert_eq!(result.skipped[0].carea_id, "block_1_1");
+    assert_eq!(result.skipped[0].kept, "notes");
+    assert_eq!(result.skipped[0].requested.as_deref(), Some("main"));
+    assert_eq!(
+        flows_on_disk(&state)[0],
+        Some("notes".to_string()),
+        "the user's own assignment must survive the run"
+    );
+}
+
+#[tokio::test]
+async fn reassign_overwrites_an_existing_flow() {
+    let scratch = Scratch::new("reassign-flow");
+    let mut page = two_column_hocr();
+    page.careas[0].flow = Some("notes".to_string());
+    let state = scratch_project_with_flows(
+        &scratch,
+        vec![],
+        vec![flow("main", Some("body")), flow("notes", Some("footnotes"))],
+        &page,
+    );
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let result = mcp
+        .assign_flows(Parameters(flow_assign_args(
+            vec![flow_assignment("block_1_1", "main")],
+            Some(true),
+        )))
+        .await
+        .expect("the user has authorised the overwrite")
+        .0;
+
+    assert!(result.changed);
+    assert!(result.skipped.is_empty());
+    assert_eq!(flows_on_disk(&state)[0], Some("main".to_string()));
+}
+
+#[tokio::test]
+async fn a_carea_left_undecided_comes_back_named_as_having_no_flow() {
+    let scratch = Scratch::new("partial-flow");
+    let state = scratch_project_with_flows(
+        &scratch,
+        vec![],
+        vec![flow("main", Some("body text"))],
+        &two_column_hocr(),
+    );
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let result = mcp
+        .assign_flows(Parameters(flow_assign_args(
+            vec![flow_assignment("block_1_1", "main")],
+            None,
+        )))
+        .await
+        .expect("assigning one carea is allowed")
+        .0;
+
+    assert!(result.changed);
+    assert_eq!(result.unassigned_carea_ids, vec!["block_1_2"]);
+    assert!(
+        result.warnings.iter().any(|w| w.contains("not finished")),
+        "the agent must be told the page is not done: {:?}",
+        result.warnings
+    );
+}
+
+#[tokio::test]
+async fn re_running_the_same_flow_assignment_writes_nothing() {
+    let scratch = Scratch::new("flow-rerun");
+    let state = scratch_project_with_flows(
+        &scratch,
+        vec![],
+        vec![flow("main", Some("body")), flow("notes", Some("footnotes"))],
+        &two_column_hocr(),
+    );
+    let mcp = super::AetherGraphMcp::new(state.clone());
+    let args = || {
+        flow_assign_args(
+            vec![
+                flow_assignment("block_1_1", "main"),
+                flow_assignment("block_1_2", "notes"),
+            ],
+            None,
+        )
+    };
+
+    mcp.assign_flows(Parameters(args())).await.expect("first run").0;
+    let second = mcp
+        .assign_flows(Parameters(args()))
+        .await
+        .expect("a page that is already right")
+        .0;
+
+    assert!(!second.changed);
+    assert!(
+        second.assigned.is_empty() && second.skipped.is_empty(),
+        "asking for the flow a carea already has is neither a change nor a conflict: \
+         assigned {:?}, skipped {:?}",
+        second.assigned.len(),
+        second.skipped.len()
+    );
+    assert!(
+        second.warnings.iter().any(|w| w.contains("not written")),
+        "warnings: {:?}",
+        second.warnings
+    );
+}
+
+#[tokio::test]
+async fn merging_a_split_stretch_leaves_one_carea_carrying_the_flow() {
+    let scratch = Scratch::new("flow-merge");
+    let state = scratch_project_with_flows(
+        &scratch,
+        vec![],
+        vec![flow("main", Some("body")), flow("notes", Some("footnotes"))],
+        &split_column_hocr(),
+    );
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let result = mcp
+        .assign_flows(Parameters(flow_assign_args(
+            vec![
+                flow_group(&["block_1_1", "block_1_2"], "main", true),
+                flow_assignment("block_1_3", "notes"),
+            ],
+            None,
+        )))
+        .await
+        .expect("the two left-column careas are consecutive")
+        .0;
+
+    assert_eq!(result.merged.len(), 1);
+    assert_eq!(result.merged[0].carea_id, "block_1_1");
+    assert_eq!(result.merged[0].merged_from, vec!["block_1_2"]);
+    assert_eq!(result.merged[0].flow.as_deref(), Some("main"));
+    assert_eq!(careas_on_disk(&state), vec!["block_1_1", "block_1_3"]);
+    assert_eq!(
+        flows_on_disk(&state),
+        vec![Some("main".to_string()), Some("notes".to_string())]
+    );
+    assert!(
+        result.warnings.iter().any(|w| w.contains("stale")),
+        "the consumed ids must be declared stale: {:?}",
+        result.warnings
+    );
+}
+
+#[tokio::test]
+async fn a_flow_group_that_is_not_consecutive_refuses_and_names_what_is_between() {
+    let scratch = Scratch::new("flow-merge-gap");
+    let state = scratch_project_with_flows(
+        &scratch,
+        vec![],
+        vec![flow("main", Some("body"))],
+        &split_column_hocr(),
+    );
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let err = mcp
+        .assign_flows(Parameters(flow_assign_args(
+            vec![flow_group(&["block_1_1", "block_1_3"], "main", true)],
+            None,
+        )))
+        .await
+        .map(|_| ())
+        .expect_err("block_1_2 sits between them");
+
+    let message = err.message.to_string();
+    assert!(message.contains("consecutive"), "must say why: {message}");
+    assert!(
+        message.contains("block_1_2"),
+        "must name what is in the way, which is what lets an agent correct itself: \
+         {message}"
+    );
+    assert!(!has_been_written(&state), "a refused call writes nothing");
+}
+
+#[tokio::test]
+async fn members_in_different_layouts_refuse_the_flow_merge_unless_reassign_is_passed() {
+    // The mirror of the layout tool's flow guard. A merge keeps only the first carea's
+    // id, flow and layout, so the name this tool is NOT setting is the one at risk.
+    let scratch = Scratch::new("flow-merge-layouts");
+    let mut page = split_column_hocr();
+    page.careas[0].layout = Some("column1".to_string());
+    page.careas[1].layout = Some("left_margin".to_string());
+    let state = scratch_project_with_flows(
+        &scratch,
+        vec![
+            layout("column1", Some("left column")),
+            layout("left_margin", Some("marginal notes")),
+        ],
+        vec![flow("main", Some("body"))],
+        &page,
+    );
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let err = mcp
+        .assign_flows(Parameters(flow_assign_args(
+            vec![flow_group(&["block_1_1", "block_1_2"], "main", true)],
+            None,
+        )))
+        .await
+        .map(|_| ())
+        .expect_err("two areas of the page are not one stretch of one stream");
+
+    let message = err.message.to_string();
+    assert!(
+        message.contains("left_margin"),
+        "name the layouts at stake: {message}"
+    );
+    assert!(!has_been_written(&state));
+
+    let result = mcp
+        .assign_flows(Parameters(flow_assign_args(
+            vec![flow_group(&["block_1_1", "block_1_2"], "main", true)],
+            Some(true),
+        )))
+        .await
+        .expect("reassign authorises it")
+        .0;
+
+    // The survivor keeps `column1`; `left_margin` is gone and has to be said out loud.
+    assert_eq!(result.merged[0].dropped_layouts, vec!["left_margin"]);
+    assert!(
+        result.warnings.iter().any(|w| w.contains("left_margin")),
+        "warnings: {:?}",
+        result.warnings
+    );
+}
+
+#[tokio::test]
+async fn a_flow_merge_of_careas_in_different_flows_is_refused_by_default() {
+    let scratch = Scratch::new("flow-merge-clash");
+    let mut page = split_column_hocr();
+    page.careas[1].flow = Some("notes".to_string());
+    let state = scratch_project_with_flows(
+        &scratch,
+        vec![],
+        vec![flow("main", Some("body")), flow("notes", Some("footnotes"))],
+        &page,
+    );
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let err = mcp
+        .assign_flows(Parameters(flow_assign_args(
+            vec![flow_group(&["block_1_1", "block_1_2"], "main", true)],
+            None,
+        )))
+        .await
+        .map(|_| ())
+        .expect_err("merging would discard the flow somebody chose");
+
+    let message = err.message.to_string();
+    assert!(message.contains("notes"), "name what is at risk: {message}");
+    assert!(!has_been_written(&state));
+}
+
+#[tokio::test]
+async fn a_flow_group_without_merge_assigns_the_flow_to_every_carea_in_it() {
+    let scratch = Scratch::new("flow-group-no-merge");
+    let state = scratch_project_with_flows(
+        &scratch,
+        vec![],
+        vec![flow("main", Some("body"))],
+        &split_column_hocr(),
+    );
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let result = mcp
+        .assign_flows(Parameters(flow_assign_args(
+            vec![flow_group(&["block_1_1", "block_1_2"], "main", false)],
+            None,
+        )))
+        .await
+        .expect("assigning several careas at once is not a merge")
+        .0;
+
+    assert!(result.merged.is_empty());
+    assert_eq!(result.assigned.len(), 2);
+    assert_eq!(
+        careas_on_disk(&state),
+        vec!["block_1_1", "block_1_2", "block_1_3"],
+        "nothing was merged"
+    );
+}
+
+#[tokio::test]
+async fn an_empty_flow_name_clears_the_assignment() {
+    let scratch = Scratch::new("flow-clear");
+    let mut page = two_column_hocr();
+    page.careas[0].flow = Some("notes".to_string());
+    let state = scratch_project_with_flows(
+        &scratch,
+        vec![],
+        vec![flow("main", Some("body")), flow("notes", Some("footnotes"))],
+        &page,
+    );
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let result = mcp
+        .assign_flows(Parameters(flow_assign_args(
+            vec![flow_assignment("block_1_1", "")],
+            Some(true),
+        )))
+        .await
+        .expect("the empty string means 'no flow'")
+        .0;
+
+    assert!(result.changed);
+    assert_eq!(result.assigned[0].flow, None);
+    assert_eq!(flows_on_disk(&state)[0], None);
+}
+
+#[tokio::test]
+async fn a_flow_entry_naming_no_careas_is_refused_before_the_page_is_read() {
+    let scratch = Scratch::new("flow-empty-group");
+    let state = scratch_project_with_flows(
+        &scratch,
+        vec![],
+        vec![flow("main", Some("body"))],
+        &split_column_hocr(),
+    );
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let err = mcp
+        .assign_flows(Parameters(flow_assign_args(
+            vec![
+                flow_assignment("block_1_1", "main"),
+                flow_group(&[], "main", false),
             ],
             None,
         )))

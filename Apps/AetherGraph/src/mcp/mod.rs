@@ -253,6 +253,48 @@ pub struct AssignLayoutsArgs {
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct FlowAssignment {
+    /// The careas this entry is about, by id, as `get_page` reported them
+    /// (`block_1_1`). With `merge` left off this is simply the careas that share a flow,
+    /// each assigned on its own. With `merge` true it is ONE group that becomes ONE
+    /// carea.
+    pub carea_ids: Vec<String>,
+    /// The name of one of the project's flows, spelled exactly as `get_project` gave it.
+    /// The empty string means "no flow", which clears an assignment.
+    pub flow: String,
+    /// Merge these careas into a single carea, which then carries the flow. This is how
+    /// to consolidate a run of careas the recogniser cut out of one stretch of a single
+    /// stream, such as a footnote block broken into several boxes.
+    ///
+    /// The careas must be consecutive in document order; `get_page`'s `carea_clusters`
+    /// says whether they are. A merge cannot be undone except by restoring the whole
+    /// page from its OCR output, so pass true only for careas that plainly belong
+    /// together, and tell the user what you are about to merge before you do it.
+    pub merge: Option<bool>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct AssignFlowsArgs {
+    /// The project's `machine_name`.
+    pub machine_name: String,
+    /// The page to assign, by stem or printed name.
+    pub page: String,
+    /// What the careas on the page belong to, one entry per group. Pass every carea you
+    /// have decided about in one call: a page's flows are a single decision, and the
+    /// result then tells you which careas you left undecided.
+    pub assignments: Vec<FlowAssignment>,
+    /// Whether careas that already have a flow may be changed. Defaults to false, which
+    /// leaves every such carea exactly as it is and reports it as skipped.
+    ///
+    /// Only pass true when the user has said so. "Find the careas without flows and
+    /// assign them one" is the default; "assign flows to all careas, including the ones
+    /// that already have one" is the only kind of request that warrants true. The user
+    /// assigns flows by hand as well, and a run that overwrites their work quietly is
+    /// worse than one that does too little.
+    pub reassign: Option<bool>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 pub struct FocusArgs {
     /// The project's `machine_name`.
     pub machine_name: String,
@@ -1605,6 +1647,375 @@ impl AetherGraphMcp {
     }
 
     #[tool(
+        description = "Assign the project's named flows to the careas of ONE page, and \
+                       optionally merge careas as you go. A flow is a reading stream \
+                       through the book -- body text, footnotes, callouts, captions -- \
+                       named by the user, who describes each one in prose that \
+                       get_project returns. Unlike a layout, a flow is not decided from \
+                       where a carea sits: it is decided from what the text in it IS. \
+                       get_page gives you that evidence, since each carea comes back \
+                       with its blocks, their kind and their text, and get_block_image \
+                       shows you how a stretch is set when the words alone do not \
+                       settle it. Match those against the descriptions and pass every \
+                       carea you have decided about in one call. \
+                       One entry is one group: `carea_ids` plus the flow they belong to. \
+                       With `merge` true the group is merged into a single carea which \
+                       then carries the flow -- that is how to consolidate a run of \
+                       careas the recogniser cut out of one stretch of a single stream. \
+                       Without `merge`, each carea in the group simply gets the flow. \
+                       `carea_clusters` in get_page is the geometric evidence for \
+                       merging, as it is for layouts, but a shared column is not on its \
+                       own a reason to merge for a flow: two careas in the same column \
+                       can be body text and a footnote. Only merge when the careas are \
+                       one stretch of one stream AND the user has asked for careas to be \
+                       consolidated, and say which ones you are about to merge first: a \
+                       merge is undone only by restoring the whole page from its OCR \
+                       output. A group that is not contiguous in document order cannot \
+                       be merged, and this tool then refuses the WHOLE call and names \
+                       the careas in the way. A merge keeps only the first carea's id, \
+                       flow and layout, so it also refuses a group whose careas carry a \
+                       different flow, or different layouts, unless you pass reassign \
+                       true. CAREAS THAT ALREADY HAVE A FLOW ARE LEFT ALONE unless you \
+                       pass reassign true, which you should only do if the user has \
+                       asked for existing assignments to be changed: they assign flows \
+                       by hand too, and this tool must not quietly undo that. The result \
+                       lists the careas still without a flow; the page is only finished \
+                       when that list is empty. Do not guess at a carea no flow \
+                       describes -- either the user has not described the stream it \
+                       belongs to, in which case ask them to, or the scan is at fault \
+                       with one box holding two streams at once, in which case stop, \
+                       show the user the page with set_focus in edit mode, and ask them \
+                       to rework it. This tool writes the page's edited hOCR, so \
+                       has_edits reads true for that page from then on."
+    )]
+    async fn assign_flows(
+        &self,
+        Parameters(args): Parameters<AssignFlowsArgs>,
+    ) -> Result<Json<dto::AssignFlowsResult>, McpError> {
+        // Nothing below writes to disk until the single `persist` at the end, so every
+        // `?` on the way there leaves the page exactly as it was. That is what makes a
+        // refused call cost nothing; do not move the write inside a loop.
+        if args.assignments.is_empty() {
+            return Err(McpError::invalid_params(
+                "No assignments given. Pass one entry per group of careas you have \
+                 decided about."
+                    .to_string(),
+                None,
+            ));
+        }
+
+        let project = self.project(&args.machine_name)?;
+        if project.flows.is_empty() {
+            return Err(McpError::invalid_params(
+                format!(
+                    "Project '{}' declares no flows, so there is nothing to assign \
+                     careas to. Flows are the user's own naming system for the reading \
+                     streams of their book; ask them to set them up in the project \
+                     Overview, with a description of each, before assigning any.",
+                    args.machine_name
+                ),
+                None,
+            ));
+        }
+        let known: Vec<&str> = project.flows.iter().map(|f| f.name.as_str()).collect();
+
+        // Validate everything that needs no page first, cheapest and most likely wrong
+        // first, so a single bad entry cannot leave half a page assigned.
+        let mut seen: Vec<&str> = Vec::new();
+        for (position, a) in args.assignments.iter().enumerate() {
+            if a.carea_ids.is_empty() {
+                return Err(McpError::invalid_params(
+                    format!(
+                        "Assignment {} names no careas. Each entry is one group: give at \
+                         least one carea_id. Nothing was changed.",
+                        position + 1
+                    ),
+                    None,
+                ));
+            }
+            let wanted = a.flow.trim();
+            if !wanted.is_empty() && !known.contains(&wanted) {
+                return Err(McpError::invalid_params(
+                    format!(
+                        "'{}' is not a flow in this project, and nothing was changed. \
+                         The flows are: {}. The names are the user's own and cannot be \
+                         invented; if none of them describes this carea, say so rather \
+                         than inventing one.",
+                        a.flow,
+                        known.join(", ")
+                    ),
+                    None,
+                ));
+            }
+            for id in &a.carea_ids {
+                if seen.contains(&id.as_str()) {
+                    return Err(McpError::invalid_params(
+                        format!(
+                            "Carea '{id}' appears twice in assignments, so it is unclear \
+                             which flow you meant. Nothing was changed."
+                        ),
+                        None,
+                    ));
+                }
+                seen.push(id.as_str());
+            }
+        }
+
+        let (page_ref, _page) = self.resolve(&args.machine_name, &args.page)?;
+
+        // Move the user's view first, so they watch the page change. Assist is the mode
+        // built for flow work across pages. A view that will not move is no reason to
+        // refuse the edit.
+        let _ = self.focus_on(&args.machine_name, &page_ref.stem, "assist");
+
+        let mut parsed = self.parse_page(&args.machine_name, &page_ref.stem)?;
+        let reassign = args.reassign.unwrap_or(false);
+
+        // Every id has to resolve before anything moves, since one stale id in the last
+        // entry would otherwise be found only after the earlier ones had been merged.
+        for a in &args.assignments {
+            for id in &a.carea_ids {
+                hocr_edit::resolve_carea(&parsed, id).map_err(|e| {
+                    McpError::invalid_params(
+                        format!(
+                            "{e} Nothing was changed. Carea ids come from get_page for \
+                             this page; they change when careas are merged or split."
+                        ),
+                        None,
+                    )
+                })?;
+            }
+        }
+
+        // Then check every merge, all against the original page. That is sound even
+        // though a merge shifts what follows it: the groups are disjoint, so if a member
+        // of one group sat between two members of another, that other group was already
+        // broken and is refused here too.
+        for a in &args.assignments {
+            if !flow_merges(a) {
+                continue;
+            }
+            hocr_edit::check_careas_consecutive(&parsed, &a.carea_ids)
+                .map_err(|e| McpError::invalid_params(format!("{e} Nothing was changed."), None))?;
+
+            // A merge keeps only the first carea's id, flow and layout and drops the
+            // rest without a word, so refuse before it happens when that would lose
+            // something somebody chose. The user assigns flows by hand too.
+            let wanted = flow_of(a);
+            for id in &a.carea_ids {
+                let index = hocr_edit::resolve_carea(&parsed, id)
+                    .map_err(|e| McpError::internal_error(e, None))?;
+                let current = non_empty(parsed.careas[index].flow.clone());
+                if let Some(kept) = current {
+                    if Some(&kept) != wanted.as_ref() && !reassign {
+                        return Err(McpError::invalid_params(
+                            format!(
+                                "Carea '{id}' already has the flow '{kept}', and merging \
+                                 it into this group would discard that. Nothing was \
+                                 changed. Somebody chose it, quite possibly the user by \
+                                 hand -- ask before calling again with reassign true, or \
+                                 leave this carea out of the group."
+                            ),
+                            None,
+                        ));
+                    }
+                }
+            }
+
+            let mut layouts: Vec<String> = Vec::new();
+            for id in &a.carea_ids {
+                let index = hocr_edit::resolve_carea(&parsed, id)
+                    .map_err(|e| McpError::internal_error(e, None))?;
+                if let Some(layout) = non_empty(parsed.careas[index].layout.clone()) {
+                    if !layouts.contains(&layout) {
+                        layouts.push(layout);
+                    }
+                }
+            }
+            if layouts.len() > 1 && !reassign {
+                return Err(McpError::invalid_params(
+                    format!(
+                        "The careas {:?} belong to different layouts ({}), and a merge \
+                         would keep only the first. Nothing was changed. Careas in \
+                         different areas of the page are usually not one stretch of one \
+                         stream; if they really are, call again with reassign true and \
+                         set the layout afterwards.",
+                        a.carea_ids,
+                        layouts.join(", ")
+                    ),
+                    None,
+                ));
+            }
+        }
+
+        let mut assigned: Vec<dto::AssignedFlow> = Vec::new();
+        let mut skipped: Vec<dto::SkippedFlow> = Vec::new();
+        let mut merged: Vec<dto::MergedCareasForFlow> = Vec::new();
+        let mut lost_unknowns: Vec<String> = Vec::new();
+
+        for a in &args.assignments {
+            let wanted = flow_of(a);
+
+            if flow_merges(a) {
+                // What the merge is about to discard, read before it happens.
+                let mut before: Vec<(String, Option<String>, Option<String>, usize)> =
+                    Vec::with_capacity(a.carea_ids.len());
+                for id in &a.carea_ids {
+                    let index = hocr_edit::resolve_carea(&parsed, id)
+                        .map_err(|e| McpError::internal_error(e, None))?;
+                    let carea = &parsed.careas[index];
+                    before.push((
+                        carea.id.clone(),
+                        non_empty(carea.flow.clone()),
+                        non_empty(carea.layout.clone()),
+                        carea.unknowns.len(),
+                    ));
+                }
+
+                let survivor = hocr_edit::merge_and_reflow(&mut parsed, &a.carea_ids, wanted.clone())
+                    .map_err(|e| McpError::invalid_params(e, None))?;
+
+                let gone: Vec<&(String, Option<String>, Option<String>, usize)> =
+                    before.iter().filter(|(id, ..)| *id != survivor).collect();
+
+                lost_unknowns.extend(
+                    gone.iter()
+                        .filter(|(_, _, _, unknowns)| *unknowns > 0)
+                        .map(|(id, ..)| id.clone()),
+                );
+
+                merged.push(dto::MergedCareasForFlow {
+                    carea_id: survivor,
+                    merged_from: gone.iter().map(|(id, ..)| id.clone()).collect(),
+                    flow: wanted.clone(),
+                    dropped_flows: gone
+                        .iter()
+                        .filter_map(|(_, flow, _, _)| flow.clone())
+                        .filter(|flow| Some(flow) != wanted.as_ref())
+                        .collect(),
+                    dropped_layouts: gone
+                        .iter()
+                        .filter_map(|(_, _, layout, _)| layout.clone())
+                        .collect(),
+                });
+                continue;
+            }
+
+            for id in &a.carea_ids {
+                // Resolved here rather than up front because an earlier group's merge
+                // has shifted every index after it. Ids are stable; indices are not.
+                let index = hocr_edit::resolve_carea(&parsed, id)
+                    .map_err(|e| McpError::internal_error(e, None))?;
+                let current = non_empty(parsed.careas[index].flow.clone());
+
+                // Asking for the flow a carea already has is a no-op either way, so it
+                // is neither a change nor a conflict worth reporting. A re-run over a
+                // page that is already right should look quiet, not contested.
+                if current == wanted {
+                    continue;
+                }
+
+                if let Some(kept) = &current {
+                    if !reassign {
+                        skipped.push(dto::SkippedFlow {
+                            carea_id: id.clone(),
+                            kept: kept.clone(),
+                            requested: wanted.clone(),
+                        });
+                        continue;
+                    }
+                }
+
+                parsed.change_carea_flow(index, wanted.clone());
+                assigned.push(dto::AssignedFlow {
+                    carea_id: id.clone(),
+                    flow: wanted.clone(),
+                });
+            }
+        }
+
+        let unassigned_carea_ids: Vec<String> = parsed
+            .careas
+            .iter()
+            .filter(|c| c.flow.as_ref().map_or(true, |f| f.trim().is_empty()))
+            .map(|c| c.id.clone())
+            .collect();
+
+        let mut warnings = Vec::new();
+        if !merged.is_empty() {
+            warnings.push(format!(
+                "{} group(s) of careas were merged into one. The ids of the careas that \
+                 are gone are now stale; call get_page again before acting on this page \
+                 further.",
+                merged.len()
+            ));
+        }
+        let dropped_layouts: Vec<String> = merged
+            .iter()
+            .flat_map(|m| m.dropped_layouts.iter().cloned())
+            .collect();
+        if !dropped_layouts.is_empty() {
+            warnings.push(format!(
+                "The merge discarded the layout(s) {} from careas that no longer exist. \
+                 Tell the user, and check the surviving carea's layout.",
+                dropped_layouts.join(", ")
+            ));
+        }
+        if !lost_unknowns.is_empty() {
+            warnings.push(format!(
+                "Carea(s) {} carried hOCR markup this editor does not understand, and it \
+                 was lost in the merge.",
+                lost_unknowns.join(", ")
+            ));
+        }
+        if !skipped.is_empty() {
+            warnings.push(format!(
+                "{} carea(s) already had a flow and were left as they are. Somebody \
+                 chose those, quite possibly the user by hand. Ask before calling again \
+                 with reassign true.",
+                skipped.len()
+            ));
+        }
+        if !unassigned_carea_ids.is_empty() {
+            warnings.push(format!(
+                "Page '{}' still has carea(s) with no flow: {}. The page is not \
+                 finished. If no flow describes one of them, either the user has not \
+                 described that stream yet or the scan is at fault -- stop here, show \
+                 the user this page in edit mode, and ask them rather than guessing.",
+                page_ref.name,
+                unassigned_carea_ids.join(", ")
+            ));
+        }
+
+        let changed = !assigned.is_empty() || !merged.is_empty();
+        if !changed {
+            warnings.push("Nothing needed changing, so the page was not written.".to_string());
+        } else {
+            parsed.page_id = page_ref.stem.clone();
+            hocr_edit::persist(
+                &parsed,
+                &self.state.projects_dir,
+                &args.machine_name,
+                &page_ref.stem,
+            )
+            .map_err(|e| McpError::internal_error(e, None))?;
+        }
+
+        Ok(Json(dto::AssignFlowsResult {
+            machine_name: args.machine_name.clone(),
+            stem: page_ref.stem.clone(),
+            name: page_ref.name.clone(),
+            assigned,
+            merged,
+            skipped,
+            unassigned_carea_ids,
+            changed,
+            warnings,
+            folio_url: Self::folio_url(&args.machine_name, "assist", &page_ref.stem),
+        }))
+    }
+
+    #[tool(
         description = "Correct what one or more words on a page say. This changes a book: \
                        it writes the page's edited hOCR, so has_edits reads true for that \
                        page from then on. The word keeps its box and its language, so \
@@ -2303,6 +2714,16 @@ fn layout_of(assignment: &LayoutAssignment) -> Option<String> {
     non_empty(Some(assignment.layout.clone()))
 }
 
+/// Whether a flow entry is a merge: asked for, and with something to merge.
+fn flow_merges(assignment: &FlowAssignment) -> bool {
+    assignment.merge.unwrap_or(false) && assignment.carea_ids.len() > 1
+}
+
+/// The flow an entry asks for, where the empty string means "no flow".
+fn flow_of(assignment: &FlowAssignment) -> Option<String> {
+    non_empty(Some(assignment.flow.clone()))
+}
+
 /// A value, unless it is absent or nothing but whitespace.
 ///
 /// Both sides of every layout comparison go through this, so a stored name with a stray
@@ -2446,6 +2867,26 @@ impl ServerHandler for AetherGraphMcp {
                  merged -- where one is not, a heading or a band is usually sitting in \
                  the middle of the column, and the honest answer is two careas both \
                  carrying that layout rather than a reordered page.\n\n\
+                 Assigning flows is the other half of the same page, and a separate \
+                 pass over it. A flow is a reading stream rather than an area: body \
+                 text, footnotes, callouts, captions. get_project returns each flow with \
+                 the user's description of it, and what you match those against is what \
+                 the text IS -- get_page gives each carea's blocks with their kind and \
+                 their text, and get_block_image shows how a stretch is set when the \
+                 words alone do not settle it. A carea's position is weak evidence here: \
+                 body text and a footnote share a column. As with layouts, settle with \
+                 the user first whether careas that already have a flow may be changed, \
+                 and if a flow has no description, or one too vague to tell its stream \
+                 from another's, ask them to write it in the project Overview rather \
+                 than inferring it from the name. Then, for each page: set_focus, \
+                 get_page, and one assign_flows call with every carea you have decided \
+                 about. assign_flows can merge too, but a shared column is not a reason \
+                 to merge for a flow -- only merge careas that are one stretch of one \
+                 stream.\n\n\
+                 Flows and layouts are two passes, not one, and the order matters only \
+                 in that a pass which merged anything leaves every consumed id stale. \
+                 Call get_page again before the second pass over a page you have just \
+                 merged on, rather than reusing the list you already have.\n\n\
                  Correcting OCR text. Call get_page with include_words to get the \
                  word ids, and read the low-confidence words against the scan with \
                  get_block_image before touching any of them. Then send the page's \

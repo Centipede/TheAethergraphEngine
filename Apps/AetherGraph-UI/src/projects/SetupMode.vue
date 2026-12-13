@@ -361,12 +361,21 @@
 
               <h4 class="sub-heading">Flows</h4>
               <ul v-if="project.flows.length > 0" class="schema-list">
-                <li v-for="flow in project.flows" :key="flow.name">
-                  <span
-                    class="color-swatch"
-                    :style="{ backgroundColor: getEffectiveColor(flow.color) }"
-                  ></span>
-                  {{ flow.name }}
+                <li v-for="flow in project.flows" :key="flow.name" class="schema-item">
+                  <div class="schema-item-head">
+                    <span
+                      class="color-swatch"
+                      :style="{ backgroundColor: getEffectiveColor(flow.color) }"
+                    ></span>
+                    {{ flow.name }}
+                  </div>
+                  <p v-if="flow.description?.trim()" class="schema-item-description">
+                    {{ flow.description }}
+                  </p>
+                  <p v-else class="schema-item-description muted">
+                    Not described yet — the agent cannot place CAREAs in this flow
+                    until it is.
+                  </p>
                 </li>
               </ul>
               <p v-else class="muted">No flows defined.</p>
@@ -477,6 +486,12 @@
                       ×
                     </button>
                   </div>
+                  <textarea
+                    v-model="flow.description"
+                    class="schema-description"
+                    rows="2"
+                    placeholder="Which reading stream is this? e.g. the footnotes at the foot of the text block, set smaller than the body and usually separated by a rule."
+                  ></textarea>
                   <div v-if="flow.color" class="color-details">
                     <div class="shift-group">
                       <label>Hue</label>
@@ -638,6 +653,7 @@ function addFlow(): void {
   const base = draft.value.editor_palette.careaOverlayColor;
   draft.value.flows.push({
     name: '',
+    description: '',
     color: {
       base_color: base,
       hue_shift: 0,
@@ -686,6 +702,7 @@ function copyProject(source: Project): Project {
     })),
     flows: source.flows.map(flow => ({
       ...flow,
+      description: flow.description ?? '',
       color: flow.color ? {
         base_color: flow.color.base_color || undefined,
         hue_shift: flow.color.hue_shift || 0,
@@ -999,7 +1016,8 @@ h2 {
   border: 1px solid rgba(0, 0, 0, 0.1);
 }
 
-/* Layouts carry a description, so their rows stack instead of sitting on one line. */
+/* Layouts and flows carry a description, so their rows stack instead of sitting on
+   one line. */
 .schema-list li.schema-item {
   flex-direction: column;
   align-items: stretch;
