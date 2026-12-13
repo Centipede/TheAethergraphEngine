@@ -1,6 +1,7 @@
 export type PanelId =
     | 'page-list'
     | 'section-structure'
+    | 'work-items'
 
     | 'page-strips'
     | 'page-canvas'

@@ -198,6 +198,12 @@
               :class="{ active: panels['section-structure'] }"
               @click="emit('togglePanel', 'section-structure')"
           />
+          <sl-icon-button
+              name="check2-square"
+              :label="openWorkItems ? `Toggle work items (${openWorkItems} to do)` : 'Toggle work items'"
+              :class="{ active: panels['work-items'], 'has-work': openWorkItems > 0 }"
+              @click="emit('togglePanel', 'work-items')"
+          />
 
           <span class="nav-separator" aria-hidden="true"></span>
 
@@ -611,6 +617,13 @@ sl-icon-button::part(base) {
 sl-icon-button.active::part(base) {
   background: var(--color-bg-selected);
   color: var(--color-accent);
+}
+
+/* Work left to do is worth seeing with the panel shut, which is how it will
+   normally sit -- but it is a hint, not a badge: the count is on the Overview
+   link and inside the panel. */
+sl-icon-button.has-work::part(base) {
+  color: var(--sl-color-primary-600);
 }
 
 

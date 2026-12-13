@@ -1,8 +1,8 @@
 # Work Items
 
-**Status December 12th 2026: implemented. The data model, the REST surface, the six MCP
-tools and the project's Work page are in. The left-sidebar `WorkItems` panel is not —
-see "Still to come".**
+**Status December 13th 2026: implemented. The data model, the REST surface, the six MCP
+tools, the project's Work page and the left-sidebar `WorkItems` panel are in. What is
+left is section scope and the stale-id decision — see "Still to come".**
 
 Work items are the AI↔human handover. MCP turned out to work best as a two-handed job:
 the agent sweeps a book, the human fixes what the agent cannot. Before this there was
@@ -212,14 +212,47 @@ functions, unit-tested in `workItems.spec.ts`. The page filter speaks the printe
 page-range specs from `pageRanges.ts` (`i-x, 11-14`, dashed appendix names and all),
 because that is what somebody holding the book has in front of them.
 
+### The WorkItems side panel
+
+`components/WorkItemsPanel.vue` is the third pane of the left sidebar in every page
+workspace, under Pages and Sections, off by default and toggled from the nav bar like
+the others (`PanelId` gained `work-items`). It is a navigator, not a second Work page:
+
+- **Only what it can navigate to.** Page items, and only those whose page the book still
+  holds. A book-scope note points at no page and a stale page cannot be reached, so when
+  those are all there is the empty state says so and links to the Work page, rather than
+  leaving a blank list to be read as "no work". When section workspaces arrive the same component takes a scope and swaps
+  `pageQueue` for the section equivalent; that is the only change it needs.
+- **Clicking a row does both jobs.** It navigates the workspace to that page and opens
+  the row, which is where the body, the element ids, the excerpt, a done tick and a link
+  to the mode the item is worked in (`rescan` → Recognise, the rest → Edit) live. In
+  fourteen rems a row is one line, so the detail has to be somewhere.
+- **Previous/next sit in the sidebar lead**, beside the `Work (n)` label, which is the
+  one part of the panel still on screen when the sidebar is folded shut. They step
+  between *pages* with work, not items: several items on one page are one stop. They
+  walk the whole filtered queue, not the visible rows, so "this page only" narrows the
+  list without disabling the arrows. They do not wrap — an arrow that quietly returns to
+  the front of the book reads as a bug the first time it happens — and the one with
+  nowhere to go is disabled.
+- **Four filters, no text search.** To do / done / all; written by me or by the AI;
+  waiting on me or on the AI; and this page only. Each of the paired chips is a
+  three-way: clicking the one that is lit turns it back off. "By" and "for" are separate
+  questions — *what did the AI leave me* and *what did I ask the AI for* pick out
+  different items, and the second is one I wrote. `WorkFilter` gained `author` for this,
+  and the Work page offers it too.
+- **The filter state does not persist**, though which panels are open does. A panel that
+  reopens filtered down to nothing reads as an empty queue.
+
+The items come from the same `useWorkNotes` context the nav-bar count uses, so opening
+the panel costs no request, and an agent filing items while the panel is open refreshes
+it along with everything else. The pages are passed in by the workspace, which already
+has them.
+
 ## Still to come
 
-1. **The `WorkItems` side panel.** Left sidebar, condensed and filterable, with
-   previous/next arrows that step through the pages that have items — the piece that
-   makes a long queue workable without leaving the editor. The filter and ordering
-   helpers in `utils/workItems.ts` were written to be reused by it unchanged.
-2. **Section scope.** The model and the server take it; the composer offers only book
+1. **Section scope.** The model and the server take it; the composer offers only book
    and page, because there is no section picker yet and a free-text `path_id` field
-   would be a trap.
-3. **Stale ids.** The planner decision described above.
-4. **Section globs** in the filter, for when section scope arrives.
+   would be a trap. The side panel is written to take a scope the day there is a
+   section workspace to show it in.
+2. **Stale ids.** The planner decision described above.
+3. **Section globs** in the filter, for when section scope arrives.

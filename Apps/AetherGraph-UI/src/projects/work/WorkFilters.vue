@@ -24,6 +24,17 @@
       <option value="anyone">Unassigned</option>
     </select>
 
+    <select
+        class="control"
+        :value="model.author"
+        aria-label="Written by"
+        @change="patch({ author: ($event.target as HTMLSelectElement).value as Worker | 'all' })"
+    >
+      <option value="all">Written by anyone</option>
+      <option value="human">Written by me</option>
+      <option value="agent">Written by the AI</option>
+    </select>
+
     <div class="kinds">
       <button
           v-for="meta in WORK_ITEM_KINDS"
@@ -65,7 +76,7 @@
 
 <script setup lang="ts">
 import { computed } from 'vue';
-import type { Audience, WorkItemKind, WorkStatus } from '../../types/worknotes';
+import type { Audience, Worker, WorkItemKind, WorkStatus } from '../../types/worknotes';
 import { WORK_ITEM_KINDS, emptyFilter, type WorkFilter } from '../../utils/workItems';
 
 const props = defineProps<{ model: WorkFilter }>();
@@ -95,6 +106,7 @@ const narrowed = computed(() => {
   return (
       props.model.status !== base.status ||
       props.model.audience !== base.audience ||
+      props.model.author !== base.author ||
       props.model.kinds.length > 0 ||
       props.model.scopes.length > 0 ||
       props.model.pageSpec.trim() !== '' ||

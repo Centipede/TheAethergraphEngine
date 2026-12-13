@@ -11,6 +11,7 @@
 import type { Page } from '../types';
 import type {
     Audience,
+    Worker,
     WorkItem,
     WorkItemKind,
     WorkScope,
@@ -124,6 +125,11 @@ export const AUDIENCE_LABELS: Record<Audience, string> = {
     anyone: 'For anyone',
 };
 
+export const AUTHOR_LABELS: Record<Worker, string> = {
+    human: 'By me',
+    agent: 'By the AI',
+};
+
 /** A scan's stem: `side-011.jpg` -> `side-011`. */
 export function stemOfScan(scan: string): string {
     return scan.replace(/\.[^.]+$/, '');
@@ -138,6 +144,14 @@ export interface WorkFilter {
     scopes: WorkScope[];
     /** `all` keeps every audience. */
     audience: Audience | 'all';
+    /**
+     * Who wrote it. `all` keeps both.
+     *
+     * Worth having beside `audience`: "what did the AI leave me" and "what did
+     * I ask the AI for" are different questions, and the answer to the second
+     * is an item I wrote, addressed to it.
+     */
+    author: Worker | 'all';
     /** Matched against title, body, excerpt, replies and the item's id. */
     text: string;
     /** A printed page-range spec, e.g. `i-x, 11-14`. Empty means every page. */
@@ -150,6 +164,7 @@ export function emptyFilter(): WorkFilter {
         kinds: [],
         scopes: [],
         audience: 'all',
+        author: 'all',
         text: '',
         pageSpec: '',
     };
@@ -175,6 +190,7 @@ export function matchesFilter(item: WorkItem, filter: WorkFilter): boolean {
     if (filter.kinds.length && !filter.kinds.includes(item.kind)) return false;
     if (filter.scopes.length && !filter.scopes.includes(item.target.scope)) return false;
     if (filter.audience !== 'all' && item.audience !== filter.audience) return false;
+    if (filter.author !== 'all' && item.author.by !== filter.author) return false;
 
     const needle = filter.text.trim().toLowerCase();
     if (needle && !matchesText(item, needle)) return false;
@@ -314,4 +330,75 @@ export function formatWhen(iso: string, now: Date = new Date()): string {
  */
 export function folioRouteFor(kind: WorkItemKind): string {
     return kind === 'rescan' ? 'folios-recognise' : 'folios-edit';
+}
+
+/**
+ * An item together with the page it sits on, in book order.
+ *
+ * The side panel is a navigation panel, so an item it lists has to be
+ * somewhere to go. That rules out two things the Work page is happy to show:
+ * items at book scope, which point at no page, and items whose page the book
+ * no longer holds. Neither is an error and neither is hidden -- they are the
+ * Work page's business, not a navigator's.
+ */
+export interface QueueEntry {
+    item: WorkItem;
+    /** The page's index in the page database, which is what navigates. */
+    pageIndex: number;
+}
+
+/**
+ * The page items, in the order the book would be worked.
+ *
+ * Pages ascending, and within a page the same order the Work page uses, so the
+ * panel and the page agree about what "the next one" is.
+ */
+export function pageQueue(items: WorkItem[], pages: Page[]): QueueEntry[] {
+    const indexByStem = new Map(pages.map((page) => [stemOfScan(page.scan), page.index]));
+
+    const out: QueueEntry[] = [];
+    for (const item of sortForDisplay(items, pages)) {
+        if (item.target.scope !== 'page') continue;
+        const stem = item.target.page;
+        if (!stem) continue;
+        const pageIndex = indexByStem.get(stem);
+        if (pageIndex === undefined) continue;
+        out.push({ item, pageIndex });
+    }
+    return out;
+}
+
+/** The distinct pages a queue touches, ascending. One entry per page. */
+export function queuePages(queue: QueueEntry[]): number[] {
+    return [...new Set(queue.map((entry) => entry.pageIndex))].sort((a, b) => a - b);
+}
+
+/**
+ * The next page with work on it, in a given direction.
+ *
+ * Returns null when there is none, which is what disables the arrow. It does
+ * not wrap: an arrow that quietly sends you back to the front of the book
+ * reads as a bug the first time it happens, and the count beside the label
+ * already says whether anything is left.
+ *
+ * From nowhere in particular (`current` null) it answers with the first page
+ * forwards and the last one backwards, so both arrows work before the user has
+ * picked a page.
+ */
+export function stepToPageWithWork(
+    pagesWithWork: number[],
+    current: number | null,
+    delta: 1 | -1,
+): number | null {
+    if (!pagesWithWork.length) return null;
+
+    if (current === null) {
+        return delta === 1 ? pagesWithWork[0] : pagesWithWork[pagesWithWork.length - 1];
+    }
+
+    if (delta === 1) {
+        return pagesWithWork.find((index) => index > current) ?? null;
+    }
+    const before = pagesWithWork.filter((index) => index < current);
+    return before.length ? before[before.length - 1] : null;
 }

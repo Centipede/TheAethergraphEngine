@@ -13,8 +13,11 @@ import {
     matchesFilter,
     openCount,
     openCountFor,
+    pageQueue,
+    queuePages,
     sortForDisplay,
     stemOfScan,
+    stepToPageWithWork,
 } from './workItems';
 
 /** A book whose scans are named after their printed pages, the simple case. */
@@ -140,6 +143,22 @@ describe('matchesFilter', () => {
         expect(matchesFilter(forAgent, { ...emptyFilter(), audience: 'agent' })).toBe(true);
         expect(matchesFilter(forAgent, { ...emptyFilter(), audience: 'human' })).toBe(false);
         expect(matchesFilter(forAgent, { ...emptyFilter(), audience: 'all' })).toBe(true);
+    });
+
+    it('filters by who wrote it, separately from who it waits on', () => {
+        // "What did the AI leave me" and "what did I ask the AI for" are
+        // different questions, and the second one is an item I wrote.
+        const mine = item({ author: { by: 'human', label: null }, audience: 'agent' });
+        const theirs = item({ author: { by: 'agent', label: 'Claude' }, audience: 'human' });
+
+        expect(matchesFilter(mine, { ...emptyFilter(), author: 'human' })).toBe(true);
+        expect(matchesFilter(mine, { ...emptyFilter(), author: 'agent' })).toBe(false);
+        expect(matchesFilter(theirs, { ...emptyFilter(), author: 'agent' })).toBe(true);
+        expect(matchesFilter(theirs, { ...emptyFilter(), author: 'all' })).toBe(true);
+
+        const asked = { ...emptyFilter(), author: 'human' as const, audience: 'agent' as const };
+        expect(matchesFilter(mine, asked)).toBe(true);
+        expect(matchesFilter(theirs, asked)).toBe(false);
     });
 
     it('searches the body, the excerpt, the ids, the replies and the id', () => {
@@ -305,5 +324,71 @@ describe('formatWhen', () => {
 
     it('hands back whatever it was given rather than showing Invalid Date', () => {
         expect(formatWhen('not a timestamp', now)).toBe('not a timestamp');
+    });
+});
+
+
+describe('pageQueue', () => {
+    it('keeps only what a navigator can actually go to', () => {
+        // Book scope points at no page, and a page the book no longer holds
+        // cannot be navigated to. Both still show on the Work page.
+        const items = [
+            item({ title: 'Book note' }),
+            onPage('ii'),
+            onPage('deleted'),
+            item({ target: { scope: 'section', page: null, section: 'ch-1', element_ids: [] } }),
+        ];
+
+        expect(pageQueue(items, mixed).map((entry) => entry.item.target.page))
+            .toEqual(['side-ii']);
+    });
+
+    it('walks the book in order and carries the page index to navigate with', () => {
+        const queue = pageQueue([onPage('2'), onPage('i'), onPage('iv')], mixed);
+
+        expect(queue.map((entry) => entry.pageIndex)).toEqual([0, 3, 6]);
+    });
+
+    it('agrees with the Work page about the order within one page', () => {
+        const older = onPage('ii', { created_at: '2026-12-01T09:00:00Z' });
+        const newer = onPage('ii', { created_at: '2026-12-12T09:00:00Z' });
+
+        expect(pageQueue([older, newer], mixed).map((entry) => entry.item.id))
+            .toEqual(sortForDisplay([older, newer], mixed).map((i) => i.id));
+    });
+
+    it('collapses several items on one page to a single stop', () => {
+        const queue = pageQueue([onPage('ii'), onPage('ii'), onPage('2')], mixed);
+
+        expect(queuePages(queue)).toEqual([1, 6]);
+    });
+});
+
+describe('stepToPageWithWork', () => {
+    const stops = [1, 5, 9];
+
+    it('finds the next and the previous stop from where you stand', () => {
+        expect(stepToPageWithWork(stops, 1, 1)).toBe(5);
+        expect(stepToPageWithWork(stops, 5, -1)).toBe(1);
+    });
+
+    it('steps from a page with no work of its own', () => {
+        expect(stepToPageWithWork(stops, 3, 1)).toBe(5);
+        expect(stepToPageWithWork(stops, 3, -1)).toBe(1);
+    });
+
+    it('stops at the ends rather than wrapping round the book', () => {
+        expect(stepToPageWithWork(stops, 9, 1)).toBeNull();
+        expect(stepToPageWithWork(stops, 1, -1)).toBeNull();
+    });
+
+    it('works before the user has picked a page at all', () => {
+        expect(stepToPageWithWork(stops, null, 1)).toBe(1);
+        expect(stepToPageWithWork(stops, null, -1)).toBe(9);
+    });
+
+    it('has nowhere to go when there is no work', () => {
+        expect(stepToPageWithWork([], null, 1)).toBeNull();
+        expect(stepToPageWithWork([], 3, -1)).toBeNull();
     });
 });

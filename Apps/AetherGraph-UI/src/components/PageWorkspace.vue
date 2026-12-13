@@ -72,6 +72,41 @@
       >
         <StructureOutline :structure="structure" :pages="pages"/>
       </div>
+
+      <div class="sidebar-lead">
+        <div class="sidebar-lead-label" @click="togglePanel('work-items')">
+          Work ({{ workItemsPanelRef?.count ?? 0 }})
+        </div>
+        <div style="flex: 0"></div>
+
+        <!-- Stepping through the pages with work on them is the point of the
+             panel, so the arrows sit in the lead, where they are still
+             reachable with the sidebar folded shut. -->
+        <sl-icon-button
+            name="chevron-left"
+            label="Previous page with work"
+            :disabled="!workItemsPanelRef?.hasPrev"
+            @click="workItemsPanelRef?.step(-1)"
+        ></sl-icon-button>
+        <sl-icon-button
+            name="chevron-right"
+            label="Next page with work"
+            :disabled="!workItemsPanelRef?.hasNext"
+            @click="workItemsPanelRef?.step(1)"
+        ></sl-icon-button>
+      </div>
+      <div
+          class="workspace-work-items-pane"
+          :class="{ 'workspace-pane-hidden': !isPanelVisible('work-items') }"
+      >
+        <WorkItemsPanel
+            ref="workItemsPanelRef"
+            :machine-name="machineName"
+            :pages="pages"
+            :current-page-index="currentPageIndex"
+            @navigate="setAnchor"
+        />
+      </div>
     </div>
 
     <!-- Central: workspace panes -->
@@ -249,6 +284,7 @@ import PageCanvas from './PageCanvas.vue';
 import PageList from "../components/PageList.vue";
 import HocrOutline from "../components/HocrOutline.vue";
 import StructureOutline from "../components/StructureOutline.vue";
+import WorkItemsPanel from "../components/WorkItemsPanel.vue";
 
 type PageListColumn = "index" | "batch" | "name" | "scan" | "name-or-scan" | "extras";
 
@@ -333,8 +369,13 @@ const togglePanel = (panelId: PanelId) => {
   }
 };
 const isLeftSidebarVisible = computed(() => {
-  return isPanelVisible('page-list') || isPanelVisible('section-structure');
+  return isPanelVisible('page-list') || isPanelVisible('section-structure') || isPanelVisible('work-items');
 });
+
+// The work panel owns the queue's filters, so it also owns what "the next page
+// with work" means; the lead only borrows its arrows. It stays mounted while
+// the pane is folded away, which is what keeps those arrows live.
+const workItemsPanelRef = ref<InstanceType<typeof WorkItemsPanel> | null>(null);
 const isRightSidebarVisible = computed(() => {
   return isPanelVisible('tools') || isPanelVisible('ocr-structure');
 });
@@ -828,6 +869,12 @@ defineExpose({
   min-height: 0;
   overflow-y: auto;
   border-top: 1px solid var(--color-border, #dee2e6);
+}
+
+.workspace-work-items-pane {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 /* Centre */
