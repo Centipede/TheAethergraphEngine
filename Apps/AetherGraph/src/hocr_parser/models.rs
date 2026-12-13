@@ -235,9 +235,22 @@ pub struct ColorSpecification {
     pub saturation_shift: Option<f32>,
 }
 
+/// A named reading stream through the book, such as body text, footnotes or callouts.
+///
+/// `description` is the user's own prose account of which stream this is -- what its
+/// content is and how it is set -- written in the project Overview. It is what an agent
+/// reads to decide which flow a carea belongs to. Unlike a layout's description, which
+/// is about where on the page an area sits, a flow's is about what the text in it *is*:
+/// a carea's blocks and their text are the evidence for it, not its bbox.
+///
+/// `description` is declared before `color` on purpose. `color` serialises as a
+/// sub-table inside `[[flows]]`, and TOML rejects a plain value written after a table,
+/// so a scalar field added below it would fail to save the project.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FlowSchema {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     pub color: Option<ColorSpecification>,
 }
 

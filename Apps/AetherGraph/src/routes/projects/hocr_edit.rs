@@ -294,16 +294,12 @@ pub fn merge_and_retype(
     Ok(page.careas[carea].blocks[block].id.clone())
 }
 
-/// Merge the given careas into the first of them, if there is more than one, and set the
-/// surviving carea's layout. Returns the surviving carea's id.
+/// Merge the given careas into the first of them, if there is more than one, and return
+/// the surviving carea's index.
 ///
-/// The carea-level twin of [`merge_and_retype`], and the one place a caller should reach
-/// for when a layout decision and a merge are the same decision.
-pub fn merge_and_relayout(
-    page: &mut HocrPage,
-    ids: &[String],
-    layout: Option<String>,
-) -> Result<String, String> {
+/// Shared by [`merge_and_relayout`] and [`merge_and_reflow`], which differ only in which
+/// of the surviving carea's two names they then set.
+fn merge_careas_by_id(page: &mut HocrPage, ids: &[String]) -> Result<usize, String> {
     let mut careas = resolve_careas(page, ids)?;
 
     if careas.len() > 1 {
@@ -325,7 +321,36 @@ pub fn merge_and_relayout(
         ));
     }
 
+    Ok(index)
+}
+
+/// Merge the given careas into the first of them, if there is more than one, and set the
+/// surviving carea's layout. Returns the surviving carea's id.
+///
+/// The carea-level twin of [`merge_and_retype`], and the one place a caller should reach
+/// for when a layout decision and a merge are the same decision.
+pub fn merge_and_relayout(
+    page: &mut HocrPage,
+    ids: &[String],
+    layout: Option<String>,
+) -> Result<String, String> {
+    let index = merge_careas_by_id(page, ids)?;
     page.change_carea_layout(index, layout);
+    Ok(page.careas[index].id.clone())
+}
+
+/// Merge the given careas into the first of them, if there is more than one, and set the
+/// surviving carea's flow. Returns the surviving carea's id.
+///
+/// The flow twin of [`merge_and_relayout`], for when a flow decision and a merge are the
+/// same decision.
+pub fn merge_and_reflow(
+    page: &mut HocrPage,
+    ids: &[String],
+    flow: Option<String>,
+) -> Result<String, String> {
+    let index = merge_careas_by_id(page, ids)?;
+    page.change_carea_flow(index, flow);
     Ok(page.careas[index].id.clone())
 }
 

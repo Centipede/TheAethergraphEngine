@@ -98,6 +98,49 @@
           hand the rest back to the agent.
         </p>
       </sl-details>
+
+      <sl-details summary="Use MCP to assign flows" class="mcp-help">
+        <p>
+          Flows are assigned the same way, by an agent over the MCP server, but from
+          different evidence: a flow is a reading stream rather than an area of the page.
+        </p>
+        <ol>
+          <li>
+            In the project <strong>Overview</strong>, describe every flow &mdash; what its
+            content is and how it is set, not where it sits: &ldquo;the footnotes at the
+            foot of the text block, smaller than the body and separated by a
+            rule&rdquo;, &ldquo;picture captions, italic, directly under the
+            image&rdquo;. The agent reads the CAREA's own text and block types against
+            that prose, so say what the words in it look like.
+          </li>
+          <li>
+            Ask the agent for a range, for example
+            <em>&ldquo;assign flows to pages 11&ndash;100&rdquo;</em>. It works one page
+            at a time and this screen follows along.
+          </li>
+          <li>
+            By default it leaves CAREAs that already have a flow alone. Say
+            <em>&ldquo;including the ones that already have a flow&rdquo;</em> if you
+            want it to overwrite them.
+          </li>
+          <li>
+            It can <strong>merge</strong> CAREAs as it assigns them, the way the
+            <em>merge</em> tick does with the (W) tool &mdash; but two CAREAs sharing a
+            column are not necessarily one stream, so it merges only where they are one
+            stretch of one flow, and refuses rather than guessing when merging would
+            discard a flow or a layout you set, or would reorder the page.
+          </li>
+          <li>
+            Flows and layouts are two separate passes over a page. After a pass that
+            merged anything, the agent reads the page again before the other pass,
+            because the consumed CAREA ids are gone.
+          </li>
+        </ol>
+        <p class="mcp-help-note">
+          You can always assign flows yourself with the (W) tool in Edit mode, and hand
+          the rest back to the agent.
+        </p>
+      </sl-details>
     </template>
 
   </PageWorkspace>

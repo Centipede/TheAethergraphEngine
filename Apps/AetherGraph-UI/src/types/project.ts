@@ -14,6 +14,12 @@ export interface ColorSpecification {
 
 export interface FlowSchema {
     name: string;
+    /**
+     * Prose account of which reading stream this flow is -- what its content is and how
+     * it is set -- written by the user. It is what the MCP agent reads to decide which
+     * flow a CAREA belongs to, so it is free text rather than a rule.
+     */
+    description?: string | null;
     color?: ColorSpecification;
 }
 

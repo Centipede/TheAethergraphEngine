@@ -16,6 +16,20 @@ All notable changes to this project will be documented in this file.
   detect a text layer and report which kind, so a reader is told what switching
   renderer would buy them. A `settings.toml` that names the old `local` backend loads
   unchanged as PDFium.
+- **Flow descriptions and MCP-assisted assignment**: Flows now carry a prose
+  description in the project Overview the way layouts do, and a new MCP tool,
+  `assign_flows`, lets an agent read them and assign CAREAs to reading streams. It is a
+  separate tool from `assign_layouts` on purpose: a layout is decided from where a CAREA
+  sits, a flow from what the text in it is, so a flow description says what the stream
+  contains and how it is set rather than where it is, and the agent matches it against
+  the CAREA's own blocks and their text. `assign_flows` can merge CAREAs as it goes, like
+  the (W) tool's *merge* tick, though a shared column is weak evidence for a flow — body
+  text and a footnote share one. Because a merge keeps only the first CAREA's id, flow
+  and layout, each tool refuses a merge that would discard the name it is not itself
+  setting: `assign_layouts` will not merge across flows, and `assign_flows` will not
+  merge across layouts. CAREAs that already have a flow are left alone unless the user
+  has asked for existing assignments to be changed. `get_project` now returns each flow
+  as a name and a description rather than a bare name.
 - **Layout descriptions and MCP-assisted assignment**: Each named layout now carries a
   prose description, written in the project Overview, saying which area of the page it
   occupies. A new MCP tool, `assign_layouts`, lets an agent read those descriptions,

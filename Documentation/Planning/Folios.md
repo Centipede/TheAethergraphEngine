@@ -167,6 +167,7 @@ A toolset for working on multiple pages at a time.
 Tools:
 - Auto-assign layout to CAREAs
 - Auto-assign flow to CAREAs
+- MCP-assisted layout and flow assignment, described below
 
 These are essential to get out of the way before manually editing single pages.
 
@@ -211,9 +212,34 @@ order fails the whole call rather than leaving the page half-way through a decis
 commonest reason a column is not consecutive is that a heading spans it, in which case
 the honest result is two CAREAs both carrying that layout.
 
-Still unplanned: the geometric layout description and the UI tools to adjust it, and the
-same treatment for flows, which are harder and will need more user interaction. The
+Still unplanned: the geometric layout description and the UI tools to adjust it. The
 *Auto-assign layout* button is a stub, left in place for that later system.
+
+#### Flows: described in prose, assigned over MCP
+
+2026-12-13: Flows now get the same treatment, with a **description** of their own in the
+project Overview and an `assign_flows` MCP tool beside `assign_layouts`. The two are
+deliberately separate tools, because they are decided from different evidence. A layout
+is read off a CAREA's box; a flow is read off what the text in it *is*, which is why a
+flow description says what the stream contains and how it is set — "the footnotes at the
+foot of the text block, smaller than the body and separated by a rule" — rather than
+where it sits. `get_page` already gives the agent each CAREA's blocks with their kind and
+text, which is that evidence.
+
+`assign_flows` merges as well, mirroring the *merge* tick on the (W) tool, but geometry
+is weaker evidence here: two CAREAs sharing a column can perfectly well be body text and
+a footnote, so a shared cluster is not on its own a reason to merge. The refusals are the
+mirror image of the layout tool's. Because a merge keeps only the first CAREA's id, flow
+and layout, each tool guards the name it is *not* setting: `assign_layouts` refuses a
+group whose CAREAs are in different flows, and `assign_flows` refuses one whose CAREAs
+are in different layouts.
+
+Flows and layouts are therefore two passes over a page, not one. The only ordering
+constraint is that a pass which merged anything leaves the consumed CAREA ids stale, so
+the page has to be read again before the other pass.
+
+Still unplanned: the *Auto-assign flow* button remains the old wholesale behaviour,
+handing every unassigned CAREA the first flow in the project.
 
 ### Mode: Edit - manual editing
 
@@ -241,6 +267,8 @@ Master tools and keyboard:
 
 - (1), (2), ... Change selected CAREAs to the flow preset that one must set up in the project Overview.
   - If 'merge' is ✔️then all selected will be merged into one and changed.
+- The same thing is available to an agent over MCP as `assign_flows`, from the flow
+  descriptions written in the Overview. See *Mode: Assist* above.
 
 (E) - Edit
 
