@@ -29,6 +29,8 @@ Two apps under `Apps/`:
 
 The Ingestor handles scanned image/PDF ingestion, page naming, and section structure creation. See [Documentation/Planning/Ingestor.md](Documentation/Planning/Ingestor.md) for full spec.
 
+An agent working on a book keeps its own notes beside it: `projects/CLAUDE.md`, `projects/<machine-name>/agent/NOTES.md` and `projects/<machine-name>/agent/tools/`. The UI reads and edits them on the project's Agent page. See [Documentation/Planning/AgentFiles.md](Documentation/Planning/AgentFiles.md).
+
 **Transcription/Indexing** — planned follow-on components (not yet specified).
 
 ## Development Commands

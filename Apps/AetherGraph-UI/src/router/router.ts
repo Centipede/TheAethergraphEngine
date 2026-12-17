@@ -3,6 +3,7 @@ import Projects from '../projects/Projects.vue';
 import ProjectView from '../projects/ProjectView.vue';
 import SetupMode from '../projects/SetupMode.vue';
 import WorkMode from '../projects/WorkMode.vue';
+import AgentMode from '../projects/AgentMode.vue';
 import IngestorView from '../ingestor/IngestorView.vue';
 import AssembleMode from '../ingestor/AssembleMode.vue';
 import ProcessMode from '../ingestor/ProcessMode.vue';
@@ -64,6 +65,12 @@ export const router = createRouter({
                     path: 'work',
                     name: 'project-work',
                     component: WorkMode,
+                    props: projectProps,
+                },
+                {
+                    path: 'agent',
+                    name: 'project-agent',
+                    component: AgentMode,
                     props: projectProps,
                 },
             ],

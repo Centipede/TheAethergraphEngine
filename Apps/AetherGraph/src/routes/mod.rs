@@ -12,6 +12,7 @@ use projects::{handlers_api, handlers_web};
 use crate::routes::projects::handlers_api_hocr;
 use crate::routes::projects::handlers_api_pdf;
 use crate::routes::projects::handlers_api_pdf_text;
+use crate::routes::projects::handlers_api_agent;
 use crate::routes::projects::handlers_api_worknotes;
 use crate::state::AppState;
 
@@ -113,6 +114,11 @@ pub fn build_router(state: AppState) -> Router {
         .route("/projects/{machine_name}/worknotes/{id}",                               patch(handlers_api_worknotes::worknote_patch).delete(handlers_api_worknotes::worknote_delete))
         .route("/projects/{machine_name}/worknotes/{id}/replies",                       post(handlers_api_worknotes::worknote_reply_post))
         .route("/projects/{machine_name}/pages/pdf-text",                               get(handlers_api_pdf_text::pdf_text_get).post(handlers_api_pdf_text::pdf_text_post).delete(handlers_api_pdf_text::pdf_text_delete))
+        .route("/agent/notes",                                                          get(handlers_api_agent::shared_notes_get).put(handlers_api_agent::shared_notes_put))
+        .route("/projects/{machine_name}/agent",                                        get(handlers_api_agent::agent_overview_get))
+        .route("/projects/{machine_name}/agent/notes",                                  get(handlers_api_agent::agent_notes_get).put(handlers_api_agent::agent_notes_put))
+        .route("/projects/{machine_name}/agent/tools",                                  get(handlers_api_agent::agent_tools_get))
+        .route("/projects/{machine_name}/agent/tools/{*tool_path}",                     get(handlers_api_agent::agent_tool_get))
         ;
 
     // @formatter:on

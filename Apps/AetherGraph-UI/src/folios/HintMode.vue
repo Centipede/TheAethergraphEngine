@@ -185,12 +185,12 @@ const TOOL_NOTES: Record<HintType, { label: string; text: string }> = {
   callout: {
     label: 'Callout',
     text: 'A boxed note, pull quote or sidebar you do not want transcribed. '
-        + 'Callouts repeats existing texts are usually disturbs the meaning. Mark it as a Block '
+        + 'Callouts repeats existing texts and usually just disturbs later. Mark it as a Block '
         + 'instead if you do want its text.',
   },
   garbage: {
     label: 'Garbage',
-    text: 'Scanning dirt, a stray mark, a library stamp. Hidden from the OCR tool. ',
+    text: 'Scanning dirt, a stray mark, a library stamp. Hidden from the OCR tool.',
   },
   block: {
     label: 'Block',
