@@ -5,6 +5,7 @@ import {
     WORK_ITEM_KINDS,
     applyFilter,
     emptyFilter,
+    entryAfter,
     filterByPageSpec,
     folioRouteFor,
     formatWhen,
@@ -390,5 +391,31 @@ describe('stepToPageWithWork', () => {
     it('has nowhere to go when there is no work', () => {
         expect(stepToPageWithWork([], null, 1)).toBeNull();
         expect(stepToPageWithWork([], 3, -1)).toBeNull();
+    });
+});
+
+
+describe('entryAfter', () => {
+    const queue = pageQueue([onPage('ii'), onPage('2'), onPage('4')], mixed);
+
+    it('hands back the next item, so Done can move the user on', () => {
+        expect(entryAfter(queue, queue[0].item.id)?.item.id).toBe(queue[1].item.id);
+        expect(entryAfter(queue, queue[0].item.id)?.pageIndex).toBe(queue[1].pageIndex);
+    });
+
+    it('counts two items on one page as two stops, unlike the arrows', () => {
+        const sharing = pageQueue([onPage('ii'), onPage('ii')], mixed);
+
+        expect(entryAfter(sharing, sharing[0].item.id)?.item.id).toBe(sharing[1].item.id);
+        expect(queuePages(sharing)).toEqual([1]);
+    });
+
+    it('stops at the end rather than wrapping round the book', () => {
+        expect(entryAfter(queue, queue[queue.length - 1].item.id)).toBeNull();
+    });
+
+    it('answers null for an item the queue does not hold', () => {
+        expect(entryAfter(queue, 'wi-nowhere')).toBeNull();
+        expect(entryAfter([], 'wi-1')).toBeNull();
     });
 });

@@ -129,6 +129,7 @@ import type { WorkItem, Worker, WorkStatus } from '../types/worknotes';
 import { useWorkNotesContext } from '../composables/useWorkNotes';
 import {
   emptyFilter,
+  entryAfter,
   folioRouteFor,
   kindMeta,
   matchesFilter,
@@ -281,10 +282,33 @@ function pick(entry: QueueEntry): void {
   }
 }
 
+/**
+ * Tick an item off, and move on to the next piece of work.
+ *
+ * Settling an item from the navigator is a step in a walk: the panel opens the
+ * next item waiting and takes the workspace to its page, so the user carries on
+ * rather than hunting for where they were. The successor is read from the
+ * visible queue before the write, so the filters and "Here" decide what counts
+ * as next, and it is only acted on once the server has confirmed the tick --
+ * nothing is written optimistically, and a failed tick must not move anybody.
+ *
+ * Reopening moves nothing. It undoes a mistake; it is not progress.
+ */
 async function toggleDone(item: WorkItem): Promise<void> {
+  const closing = item.status === 'open';
+  const next = closing ? entryAfter(queue.value, item.id) : null;
+
   busyId.value = item.id;
   try {
-    await setStatus(item.id, item.status === 'open' ? 'done' : 'open');
+    const saved = await setStatus(item.id, closing ? 'done' : 'open');
+    if (!saved || !closing) return;
+
+    // Null at the end of the queue: collapse and stay put. The work is done
+    // and there is nowhere further to go.
+    expandedId.value = next ? next.item.id : null;
+    if (next && next.pageIndex !== props.currentPageIndex) {
+      emit('navigate', next.pageIndex);
+    }
   } finally {
     busyId.value = null;
   }
