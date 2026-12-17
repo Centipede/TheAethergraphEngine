@@ -304,7 +304,7 @@ pub struct LineView {
     /// own — compare the typefaces with `get_block_image` instead.
     pub x_size: Option<f32>,
     /// The line's individual words, present only when `include_words` was asked for.
-    /// This is where the ids that `change_word_texts` and `remove_words` take come from.
+    /// This is where the ids that `change_word_texts` and `remove_items` take come from.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub words: Option<Vec<WordView>>,
 }
@@ -312,7 +312,7 @@ pub struct LineView {
 /// One word: hOCR's leaf element, and the unit a text correction acts on.
 #[derive(serde::Serialize, schemars::JsonSchema)]
 pub struct WordView {
-    /// Identifier of this word, e.g. `word_1_12`. `change_word_texts` and `remove_words`
+    /// Identifier of this word, e.g. `word_1_12`. `change_word_texts` and `remove_items`
     /// take these. They are not stable across edits: merging or rescanning words renumbers
     /// them, so read them again after any write rather than reusing a list.
     pub id: String,
@@ -985,20 +985,25 @@ pub struct ChangeWordTextsResult {
     pub folio_url: String,
 }
 
-/// What `remove_words` did to the book.
+/// What `remove_items` did to the book.
 #[derive(serde::Serialize, schemars::JsonSchema)]
-pub struct RemoveWordsResult {
+pub struct RemoveItemsResult {
     pub machine_name: String,
     pub stem: String,
     /// The page number as printed in the book.
     pub name: String,
-    /// The words that are now gone.
+    /// The tier that was removed: `word`, `line`, `block` or `carea`.
+    pub kind: String,
+    /// The ids you asked for that are now gone, in the order you gave them.
     pub removed: Vec<String>,
+    /// Elements you did not name that went with them, because your removals left them
+    /// empty: the line whose last word you took, the block that was that line's last, the
+    /// carea that was that block's last. Read these before you act on ids you read
+    /// earlier — they are the part of the page that moved without being asked to.
+    pub cascaded: Vec<String>,
     /// False when nothing was removed and no file was written.
     pub changed: bool,
-    /// Anything the user should know about what just happened — in particular the words
-    /// that had already gone because an earlier removal in the same call emptied their
-    /// line.
+    /// Anything the user should know about what just happened.
     pub warnings: Vec<String>,
     /// Where to look at the result in the user's browser.
     pub folio_url: String,

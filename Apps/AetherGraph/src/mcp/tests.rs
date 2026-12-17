@@ -3256,7 +3256,14 @@ fn one_batch_can_hold_words_the_caller_is_sure_of_and_words_it_doubts() {
     assert!(applied.iter().all(|a| a.changed));
 }
 
-// ── WORD REMOVAL ─────────────────────────────────────────────────────────────
+// ── REMOVAL ──────────────────────────────────────────────────────────────────
+
+use hocr_edit::ItemKind;
+
+/// The ids of a removal, as the shortest thing to assert against.
+fn ids(names: &[&str]) -> Vec<String> {
+    names.iter().map(|n| n.to_string()).collect()
+}
 
 #[test]
 fn removing_the_last_word_of_a_line_takes_the_line_with_it() {
@@ -3275,11 +3282,17 @@ fn removing_the_last_word_of_a_line_takes_the_line_with_it() {
         )],
     )]);
 
-    let (removed, warnings) = hocr_edit::remove_words(&mut page, &["word_1_1".to_string()])
+    let out = hocr_edit::remove_items(&mut page, ItemKind::Word, &ids(&["word_1_1"]))
         .expect("a speck the recogniser read as a word can be removed");
 
-    assert_eq!(removed, vec!["word_1_1".to_string()]);
-    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(out.removed, ids(&["word_1_1"]));
+    assert_eq!(
+        out.cascaded,
+        ids(&["line_1_1"]),
+        "the emptied line is reported, because the caller never named it"
+    );
+    assert_eq!(out.warnings.len(), 1, "{:?}", out.warnings);
+    assert!(out.warnings[0].contains("line_1_1"), "{}", out.warnings[0]);
 
     let lines = &page.careas[0].blocks[0].lines;
     assert_eq!(lines.len(), 1, "the emptied line goes with its last word");
@@ -3312,12 +3325,10 @@ fn a_removal_that_shifts_the_lines_beneath_it_still_removes_the_right_words() {
         )],
     )]);
 
-    let (removed, warnings) =
-        hocr_edit::remove_words(&mut page, &["word_1_1".to_string(), "word_1_3".to_string()])
-            .expect("both words are removed");
+    let out = hocr_edit::remove_items(&mut page, ItemKind::Word, &ids(&["word_1_1", "word_1_3"]))
+        .expect("both words are removed");
 
-    assert_eq!(removed.len(), 2, "{removed:?}");
-    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(out.removed, ids(&["word_1_1", "word_1_3"]), "and in the order asked for");
 
     let lines = &page.careas[0].blocks[0].lines;
     assert_eq!(lines.len(), 1);
@@ -3329,31 +3340,107 @@ fn a_removal_that_shifts_the_lines_beneath_it_still_removes_the_right_words() {
 fn emptying_a_block_removes_the_block_and_the_carea_with_it() {
     let mut page = word_page(vec![read_word("word_1_1", "o", 100)]);
 
-    let (removed, _) = hocr_edit::remove_words(&mut page, &["word_1_1".to_string()])
+    let out = hocr_edit::remove_items(&mut page, ItemKind::Word, &ids(&["word_1_1"]))
         .expect("the only word on the page can be removed");
 
-    assert_eq!(removed.len(), 1);
+    assert_eq!(out.removed, ids(&["word_1_1"]));
+    assert_eq!(
+        out.cascaded,
+        ids(&["block_1_1", "par_1_1", "line_1_1"]),
+        "an empty line empties its block, and an empty block its carea -- all three are \
+         reported, outermost first, which is how a caller learns it deleted a carea by \
+         accident"
+    );
     assert!(
         page.careas.is_empty(),
-        "an empty line empties its block, and an empty block its carea -- which is how a \
-         caller deletes a carea by accident, and why the tool says so"
+        "and the page is left with nothing on it at all"
     );
 }
 
 #[test]
-fn only_words_can_be_removed_this_way_and_nothing_is_touched_when_one_id_is_wrong() {
+fn removing_every_line_of_a_block_reports_the_block_and_carea_that_went_with_them() {
+    let mut page = hocr_page(vec![carea(
+        "block_1_1",
+        100,
+        900,
+        vec![block(
+            "par_1_1",
+            100,
+            900,
+            vec![
+                line("line_1_1", 100, 140, Some(48.0), vec![read_word("word_1_1", "Moskva", 100)]),
+                line("line_1_2", 160, 200, Some(48.0), vec![read_word("word_1_2", "staten", 100)]),
+            ],
+        )],
+    )]);
+
+    let out = hocr_edit::remove_items(&mut page, ItemKind::Line, &ids(&["line_1_1", "line_1_2"]))
+        .expect("a block's lines can be removed one call at a time");
+
+    assert_eq!(out.removed, ids(&["line_1_1", "line_1_2"]));
+    assert_eq!(out.cascaded, ids(&["block_1_1", "par_1_1"]));
+    assert!(page.careas.is_empty());
+}
+
+#[test]
+fn removing_one_of_two_blocks_leaves_the_carea_and_cascades_nothing() {
+    let mut page = hocr_page(vec![carea(
+        "block_1_1",
+        100,
+        900,
+        vec![
+            text_block("par_1_1", 100, &["Statskup"]),
+            text_block("par_1_2", 300, &["Opritjnina"]),
+        ],
+    )]);
+
+    let out = hocr_edit::remove_items(&mut page, ItemKind::Block, &ids(&["par_1_1"]))
+        .expect("a rule or a margin number can be dropped without touching its neighbour");
+
+    assert_eq!(out.removed, ids(&["par_1_1"]));
+    assert!(out.cascaded.is_empty(), "{:?}", out.cascaded);
+    assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+    assert_eq!(page.careas.len(), 1);
+    assert_eq!(page.careas[0].blocks.len(), 1);
+    assert_eq!(page.careas[0].blocks[0].id, "par_1_2");
+}
+
+#[test]
+fn what_was_inside_a_removed_element_is_not_reported_as_having_cascaded() {
+    // Removing a carea takes its blocks, lines and words with it, and a caller that asked
+    // for the carea knows that. Only what went from ABOVE the tier removed is news, so a
+    // carea removal never cascades at all -- there is nothing above it but the page.
+    let mut page = hocr_page(vec![
+        carea("block_1_1", 100, 900, vec![text_block("par_1_1", 100, &["Statskup"])]),
+        carea("block_1_2", 1100, 1900, vec![text_block("par_1_2", 100, &["Opritjnina"])]),
+    ]);
+
+    let out = hocr_edit::remove_items(&mut page, ItemKind::Carea, &ids(&["block_1_1"]))
+        .expect("a running header the user has agreed to drop");
+
+    assert_eq!(out.removed, ids(&["block_1_1"]));
+    assert!(
+        out.cascaded.is_empty(),
+        "the carea's own blocks and words are not a cascade: {:?}",
+        out.cascaded
+    );
+    assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+    assert_eq!(page.careas.len(), 1);
+    assert_eq!(page.careas[0].id, "block_1_2");
+}
+
+#[test]
+fn an_id_of_another_tier_refuses_the_whole_call_and_says_what_it_actually_is() {
     let mut page = word_page(vec![
         read_word("word_1_1", "Moskva", 100),
         read_word("word_1_2", "staten", 200),
     ]);
 
-    let err = hocr_edit::remove_words(
-        &mut page,
-        &["word_1_1".to_string(), "par_1_1".to_string()],
-    )
-    .expect_err("a block id must not delete a block through the word tool");
+    let err = hocr_edit::remove_items(&mut page, ItemKind::Word, &ids(&["word_1_1", "par_1_1"]))
+        .expect_err("a block id must not delete a block through a word removal");
 
     assert!(err.contains("is not a word"), "{err}");
+    assert!(err.contains("it is a block"), "naming what it is saves a round trip: {err}");
     assert!(err.contains("Nothing was removed."), "{err}");
     assert_eq!(
         page.careas[0].blocks[0].lines[0].words.len(),
@@ -3363,26 +3450,106 @@ fn only_words_can_be_removed_this_way_and_nothing_is_touched_when_one_id_is_wron
 }
 
 #[test]
-fn the_same_word_twice_in_one_removal_is_quietly_the_same_as_once() {
+fn an_id_that_is_on_no_tier_at_all_is_refused_the_same_way() {
+    let mut page = word_page(vec![read_word("word_1_1", "Moskva", 100)]);
+
+    let err = hocr_edit::remove_items(&mut page, ItemKind::Word, &ids(&["word_9_9"]))
+        .expect_err("an id read from another page, or from before a rescan");
+
+    assert!(err.contains("No element 'word_9_9'"), "{err}");
+    assert!(err.contains("Nothing was removed."), "{err}");
+    assert_eq!(page.careas[0].blocks[0].lines[0].words.len(), 1);
+}
+
+#[test]
+fn the_same_id_twice_in_one_removal_is_quietly_the_same_as_once() {
     let mut page = word_page(vec![
         read_word("word_1_1", "Moskva", 100),
         read_word("word_1_2", "staten", 200),
     ]);
 
-    let (removed, warnings) =
-        hocr_edit::remove_words(&mut page, &["word_1_1".to_string(), "word_1_1".to_string()])
-            .expect("a repeated id is not a contradiction, unlike a repeated text change");
+    let out = hocr_edit::remove_items(&mut page, ItemKind::Word, &ids(&["word_1_1", "word_1_1"]))
+        .expect("a repeated id is not a contradiction, unlike a repeated text change");
 
-    assert_eq!(removed, vec!["word_1_1".to_string()]);
-    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(out.removed, ids(&["word_1_1"]), "and it is reported once");
+    assert!(out.warnings.is_empty(), "{:?}", out.warnings);
     assert_eq!(page.careas[0].blocks[0].lines[0].words.len(), 1);
 }
 
 #[test]
-fn removing_no_words_at_all_is_refused() {
+fn removing_nothing_at_all_is_refused_at_every_tier() {
     let mut page = word_page(vec![read_word("word_1_1", "Moskva", 100)]);
-    assert!(hocr_edit::remove_words(&mut page, &[]).is_err());
+    for kind in ItemKind::ALL {
+        let err = hocr_edit::remove_items(&mut page, kind, &[])
+            .expect_err("an empty list is a mistake, not a no-op");
+        assert!(err.contains(kind.as_str()), "the refusal says which tier: {err}");
+    }
     assert!(hocr_edit::change_word_texts(&mut page, &[]).is_err());
+}
+
+#[test]
+fn every_tier_a_caller_can_name_round_trips() {
+    for kind in ItemKind::ALL {
+        assert_eq!(ItemKind::parse(kind.as_str()), Some(kind));
+    }
+    assert_eq!(ItemKind::parse("careas"), None, "the plural is not the name");
+    assert_eq!(ItemKind::parse("paragraph"), None);
+}
+
+#[tokio::test]
+async fn a_tier_nobody_has_is_refused_with_the_four_that_exist() {
+    let scratch = Scratch::new("remove-kind");
+    let state = scratch_project(&scratch, vec![], &two_column_hocr());
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    // Not expect_err: the success type is an rmcp::Json, which carries no Debug.
+    let Err(err) = mcp
+        .remove_items(Parameters(super::RemoveItemsArgs {
+            machine_name: "book".to_string(),
+            page: "11".to_string(),
+            kind: "paragraph".to_string(),
+            item_ids: ids(&["par_1_1"]),
+        }))
+        .await
+    else {
+        panic!("hOCR has no tier called a paragraph, whatever else does");
+    };
+
+    let message = format!("{err}");
+    for tier in ["carea", "block", "line", "word"] {
+        assert!(message.contains(tier), "the refusal lists {tier}: {message}");
+    }
+    assert!(
+        !has_been_written(&state),
+        "a tier that does not exist must not write the page"
+    );
+}
+
+#[tokio::test]
+async fn removing_a_carea_through_the_tool_writes_the_page_and_reports_the_tier() {
+    let scratch = Scratch::new("remove-carea");
+    let state = scratch_project(&scratch, vec![], &two_column_hocr());
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let result = mcp
+        .remove_items(Parameters(super::RemoveItemsArgs {
+            machine_name: "book".to_string(),
+            page: "11".to_string(),
+            kind: "carea".to_string(),
+            item_ids: ids(&["block_1_2"]),
+        }))
+        .await
+        .expect("the right-hand column, which the user has agreed is not the book's text")
+        .0;
+
+    assert_eq!(result.kind, "carea");
+    assert_eq!(result.removed, ids(&["block_1_2"]));
+    assert!(result.changed);
+    assert_eq!(
+        careas_on_disk(&state),
+        ids(&["block_1_1"]),
+        "the write went through persist, so the page on disk is the page reported"
+    );
 }
 
 // ── WORK ITEMS ───────────────────────────────────────────────────────────────

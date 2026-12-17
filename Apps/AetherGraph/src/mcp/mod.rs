@@ -83,7 +83,7 @@ pub struct PageArgs {
     pub include_lines: Option<bool>,
     /// Also return each line's individual words, with their ids, text and confidence.
     /// This is the only way to learn the word ids that `change_word_texts` and
-    /// `remove_words` take. Off by default, and expensive: a page holds a few dozen
+    /// `remove_items` take. Off by default, and expensive: a page holds a few dozen
     /// blocks but several hundred words, so ask for it on the page you are correcting
     /// and not while surveying a book. Implies `include_lines`, since words are reported
     /// inside their lines.
@@ -106,8 +106,8 @@ pub struct ChangeWordTextsArgs {
 pub struct WordTextEntry {
     /// The word's id, e.g. `word_1_12`, from `get_page` with `include_words`.
     pub word_id: String,
-    /// What the word should say. Empty is refused; `remove_words` is how a word goes
-    /// away.
+    /// What the word should say. Empty is refused; `remove_items` with kind `word` is
+    /// how a word goes away.
     pub text: String,
     /// How sure of this reading you are, 0 to 100, which becomes the word's confidence.
     /// Send 100 when the scan plainly says it, and a lower figure when you are reading a
@@ -118,14 +118,21 @@ pub struct WordTextEntry {
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
-pub struct RemoveWordsArgs {
+pub struct RemoveItemsArgs {
     /// The project's `machine_name`.
     pub machine_name: String,
-    /// Which page the words are on: the scan stem or the printed page number.
+    /// Which page the elements are on: the scan stem or the printed page number.
     pub page: String,
-    /// The words to remove, by id, from `get_page` with `include_words`. Only word ids
-    /// are accepted: this tool cannot delete a line, a block or a carea.
-    pub word_ids: Vec<String>,
+    /// Which tier the ids name: `word`, `line`, `block` or `carea`. Every id in the call
+    /// must be of this tier. The ids do say their own tier, so this is not there to be
+    /// looked up -- it is there for you to state what you mean to remove, so that an id
+    /// gone stale since you read the page is refused instead of taking out a whole column
+    /// you never meant to touch.
+    pub kind: String,
+    /// The elements to remove, by id, from `get_page` -- block and carea ids come back by
+    /// default, line ids with `include_lines`, word ids with `include_words`. Send a
+    /// page's removals in one call: the page is written once either way.
+    pub item_ids: Vec<String>,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -753,6 +760,46 @@ impl AetherGraphMcp {
 
     fn folio_url(machine_name: &str, mode: &str, stem: &str) -> String {
         format!("/projects/{machine_name}/folios/{mode}/{stem}")
+    }
+
+    /// Read the tier a caller named, or refuse with the four it could have said.
+    fn item_kind(name: &str) -> Result<hocr_edit::ItemKind, McpError> {
+        hocr_edit::ItemKind::parse(name).ok_or_else(|| {
+            McpError::invalid_params(
+                format!(
+                    "'{name}' is not a tier of a page, and nothing was removed. They are: \
+                     {}, outermost first. A carea is a column or a band, a block a \
+                     paragraph-level element inside it, a line a row of words, and a word \
+                     a single one.",
+                    hocr_edit::ItemKind::ALL
+                        .map(|k| k.as_str())
+                        .join(", ")
+                ),
+                None,
+            )
+        })
+    }
+
+    /// Which `get_page` call reports ids of this tier.
+    ///
+    /// Appended to a refusal about an id, because an agent that was given the wrong tier's
+    /// ids needs to know which call hands out the right ones -- and because every id on a
+    /// page is renumbered by a merge or a rescan, so a list read two writes ago is fiction.
+    fn where_ids_come_from(kind: hocr_edit::ItemKind) -> &'static str {
+        match kind {
+            hocr_edit::ItemKind::Carea | hocr_edit::ItemKind::Block => {
+                "Carea and block ids come from get_page, which reports them by default, \
+                 and they are renumbered by any merge or rescan."
+            }
+            hocr_edit::ItemKind::Line => {
+                "Line ids come from get_page with include_lines, and they are renumbered \
+                 by any merge or rescan."
+            }
+            hocr_edit::ItemKind::Word => {
+                "Word ids come from get_page with include_words, and they are renumbered \
+                 by any merge or rescan."
+            }
+        }
     }
 }
 
@@ -2047,7 +2094,8 @@ impl AetherGraphMcp {
                        and they go stale: merging or rescanning words renumbers them, so \
                        read the page again after any write rather than reusing a list. \
                        Empty text is refused, because a blanked word stays in the page \
-                       where nobody can see it; remove_words is how a word goes away. \
+                       where nobody can see it; remove_items with kind 'word' is how a \
+                       word goes away. \
                        Send a page's corrections in one call. If any word in the call is \
                        refused, none of them is changed, so a refusal is always safe to \
                        correct and retry. Retype only what the scan actually says, \
@@ -2087,10 +2135,7 @@ impl AetherGraphMcp {
                     // own wordings, which is why matching on them is safe here.
                     let about_an_id = e.contains("is not a word") || e.contains("No element");
                     let message = if about_an_id {
-                        format!(
-                            "{e} Word ids come from get_page with include_words, and they \
-                             are renumbered by any merge or rescan."
-                        )
+                        format!("{e} {}", Self::where_ids_come_from(hocr_edit::ItemKind::Word))
                     } else {
                         e
                     };
@@ -2131,54 +2176,72 @@ impl AetherGraphMcp {
     }
 
     #[tool(
-        description = "Remove one or more words from a page. This changes a book: it \
-                       writes the page's edited hOCR, so has_edits reads true for that \
-                       page from then on, and the only way back is restoring the page \
-                       from its OCR output, which loses every other edit on it. Use this \
-                       for words the recogniser invented out of specks, stains or page \
-                       furniture -- not for words it misread, which change_word_texts \
-                       corrects in place. Removing the last word of a line removes the \
-                       line too, and that cascades up to the block and the carea, so \
-                       emptying a block is a way to delete it by accident: say which \
-                       words you mean to remove and why before you call. Only word ids \
-                       are accepted, from get_page with include_words."
+        description = "Remove elements from a page: words, lines, blocks or careas. This \
+                       changes a book: it writes the page's edited hOCR, so has_edits \
+                       reads true for that page from then on, and there is no undo -- the \
+                       only way back is restoring the page from its OCR output, which \
+                       loses every other edit on it. Say which tier you mean in kind, and \
+                       pass ids of that tier only: an id of another tier, or one that is \
+                       not on the page, refuses the whole call and removes nothing, so a \
+                       refusal is always safe to correct and retry. Removing the last \
+                       child of an element removes that element too, and it cascades -- a \
+                       line's last word takes the line, that block's last line takes the \
+                       block, that carea's last block takes the carea. Emptying something \
+                       is therefore a way to delete it by accident; the answer reports \
+                       under 'cascaded' whatever went that you did not name, and every id \
+                       you read before the call is stale after it. What each tier is for: \
+                       words for text the recogniser invented out of specks, stains or \
+                       page furniture, never for a word it merely misread, which \
+                       change_word_texts corrects in place; lines for a whole row of such; \
+                       blocks for a paragraph-level element that is not text at all, a \
+                       rule or a margin number or a scanning artefact; careas for a column \
+                       or band that is not part of the book's text. A carea holds the most \
+                       and is the least recoverable, so say which careas you mean and why \
+                       before you call. Ids come from get_page: block and carea ids by \
+                       default, line ids with include_lines, word ids with include_words."
     )]
-    async fn remove_words(
+    async fn remove_items(
         &self,
-        Parameters(args): Parameters<RemoveWordsArgs>,
-    ) -> Result<Json<dto::RemoveWordsResult>, McpError> {
-        if args.word_ids.is_empty() {
+        Parameters(args): Parameters<RemoveItemsArgs>,
+    ) -> Result<Json<dto::RemoveItemsResult>, McpError> {
+        let kind = Self::item_kind(&args.kind)?;
+
+        if args.item_ids.is_empty() {
             return Err(McpError::invalid_params(
-                "No word ids given. Pass the ids of the words to remove.".to_string(),
+                format!(
+                    "No {} ids given. Pass the ids of the {} to remove.",
+                    kind.as_str(),
+                    kind.plural()
+                ),
                 None,
             ));
         }
 
-        let (page_ref, (removed, mut warnings), changed) =
+        let (page_ref, removal, changed) =
             self.edit_page(&args.machine_name, &args.page, |parsed| {
-                let out = hocr_edit::remove_words(parsed, &args.word_ids).map_err(|e| {
-                    McpError::invalid_params(
-                        format!(
-                            "{e} Word ids come from get_page with include_words. To delete \
-                             anything larger than a word, the user does it in the Folios \
-                             editor."
-                        ),
-                        None,
-                    )
-                })?;
-                let changed = !out.0.is_empty();
+                let out =
+                    hocr_edit::remove_items(parsed, kind, &args.item_ids).map_err(|e| {
+                        McpError::invalid_params(
+                            format!("{e} {}", Self::where_ids_come_from(kind)),
+                            None,
+                        )
+                    })?;
+                let changed = !out.removed.is_empty();
                 Ok((out, changed))
             })?;
 
+        let mut warnings = removal.warnings;
         if !changed {
             warnings.push("Nothing was removed, so the page was not written.".to_string());
         }
 
-        Ok(Json(dto::RemoveWordsResult {
+        Ok(Json(dto::RemoveItemsResult {
             machine_name: args.machine_name.clone(),
             stem: page_ref.stem.clone(),
             name: page_ref.name.clone(),
-            removed,
+            kind: kind.as_str().to_string(),
+            removed: removal.removed,
+            cascaded: removal.cascaded,
             changed,
             warnings,
             folio_url: Self::folio_url(&args.machine_name, "edit", &page_ref.stem),
@@ -2916,8 +2979,8 @@ impl ServerHandler for AetherGraphMcp {
                  nobody downstream has any reason to doubt it. Where the scan is \
                  genuinely unreadable, leave the word as it is and tell the user which \
                  one it was -- a visible OCR error is a thing they can fix, a confident \
-                 guess is not. remove_words is for words the recogniser made out of \
-                 specks and stains, not for words it misread.\n\n\
+                 guess is not. remove_items with kind 'word' is for words the \
+                 recogniser made out of specks and stains, not for words it misread.\n\n\
                                   Stop at the first page you cannot finish. Scans are imperfect, and the \
                  usual reason a carea fits no layout is that the box itself is wrong -- \
                  one carea holding both a margin and a column, or text from two columns \
