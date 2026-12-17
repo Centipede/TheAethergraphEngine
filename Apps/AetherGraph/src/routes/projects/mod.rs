@@ -7,6 +7,7 @@ pub mod handlers_api;
 pub mod handlers_api_pdf;
 pub mod handlers_api_pdf_text;
 pub mod handlers_api_hocr;
+pub mod hint_blocks;
 pub mod hocr_edit;
 pub mod structure_sync;
 pub mod worknotes;

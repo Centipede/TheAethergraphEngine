@@ -267,13 +267,16 @@ pub async fn carea_rescan(
         Err(status) => return status.into_response(),
     };
 
-    // 6. Call image_utils::extract_and_process_carea_image (with 50px padding and settings)
+    // 6. Call image_utils::extract_and_process_carea_image (with 50px padding and settings).
+    // A Block hint around this carea has already done its work at scan time and
+    // would now only return a blank image, so it is left out of the mask.
+    let hints = crate::image_utils::hints_for_region(&page_meta.hints, carea_bbox);
     let processed_bytes = match crate::image_utils::extract_and_process_carea_image(
         &img_bytes,
         carea_bbox,
         crop_edges,
         &image_blocks,
-        &page_meta.hints,
+        &hints,
         50,
         project.processing.as_ref(),
     ) {
@@ -1223,13 +1226,15 @@ pub async fn word_rescan(
     };
 
     // 5. Extract image segment using word_bbox (with 50px padding and settings)
-    // For word rescan, we don't have child image blocks to mask.
+    // For word rescan, we don't have child image blocks to mask. A Block hint
+    // around this word is dropped for the same reason as in carea_rescan.
+    let hints = crate::image_utils::hints_for_region(&page_meta.hints, word_bbox);
     let processed_bytes = match crate::image_utils::extract_and_process_carea_image(
         &img_bytes,
         word_bbox,
         crop_edges,
         &[],
-        &page_meta.hints,
+        &hints,
         50,
         project.processing.as_ref(),
     ) {

@@ -529,6 +529,53 @@ fn test_insert_careas_after() {
     assert_eq!(page.careas[2].id, "carea_2");
 }
 
+/// Where a separately recognised region lands in document order.
+///
+/// A Block hint is recognised apart from the page it sits in, and the careas it
+/// yields have to go back somewhere. Mid-page is the answer, not the end: an info
+/// box between two paragraphs belongs between them.
+#[test]
+fn test_insert_careas_by_position_places_a_carea_where_it_sits_on_the_page() {
+    let mut page = parse(SAMPLE_3CAREAS, ParserConfig::default()).unwrap();
+
+    // A carea from the block between carea_2 (top 110) and carea_3 (top 210).
+    let mut from_block = page.careas[0].clone();
+    from_block.bbox = HocrBbox([120, 150, 190, 190]);
+
+    page.insert_careas_by_position(vec![from_block]);
+
+    assert_eq!(page.careas.len(), 4);
+    let order: Vec<&str> = page.careas.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(order[0], "carea_1");
+    assert_eq!(order[1], "carea_2");
+    assert_eq!(order[3], "carea_3");
+    // Its id came from a separate recognition pass and collided with carea_1's,
+    // so it was reassigned rather than inserted as a duplicate.
+    assert_ne!(order[2], "carea_1");
+    assert!(order[2].starts_with("carea_"), "renumbered on the page's own stem");
+}
+
+/// A block below everything on the page goes last, and one above everything goes
+/// first -- the two ends of the same rule.
+#[test]
+fn test_insert_careas_by_position_handles_both_ends_of_the_page() {
+    let mut page = parse(SAMPLE_3CAREAS, ParserConfig::default()).unwrap();
+
+    let mut above = page.careas[0].clone();
+    above.bbox = HocrBbox([10, 0, 100, 5]);
+    let mut below = page.careas[0].clone();
+    below.bbox = HocrBbox([10, 400, 100, 500]);
+
+    page.insert_careas_by_position(vec![above, below]);
+
+    assert_eq!(page.careas.len(), 5);
+    assert_eq!(page.careas[0].bbox.top(), 0);
+    assert_eq!(page.careas[4].bbox.top(), 400);
+    // Folding a region back in does not touch the page's own box: the block was
+    // cut out of this page to begin with.
+    assert_eq!(page.bbox.0, [0, 0, 1000, 1000]);
+}
+
 #[test]
 fn test_merge_lines_success() {
     let mut page = parse(SAMPLE2, ParserConfig::default()).unwrap();

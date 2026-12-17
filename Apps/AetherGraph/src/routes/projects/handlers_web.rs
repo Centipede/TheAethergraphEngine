@@ -45,12 +45,13 @@ pub async fn serve_thumb(
                     Err(e) => return e.into_response(),
                 };
                 let pagedb = storage::load_page_db(&state.project_pagesdb_path(&machine_name));
+                // Block regions are left showing: see `hints_for_display`.
                 let hints = pagedb.pages.iter()
                     .find(|p| p.thumb == filename)
-                    .map(|p| p.hints.as_slice())
-                    .unwrap_or(&[]);
+                    .map(|p| crate::image_utils::hints_for_display(&p.hints))
+                    .unwrap_or_default();
 
-                match crate::image_utils::apply_image_pipeline(&data, crop, project.processing.as_ref(), hints) {
+                match crate::image_utils::apply_image_pipeline(&data, crop, project.processing.as_ref(), &hints) {
                     Ok(processed) => {
                         let mime = mime_guess::from_path(&filename).first_or_octet_stream();
                         ([(header::CONTENT_TYPE, mime.as_ref().to_string())], processed).into_response()
@@ -86,12 +87,13 @@ pub async fn serve_scan(
                     Err(e) => return e.into_response(),
                 };
                 let pagedb = storage::load_page_db(&state.project_pagesdb_path(&machine_name));
+                // Block regions are left showing: see `hints_for_display`.
                 let hints = pagedb.pages.iter()
                     .find(|p| p.scan == filename)
-                    .map(|p| p.hints.as_slice())
-                    .unwrap_or(&[]);
+                    .map(|p| crate::image_utils::hints_for_display(&p.hints))
+                    .unwrap_or_default();
 
-                match crate::image_utils::apply_image_pipeline(&data, crop, project.processing.as_ref(), hints) {
+                match crate::image_utils::apply_image_pipeline(&data, crop, project.processing.as_ref(), &hints) {
                     Ok(processed) => {
                         let mime = mime_guess::from_path(&filename).first_or_octet_stream();
                         ([(header::CONTENT_TYPE, mime.as_ref().to_string())], processed).into_response()

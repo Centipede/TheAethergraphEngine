@@ -303,6 +303,7 @@ const grayHintPalette = computed(() => {
     hintImageColor: 'rgba(150, 150, 150, 1)',
     hintCalloutColor: 'rgba(150, 150, 150, 1)',
     hintGarbageColor: 'rgba(150, 150, 150, 1)',
+    hintBlockColor: 'rgba(150, 150, 150, 1)',
   };
 });
 

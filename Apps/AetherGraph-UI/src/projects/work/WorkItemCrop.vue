@@ -130,7 +130,12 @@ const imageStyle = computed(() => {
   };
 });
 
-/** The scan as the user sees it: their crop, processing and hints applied. */
+/**
+ * The scan as the user sees it: their crop and processing applied, and every
+ * hint whited out but a Block. A Block's text was recognised and so can be the
+ * subject of a work item, and a crop of white would hide the very thing the
+ * reader is being asked to look at.
+ */
 const src = computed(() => {
   if (!page.value) return '';
   const crop = page.value.crop_edges;

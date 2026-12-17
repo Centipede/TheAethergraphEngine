@@ -560,8 +560,15 @@ impl AetherGraphMcp {
             .collect()
     }
 
-    /// The page scan with the project's crop, processing settings and hints applied, so
-    /// the agent sees the same image the user is looking at.
+    /// The page scan with the project's crop and processing settings applied.
+    ///
+    /// Hints are deliberately NOT applied. They are applied for the recogniser, and
+    /// for the user's own view, because whiting out a dropcap or a picture is what
+    /// keeps it out of the text. An agent needs the opposite: the region's absence
+    /// from `get_page` is precisely what it cannot work out on its own, and a white
+    /// rectangle where the book has a picture is a puzzle rather than information.
+    /// So the agent is shown the page as it is printed, and told in `get_page`
+    /// which regions the recogniser never saw.
     fn processed_scan(&self, machine_name: &str, page: &Page) -> Result<Vec<u8>, McpError> {
         let project = self.project(machine_name)?;
         let path = self
@@ -580,7 +587,7 @@ impl AetherGraphMcp {
             &bytes,
             Some(page.crop_edges),
             project.processing.as_ref(),
-            &page.hints,
+            &[],
         )
         .map_err(|e| McpError::internal_error(format!("image pipeline failed: {e}"), None))
     }
@@ -834,7 +841,10 @@ impl AetherGraphMcp {
                        be read column by column. And no single size measurement is \
                        reliable: when the numbers are close, confirm against the scan \
                        with get_page_image or get_block_image. All coordinates are \
-                       original scan pixels."
+                       original scan pixels. The result also lists the regions the user \
+                       hinted by hand, which the recogniser was never shown -- read \
+                       those before concluding that something visible in the scan is \
+                       missing from the page."
     )]
     async fn get_page(
         &self,
@@ -855,6 +865,7 @@ impl AetherGraphMcp {
             has_edits,
             &parsed,
             page.crop_edges,
+            &page.hints,
             &neighbours,
             // Words are nested inside lines, so asking for words without lines would
             // report nothing at all. Take the request as meaning what it plainly means.
@@ -867,9 +878,12 @@ impl AetherGraphMcp {
         description = "Look at a whole page scan. Works whether or not the page has been \
                        OCR'd, so it is the way to read something OCR cannot handle, such \
                        as a multi-column table of contents. The image has the project's \
-                       crop, processing settings and hints applied, so it matches what \
-                       the user sees. The image may be downscaled; never measure \
-                       coordinates off it, take them from get_page instead."
+                       crop and processing settings applied, but NOT its hints: a \
+                       dropcap, a picture or a hinted block is whited out for the \
+                       recogniser and shown here as it is printed, which is why \
+                       get_page reports no text for it. get_page lists those regions. \
+                       The image may be downscaled; never measure coordinates off it, \
+                       take them from get_page instead."
     )]
     async fn get_page_image(
         &self,
@@ -907,7 +921,10 @@ impl AetherGraphMcp {
                        careas, blocks, lines or words from get_page and get a cropped \
                        image of each. Passing several ids returns several crops in one \
                        result, which is the way to compare how two headings are set and \
-                       decide whether they are the same level."
+                       decide whether they are the same level. As with get_page_image, \
+                       the crops show the page as printed, hinted regions included, so \
+                       a dropcap or a picture beside the text is visible here even \
+                       though no block reports it."
     )]
     async fn get_block_image(
         &self,

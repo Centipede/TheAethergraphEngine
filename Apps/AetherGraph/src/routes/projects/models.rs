@@ -35,6 +35,7 @@ pub struct EditorPalette {
     pub hint_image_color: String,
     pub hint_callout_color: String,
     pub hint_garbage_color: String,
+    pub hint_block_color: String,
     #[serde(default)]
     pub part_color: crate::hocr_parser::ColorSpecification,
     #[serde(default)]
@@ -133,6 +134,7 @@ impl Default for EditorPalette {
             hint_image_color: "rgba(0, 191, 255, 1)".to_string(),
             hint_callout_color: "rgba(40, 167, 69, 1)".to_string(),
             hint_garbage_color: "rgba(220, 53, 69, 1)".to_string(),
+            hint_block_color: "rgba(138, 43, 226, 1)".to_string(),
         }
     }
 }
@@ -186,6 +188,30 @@ pub struct PixelRect {
     pub bottom: u32,
 }
 
+impl PixelRect {
+    /// The same rectangle in the coordinate type the hOCR side works in.
+    ///
+    /// Hints are stored unsigned because a scan has no negative pixels, while
+    /// hOCR boxes are signed; every consumer of a hint needs this conversion, so
+    /// it lives here rather than being spelled out at each one.
+    pub fn to_bbox(self) -> crate::hocr_parser::HocrBbox {
+        crate::hocr_parser::HocrBbox([
+            self.left as i32,
+            self.top as i32,
+            self.right as i32,
+            self.bottom as i32,
+        ])
+    }
+
+    /// Whether this rectangle wholly encloses `other`. Edges touching counts.
+    pub fn contains(self, other: crate::hocr_parser::HocrBbox) -> bool {
+        other.left() >= self.left as i32
+            && other.top() >= self.top as i32
+            && other.right() <= self.right as i32
+            && other.bottom() <= self.bottom as i32
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "lowercase", tag = "type")]
 pub enum HintType {
@@ -196,6 +222,20 @@ pub enum HintType {
     Image,
     Callout,
     Garbage,
+    /// A region recognised on its own, after being whited out of the page around
+    /// it.
+    ///
+    /// The other four kinds only ever remove something. This one removes the
+    /// region from the mother page -- so the page's own lines stop at its edge
+    /// instead of running through it -- and then puts the region through the
+    /// same treatment a whole page gets, keeping the careas that come back.
+    /// It is the tool for a page where Tesseract joins an info box to the
+    /// column beside it.
+    ///
+    /// Scanning-time only: once the page is recognised the distinction lives on
+    /// in the careas themselves, which the user assigns to flows and layouts.
+    /// Nothing after the initial scan honours a Block, rescans included.
+    Block,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

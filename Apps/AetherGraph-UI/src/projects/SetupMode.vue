@@ -216,6 +216,10 @@
                   <span class="color-swatch" :style="{ backgroundColor: project.editor_palette.hintGarbageColor }"></span>
                   Garbage Hint
                 </li>
+                <li>
+                  <span class="color-swatch" :style="{ backgroundColor: project.editor_palette.hintBlockColor }"></span>
+                  Block Hint
+                </li>
               </ul>
             </div>
             <div v-else>
@@ -259,6 +263,10 @@
                 <div class="color-field">
                   <label>Garbage Hint</label>
                   <sl-color-picker :value="draft.editor_palette.hintGarbageColor" @sl-input="draft.editor_palette.hintGarbageColor = $event.target.value" label="Garbage Hint Color"></sl-color-picker>
+                </div>
+                <div class="color-field">
+                  <label>Block Hint</label>
+                  <sl-color-picker :value="draft.editor_palette.hintBlockColor" @sl-input="draft.editor_palette.hintBlockColor = $event.target.value" label="Block Hint Color"></sl-color-picker>
                 </div>
               </div>
             </div>

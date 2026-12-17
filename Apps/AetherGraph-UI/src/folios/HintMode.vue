@@ -47,7 +47,24 @@
           >
             Garbage <span class="hint-key">G</span>
           </sl-button>
+          <sl-button
+              :variant="activeTool === 'block' ? 'primary' : 'default'"
+              @click="activeTool = 'block'"
+              size="small"
+          >
+            Block <span class="hint-key">B</span>
+          </sl-button>
         </sl-button-group>
+
+        <p class="hint-note">
+          <template v-if="activeNote">
+            <strong>{{ activeNote.label }}.</strong> {{ activeNote.text }}
+          </template>
+          <template v-else>
+            Pick a tool, then drag a box on the page. Every hint is whited out
+            before the page is recognised; what each one puts back differs.
+          </template>
+        </p>
 
         <br><br>
 
@@ -146,24 +163,65 @@ onMounted(() => {
 });
 onUnmounted(() => setActivePanels(null));
 
+/**
+ * What each tool does, in the panel, at the moment the user reaches for it.
+ *
+ * All five white their region out before recognition; the difference is what
+ * comes back afterwards, and that is what a person marking up a page needs to
+ * be told. Kept beside `pointerSettings` so a new tool cannot gain a cursor
+ * without gaining an explanation.
+ */
+const TOOL_NOTES: Record<HintType, { label: string; text: string }> = {
+  dropcap: {
+    label: 'Dropcap',
+    text: 'A decorated initial opening a paragraph. OCR often fails '
+        + 'understanding dropcaps. This is a workaround: Type the letter of the dropcap '
+        + 'below in the list of hints.',
+  },
+  image: {
+    label: 'Image',
+    text: 'A picture. Hidden from the OCR tool, but added as a hOCR image when running OCR.',
+  },
+  callout: {
+    label: 'Callout',
+    text: 'A boxed note, pull quote or sidebar you do not want transcribed. '
+        + 'Callouts repeats existing texts are usually disturbs the meaning. Mark it as a Block '
+        + 'instead if you do want its text.',
+  },
+  garbage: {
+    label: 'Garbage',
+    text: 'Scanning dirt, a stray mark, a library stamp. Hidden from the OCR tool. ',
+  },
+  block: {
+    label: 'Block',
+    text: 'Recognised on its own, the way a whole page is, so no line from the '
+        + 'column around it can run through it. Usually used on information boxes. '
+        + 'Images and other hints can exists inside Blocks too.',
+  },
+};
+
+const activeNote = computed(() =>
+    activeTool.value ? TOOL_NOTES[activeTool.value] : null,
+);
+
 const pointerSettings = computed((): PointerSettings => {
   if (!activeTool.value) return { enabled: false, color: '#808080', icon: 'crosshair', label: '' };
 
   const palette = effectivePalette.value;
 
-  const settings: Record<string, { label: string, color: string }> = {
-    dropcap: { label: 'Dropcap', color: palette.hintDropcapColor },
-    image: { label: 'Image', color: palette.hintImageColor },
-    callout: { label: 'Callout', color: palette.hintCalloutColor },
-    garbage: { label: 'Garbage', color: palette.hintGarbageColor },
+  const colors: Record<HintType, string> = {
+    dropcap: palette.hintDropcapColor,
+    image: palette.hintImageColor,
+    callout: palette.hintCalloutColor,
+    garbage: palette.hintGarbageColor,
+    block: palette.hintBlockColor,
   };
-
-  const current = settings[activeTool.value] || { label: '', color: 'rgba(128, 128, 128, 1)' };
 
   return {
     enabled: true,
-    label: current.label,
-    color: current.color,
+    // The cursor and the note name the tool the same way, from one place.
+    label: TOOL_NOTES[activeTool.value].label,
+    color: colors[activeTool.value] || 'rgba(128, 128, 128, 1)',
     icon: 'crosshair',
   };
 });
@@ -186,6 +244,10 @@ function handleKeyDown(e: KeyboardEvent) {
     activeTool.value = 'garbage';
     return true;
   }
+  if (key === 'b') {
+    activeTool.value = 'block';
+    return true;
+  }
   if (e.key === 'Escape') {
     activeTool.value = null;
     return true;
@@ -198,6 +260,7 @@ function getBadgeVariant(type: HintType) {
   if (type === 'image') return 'info';
   if (type === 'callout') return 'success';
   if (type === 'garbage') return 'danger';
+  if (type === 'block') return 'primary';
   return 'neutral';
 }
 
@@ -249,12 +312,32 @@ function onPagesLoaded() {
   flex-direction: column;
 }
 
+/* Five tools no longer fit the panel's width in one row, so the group wraps
+   rather than pushing the last one out of sight. */
+.hint-tools sl-button-group::part(base) {
+  flex-wrap: wrap;
+}
+
 .hint-key {
   font-weight: 600;
   color: var(--color-text-muted, #6c757d);
   margin-left: 0.2rem;
   font-size: 0.8em;
   opacity: 0.7;
+}
+
+.hint-note {
+  font-size: 0.8rem;
+  line-height: 1.35;
+  color: var(--color-text-muted, #6c757d);
+  margin: 0.75rem 0 0;
+  /* Room for the longest note, so switching tools does not shunt the hint list
+     up and down the panel. */
+  min-height: 5.4em;
+}
+
+.hint-note strong {
+  color: var(--color-text, inherit);
 }
 
 .hint-list-header {

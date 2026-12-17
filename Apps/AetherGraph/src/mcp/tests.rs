@@ -5,7 +5,8 @@ use crate::hocr_parser::{
     HocrBbox, HocrBlock, HocrBlockKind, HocrCarea, HocrLine, HocrPage, HocrWord,
 };
 use crate::routes::projects::models::{
-    Author, CropEdges, EditorPalette, Page, PageDb, Project, SectionKind,
+    Author, CropEdges, EditorPalette, Hint, HintType, Page, PageDb, PixelRect, Project,
+    SectionKind,
 };
 use crate::routes::projects::storage;
 use rmcp::handler::server::wrapper::Parameters;
@@ -625,6 +626,7 @@ fn page_view_echoes_both_page_names_and_keeps_scan_coordinates() {
         &page,
         CropEdges::default(),
         &[],
+        &[],
         false,
         false,
     );
@@ -637,6 +639,60 @@ fn page_view_echoes_both_page_names_and_keeps_scan_coordinates() {
     assert_eq!(b.kind, "paragraph");
     assert_eq!(b.line_count, 3);
     assert_eq!(b.bbox, [100, 200, 900, 360]);
+}
+
+/// What the agent is told about the regions it cannot read.
+///
+/// The complaint this answers is "there is obviously a picture here and get_page shows
+/// nothing". Every kind is reported, garbage included: a hole in the list is harder to
+/// reason from than a complete account.
+#[test]
+fn page_view_reports_every_hint_the_user_marked() {
+    let page = hocr_page(vec![carea(
+        "c1",
+        100,
+        900,
+        vec![paragraph("b1", 200, 3, 60, 48.0)],
+    )]);
+    let page_ref = pages::PageRef {
+        stem: "prolog-5".to_string(),
+        name: "vi".to_string(),
+        scan: "prolog-5.jpg".to_string(),
+    };
+
+    let hint = |hint_type, left, top, right, bottom| Hint {
+        hint_type,
+        area: PixelRect { left, top, right, bottom },
+    };
+    let hints = vec![
+        hint(HintType::DropCap { letter: "V".to_string() }, 100, 200, 160, 260),
+        hint(HintType::Image, 300, 400, 700, 800),
+        hint(HintType::Callout, 1000, 200, 1400, 600),
+        hint(HintType::Garbage, 1500, 2800, 1600, 2900),
+        hint(HintType::Block, 200, 1000, 1800, 1600),
+    ];
+
+    let view = dto::page_view(
+        "book",
+        &page_ref,
+        false,
+        &page,
+        CropEdges::default(),
+        &hints,
+        &[],
+        false,
+        false,
+    );
+
+    let kinds: Vec<&str> = view.hints.iter().map(|h| h.kind.as_str()).collect();
+    assert_eq!(kinds, vec!["dropcap", "image", "callout", "garbage", "block"]);
+
+    // The letter is the one thing a dropcap can still tell the agent about its text.
+    assert_eq!(view.hints[0].letter.as_deref(), Some("V"));
+    assert!(view.hints[1].letter.is_none());
+
+    // Scan pixels, the same space as every other box in the view.
+    assert_eq!(view.hints[4].area, [200, 1000, 1800, 1600]);
 }
 
 #[test]
@@ -668,6 +724,7 @@ fn view_of(page: &HocrPage) -> dto::PageView {
         false,
         page,
         CropEdges::default(),
+        &[],
         &[],
         false,
         false,
@@ -1460,6 +1517,7 @@ fn a_page_reports_its_crop_rectangle_so_position_is_judged_against_the_printed_p
         &page,
         CropEdges::default(),
         &[],
+        &[],
         false,
         false,
     );
@@ -1474,6 +1532,7 @@ fn a_page_reports_its_crop_rectangle_so_position_is_judged_against_the_printed_p
         false,
         &page,
         CropEdges { left: 50, top: 30, right: 100, bottom: 60 },
+        &[],
         &[],
         false,
         false,
@@ -1501,6 +1560,7 @@ fn crop_insets_that_swallow_the_page_report_nothing_rather_than_an_inverted_rect
         false,
         &page,
         CropEdges { left: 1500, top: 0, right: 1500, bottom: 0 },
+        &[],
         &[],
         false,
         false,
