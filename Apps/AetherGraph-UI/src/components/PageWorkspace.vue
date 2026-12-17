@@ -538,11 +538,14 @@ async function scrollPageListItemIntoView(pageIndex: number) {
   await pageListComponentRef.value?.scrollPageIntoView(pageIndex);
 }
 
-async function scrollStripItemIntoView(pageIndex: number) {
+async function scrollStripItemIntoView(
+    pageIndex: number,
+    block: ScrollLogicalPosition = 'nearest',
+) {
   await nextTick();
   stripWorkareaRef.value
       ?.querySelector<HTMLElement>(`[data-page-idx="${pageIndex}"]`)
-      ?.scrollIntoView({block: 'nearest', inline: 'nearest', behavior: 'smooth'});
+      ?.scrollIntoView({block, inline: 'nearest', behavior: 'smooth'});
 }
 
 function focusPage(pageIndex: number) {
@@ -785,6 +788,16 @@ watch(currentPage, (page) => {
       }
     }
   }
+});
+
+// The strip grid reflows when the crop edge or its percentage changes: strips
+// turn into narrow slices, so the row width changes and every page lands
+// somewhere else. Pull the current page back into view, centred, so the user
+// does not have to hunt for it.
+watch(() => [props.stripEdge, props.stripFraction], () => {
+  const pageIndex = currentPageIndex.value;
+  if (pageIndex === null) return;
+  void scrollStripItemIntoView(pageIndex, 'center');
 });
 
 watch(() => hocrContext.error.value, (newError) => {
