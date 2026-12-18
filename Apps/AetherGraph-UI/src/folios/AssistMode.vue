@@ -95,7 +95,9 @@
         </ol>
         <p class="mcp-help-note">
           You can always assign layouts yourself with the (Q) tool in Edit mode, and
-          hand the rest back to the agent.
+          hand the rest back to the agent. If it starts improvising, tell it to read its
+          layout guide first &mdash; the server has one, and it is meant to fetch it
+          unasked.
         </p>
       </sl-details>
 
@@ -138,7 +140,8 @@
         </ol>
         <p class="mcp-help-note">
           You can always assign flows yourself with the (W) tool in Edit mode, and hand
-          the rest back to the agent.
+          the rest back to the agent. If it starts improvising, tell it to read its flow
+          guide first &mdash; the server has one, and it is meant to fetch it unasked.
         </p>
       </sl-details>
     </template>

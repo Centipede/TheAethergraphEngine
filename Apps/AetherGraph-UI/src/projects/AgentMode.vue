@@ -8,7 +8,8 @@
           The agent keeps its own notes on this book in
           <code>{{ overview?.folder ?? `${machineName}/agent` }}</code>, and reads them back at
           the start of every session. This is that folder: read what it has written, and correct
-          it where it is wrong.
+          it where it is wrong. Below it is what the server tells the agent, so you can see both
+          halves of what it is working from.
         </p>
       </div>
 
@@ -45,6 +46,8 @@
           @reload="reloadTools"
       />
 
+      <ServerGuide />
+
       <p class="muted footnote">
         What holds for every book on this machine goes in <code>CLAUDE.md</code> beside the
         projects, which is on the
@@ -61,6 +64,7 @@ import { computed, onMounted, ref, watch } from 'vue';
 import { RouterLink } from 'vue-router';
 import { useHead } from '@unhead/vue';
 import NotesEditor from './agent/NotesEditor.vue';
+import ServerGuide from './agent/ServerGuide.vue';
 import ToolsList from './agent/ToolsList.vue';
 import { loadAgentOverview, loadAgentTools } from '../composables/useAgentFiles';
 import type { AgentOverview } from '../types/agent';
@@ -72,6 +76,10 @@ import type { AgentOverview } from '../types/agent';
  * with half of them. After that the editor owns the notes and this page only
  * refetches the tool listing, so a reload down here never throws away what
  * somebody is typing up there.
+ *
+ * `ServerGuide` loads itself. It shows what the server tells every agent, which
+ * is the same for every book and is not a file anybody here can edit, so it
+ * belongs neither in that request nor behind this page's error state.
  */
 const props = defineProps<{ machineName: string; projectName: string }>();
 

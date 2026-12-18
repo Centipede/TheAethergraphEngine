@@ -57,3 +57,29 @@ export interface AgentOverview {
     notes: NoteDoc;
     tools: ToolListing;
 }
+
+/**
+ * One topic of the server's own guide, as `mcp::guide` compiles it in.
+ *
+ * Not a file on disk like the notes above: this is documentation built into the
+ * binary, which an agent fetches with the `guide` tool. It is here because the
+ * Agent page shows it beside the agent's own notes -- what the server says to
+ * an agent, next to what the agent has worked out for itself.
+ */
+export interface GuideTopic {
+    /** The name an agent passes to the `guide` tool. */
+    name: string;
+    /** When to read it. */
+    summary: string;
+    /** The Markdown itself. */
+    body: string;
+}
+
+/** What the server tells every agent, from `GET /api/agent/guide`. */
+export interface AgentGuide {
+    /** The instructions sent in the MCP handshake, which become a system prompt. */
+    instructions: string;
+    /** Their length. A client with a smaller budget delivers them cut off. */
+    instructions_chars: number;
+    topics: GuideTopic[];
+}

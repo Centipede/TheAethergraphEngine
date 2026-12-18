@@ -4086,3 +4086,129 @@ async fn work_items_are_refused_on_a_project_that_does_not_exist() {
 
     assert!(err.message.contains("list_projects"), "{}", err.message);
 }
+
+// ── THE GUIDE ────────────────────────────────────────────────────────────────
+//
+// What the server says to an agent is as much a part of the interface as the JSON is,
+// and it has failed in the field: one client delivered the instructions truncated
+// mid-word, dropping every procedure past the layout pass. These tests hold the split
+// that fixed it -- orientation in the instructions, procedure in a topic -- so that the
+// next person to add a paragraph is told where it goes.
+
+use super::guide;
+
+/// The tool list as a client sees it, descriptions included.
+fn listed_tools() -> Vec<rmcp::model::Tool> {
+    super::AetherGraphMcp::tool_router().list_all()
+}
+
+fn listed_tool(name: &str) -> rmcp::model::Tool {
+    listed_tools()
+        .into_iter()
+        .find(|t| t.name == name)
+        .unwrap_or_else(|| panic!("no tool called {name}"))
+}
+
+#[test]
+fn the_server_instructions_are_the_orientation_and_nothing_else() {
+    use rmcp::ServerHandler;
+
+    let scratch = Scratch::new("guide-instructions");
+    let state = scratch_project(&scratch, vec![], &two_column_hocr());
+    let info = super::AetherGraphMcp::new(state).get_info();
+
+    assert_eq!(info.instructions.as_deref(), Some(guide::ORIENTATION));
+}
+
+#[test]
+fn the_guide_tool_advertises_every_topic() {
+    let description = listed_tool("guide").description.unwrap_or_default();
+
+    for topic in guide::TOPICS {
+        assert!(
+            description.contains(topic.name),
+            "the guide tool does not list the '{}' topic, so an agent has no way to \
+             learn it exists",
+            topic.name
+        );
+    }
+}
+
+/// Every tool that starts a multi-page job points at the topic that explains it. A guide
+/// nobody is sent to is a guide nobody reads, and the pointer is the only thing that
+/// survives a client truncating the instructions.
+#[test]
+fn procedure_starting_tools_point_at_their_topic() {
+    for (tool, topic) in [
+        ("assign_layouts", "layouts"),
+        ("assign_flows", "flows"),
+        ("find_heading_candidates", "toc-markup"),
+        ("change_word_texts", "ocr-correction"),
+        ("add_work_items", "work-items"),
+        ("list_work_items", "work-items"),
+    ] {
+        let description = listed_tool(tool).description.unwrap_or_default();
+        let pointer = format!("guide([\"{topic}\"])");
+        assert!(
+            description.contains(&pointer),
+            "{tool} never sends the agent to {pointer}"
+        );
+    }
+}
+
+/// Every `guide(["..."])` written in a tool description must name a real topic, for the
+/// same reason the guide's own prose is checked: a pointer to a topic that does not
+/// exist teaches an agent a call that fails.
+#[test]
+fn tool_descriptions_point_only_at_topics_that_exist() {
+    for tool in listed_tools() {
+        let description = tool.description.unwrap_or_default();
+        let mut rest = description.as_ref();
+        while let Some(at) = rest.find("guide([\"") {
+            rest = &rest[at + 8..];
+            let end = rest.find('"').expect("a closing quote in a guide pointer");
+            let name = &rest[..end];
+            assert!(
+                guide::topic(name).is_some(),
+                "{} points at guide topic '{name}', which does not exist",
+                tool.name
+            );
+            rest = &rest[end..];
+        }
+    }
+}
+
+#[tokio::test]
+async fn guide_returns_the_topics_asked_for() {
+    let scratch = Scratch::new("guide-render");
+    let state = scratch_project(&scratch, vec![], &two_column_hocr());
+    let mcp = super::AetherGraphMcp::new(state);
+
+    let text = mcp
+        .guide(Parameters(super::GuideArgs {
+            topics: vec!["stopping".to_string()],
+        }))
+        .await
+        .unwrap();
+
+    assert!(text.contains("# When a page cannot be finished"));
+    assert!(!text.contains("# Assigning flows"));
+}
+
+#[tokio::test]
+async fn guide_refuses_an_unknown_topic_and_names_the_real_ones() {
+    let scratch = Scratch::new("guide-unknown");
+    let state = scratch_project(&scratch, vec![], &two_column_hocr());
+    let mcp = super::AetherGraphMcp::new(state);
+
+    let err = mcp
+        .guide(Parameters(super::GuideArgs {
+            topics: vec!["merging".to_string()],
+        }))
+        .await
+        .map(|_| ())
+        .expect_err("no such topic");
+
+    assert!(err.message.contains("merging"), "{}", err.message);
+    assert!(err.message.contains("careas"), "{}", err.message);
+}

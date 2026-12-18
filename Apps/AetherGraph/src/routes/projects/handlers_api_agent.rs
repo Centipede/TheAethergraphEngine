@@ -150,3 +150,51 @@ pub async fn agent_tool_get(
         Err(e) => fail(e),
     }
 }
+
+// ── WHAT THE SERVER TELLS AN AGENT ───────────────────────────────────────────
+//
+// The same `guides/*.md` the MCP `guide` tool serves, read-only, so the Agent
+// page can show the user exactly what an agent is told: the instructions that
+// go into its system prompt and every topic it can fetch. Nothing here is
+// per-project -- the guide is the same for every book -- so it hangs off
+// `/api/agent` beside the shared brief rather than under a project.
+//
+// One source, two readers. A copy of this prose in the interface would drift
+// from the server's within a release, and the drift would be invisible: the
+// user would be reading advice no agent was given.
+
+/// What the server says to an agent, in one request.
+#[derive(serde::Serialize)]
+pub struct AgentGuide {
+    /// The server instructions, as sent in the MCP handshake.
+    instructions: &'static str,
+    /// How long they are, which is the number that matters: a client with a
+    /// smaller budget than this delivers them cut off.
+    instructions_chars: usize,
+    topics: &'static [crate::mcp::guide::Topic],
+}
+
+pub async fn agent_guide_get() -> Response {
+    Json(AgentGuide {
+        instructions: crate::mcp::guide::ORIENTATION,
+        instructions_chars: crate::mcp::guide::ORIENTATION.chars().count(),
+        topics: crate::mcp::guide::TOPICS,
+    })
+    .into_response()
+}
+
+/// One topic, for a reader that wants to link straight to it.
+pub async fn agent_guide_topic_get(RoutePath(name): RoutePath<String>) -> Response {
+    match crate::mcp::guide::topic(&name) {
+        Some(topic) => Json(topic).into_response(),
+        None => (
+            StatusCode::NOT_FOUND,
+            format!(
+                "no guide topic '{}'. The topics are: {}.",
+                name,
+                crate::mcp::guide::names()
+            ),
+        )
+            .into_response(),
+    }
+}

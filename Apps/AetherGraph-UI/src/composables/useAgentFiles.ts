@@ -1,5 +1,5 @@
 import { computed, ref, type Ref } from 'vue';
-import type { AgentOverview, NoteDoc, ToolDoc, ToolListing } from '../types/agent';
+import type { AgentGuide, AgentOverview, NoteDoc, ToolDoc, ToolListing } from '../types/agent';
 
 /**
  * Reading and writing the agent's Markdown files.
@@ -29,6 +29,15 @@ export const loadAgentTool = (machineName: string, path: string) =>
             .map(encodeURIComponent)
             .join('/')}`,
     );
+
+/**
+ * What the server tells every agent: the instructions and every guide topic.
+ *
+ * Not per-project, and not a file the agent owns -- it is compiled into the
+ * server. The page reads it so the person can see what an agent was told
+ * without being asked to take our word for it.
+ */
+export const loadAgentGuide = () => get<AgentGuide>('/api/agent/guide');
 
 /** `agent/tools/`, on its own, for a reload that leaves the editor alone. */
 export const loadAgentTools = (machineName: string) =>

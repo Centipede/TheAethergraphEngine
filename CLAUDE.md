@@ -27,6 +27,17 @@ Two apps under `Apps/`:
 - `vite.config.ts` — `build.outDir` points to `../AetherGraph/static`; `/api` proxied to `http://127.0.0.1:8080` in dev
 - Single-file components always order their blocks `<template>` → `<script setup lang="ts">` → `<style scoped>`. No exceptions; a component in any other order is a bug to fix while you are in the file.
 
+**MCP server** — `Apps/AetherGraph/src/mcp/`
+- The server instructions in `get_info` are orientation only, and are the whole of
+  `src/mcp/guides/orientation.md`. They go into an agent's system prompt and at least one
+  client truncates them, so a paragraph added there pushes the tail out of sight. A test
+  holds them under 2,000 characters.
+- Procedure — how to do a job over several pages, what to settle with the user, what
+  cannot be undone — goes in a guide topic: a file in `src/mcp/guides/`, registered in
+  `src/mcp/guide.rs`, fetched by the agent with the `guide` tool and shown to the user on
+  the project's Agent page. Never add it to the instructions.
+- A tool description keeps what one call needs and points at the topic for the rest.
+
 The Ingestor handles scanned image/PDF ingestion, page naming, and section structure creation. See [Documentation/Planning/Ingestor.md](Documentation/Planning/Ingestor.md) for full spec.
 
 An agent working on a book keeps its own notes beside it: `projects/CLAUDE.md`, `projects/<machine-name>/agent/NOTES.md` and `projects/<machine-name>/agent/tools/`. The UI reads and edits them on the project's Agent page. See [Documentation/Planning/AgentFiles.md](Documentation/Planning/AgentFiles.md).
