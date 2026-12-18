@@ -21,7 +21,7 @@ use crate::hocr_parser::{HocrBlockMetrics, HocrCarea, HocrPage};
 use crate::mcp::features::{self, BlockFeatures, PageStats};
 use crate::mcp::headings::{self, Candidate};
 use crate::mcp::pages::PageRef;
-use crate::routes::projects::models::{CropEdges, Project};
+use crate::routes::projects::models::{CropEdges, Hint, HintType, Project};
 
 // ── PROJECTS ─────────────────────────────────────────────────────────────────
 
@@ -304,7 +304,7 @@ pub struct LineView {
     /// own — compare the typefaces with `get_block_image` instead.
     pub x_size: Option<f32>,
     /// The line's individual words, present only when `include_words` was asked for.
-    /// This is where the ids that `change_word_texts` and `remove_words` take come from.
+    /// This is where the ids that `change_word_texts` and `remove_items` take come from.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub words: Option<Vec<WordView>>,
 }
@@ -312,7 +312,7 @@ pub struct LineView {
 /// One word: hOCR's leaf element, and the unit a text correction acts on.
 #[derive(serde::Serialize, schemars::JsonSchema)]
 pub struct WordView {
-    /// Identifier of this word, e.g. `word_1_12`. `change_word_texts` and `remove_words`
+    /// Identifier of this word, e.g. `word_1_12`. `change_word_texts` and `remove_items`
     /// take these. They are not stable across edits: merging or rescanning words renumbers
     /// them, so read them again after any write rather than reusing a list.
     pub id: String,
@@ -411,6 +411,40 @@ pub struct CareaClusterView {
     pub gaps: Vec<CareaGapView>,
 }
 
+/// A region the user marked by hand before recognition.
+///
+/// These are the answer to "the scan plainly has a picture (or a decorated initial, or
+/// a boxed note) and `get_page` reports nothing there". The recogniser was given this
+/// page with every one of these regions whited out, so no block, line or word covers
+/// them — not because the content is missing from the book, but because somebody
+/// decided the recogniser would do more harm than good on it.
+///
+/// They ARE in the images: `get_page_image` and `get_block_image` show the page as
+/// printed. To learn what is in one of these regions, look at it.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct HintView {
+    /// What the user marked it as:
+    ///
+    /// * `dropcap` — a decorated initial opening a paragraph. Its letter is below, and
+    ///   the word it belongs to carries it as `dropcap`, so this text is not lost.
+    /// * `image` — a picture. It comes back on the page as an `image` block with no
+    ///   text, which is all there is to say about it.
+    /// * `callout` — a boxed note, pull quote or sidebar the user judged not worth
+    ///   transcribing. Its text is genuinely absent from the page.
+    /// * `garbage` — scanning dirt, a stray mark, a library stamp. Nothing to recover.
+    /// * `block` — a region recognised SEPARATELY, as a page in its own right, and
+    ///   already merged into the careas below. Nothing is missing here: this is the
+    ///   user telling the recogniser not to run lines from the surrounding column
+    ///   through the box. Treat its careas as ordinary content.
+    pub kind: String,
+    /// The region `[left, top, right, bottom]` in original scan pixels, the same space
+    /// every other box in this view uses.
+    pub area: [i32; 4],
+    /// For a `dropcap`, the letter the user typed. Absent for every other kind.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub letter: Option<String>,
+}
+
 /// One page's structure, with visual measurements for every block.
 #[derive(serde::Serialize, schemars::JsonSchema)]
 pub struct PageView {
@@ -453,6 +487,26 @@ pub struct PageView {
     /// each carea in turn, NOT across the page — so do not order blocks by their `top`
     /// coordinate across different careas.
     pub careas: Vec<CareaView>,
+    /// Regions the user marked by hand, which the recogniser was not shown. Read this
+    /// before concluding that something visible in the scan is missing from the page:
+    /// usually it is one of these.
+    pub hints: Vec<HintView>,
+}
+
+fn hint_view(hint: &Hint) -> HintView {
+    let (kind, letter) = match &hint.hint_type {
+        HintType::DropCap { letter } => ("dropcap", Some(letter.clone())),
+        HintType::Image => ("image", None),
+        HintType::Callout => ("callout", None),
+        HintType::Garbage => ("garbage", None),
+        HintType::Block => ("block", None),
+    };
+
+    HintView {
+        kind: kind.to_string(),
+        area: hint.area.to_bbox().0,
+        letter,
+    }
 }
 
 fn metrics_view(m: &HocrBlockMetrics) -> MetricsView {
@@ -598,6 +652,7 @@ pub fn page_view(
     has_edits: bool,
     page: &HocrPage,
     crop_edges: CropEdges,
+    hints: &[Hint],
     neighbours: &[HocrPage],
     include_lines: bool,
     include_words: bool,
@@ -624,6 +679,10 @@ pub fn page_view(
             .iter()
             .map(|c| carea_view(c, &stats, &repeats, include_lines, include_words))
             .collect(),
+        // Every kind, garbage included. A complete account of what the user marked
+        // is easier to reason from than a list with a hole in it, and an agent that
+        // knows a mark is dirt knows not to go looking.
+        hints: hints.iter().map(hint_view).collect(),
     }
 }
 
@@ -926,20 +985,25 @@ pub struct ChangeWordTextsResult {
     pub folio_url: String,
 }
 
-/// What `remove_words` did to the book.
+/// What `remove_items` did to the book.
 #[derive(serde::Serialize, schemars::JsonSchema)]
-pub struct RemoveWordsResult {
+pub struct RemoveItemsResult {
     pub machine_name: String,
     pub stem: String,
     /// The page number as printed in the book.
     pub name: String,
-    /// The words that are now gone.
+    /// The tier that was removed: `word`, `line`, `block` or `carea`.
+    pub kind: String,
+    /// The ids you asked for that are now gone, in the order you gave them.
     pub removed: Vec<String>,
+    /// Elements you did not name that went with them, because your removals left them
+    /// empty: the line whose last word you took, the block that was that line's last, the
+    /// carea that was that block's last. Read these before you act on ids you read
+    /// earlier — they are the part of the page that moved without being asked to.
+    pub cascaded: Vec<String>,
     /// False when nothing was removed and no file was written.
     pub changed: bool,
-    /// Anything the user should know about what just happened — in particular the words
-    /// that had already gone because an earlier removal in the same call emptied their
-    /// line.
+    /// Anything the user should know about what just happened.
     pub warnings: Vec<String>,
     /// Where to look at the result in the user's browser.
     pub folio_url: String,

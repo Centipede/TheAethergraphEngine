@@ -368,6 +368,25 @@ export function pageQueue(items: WorkItem[], pages: Page[]): QueueEntry[] {
     return out;
 }
 
+/**
+ * The entry after a given item in a queue, or null when it is the last.
+ *
+ * What "the next one" means when an item is settled from the navigator: the
+ * next item, not the next page, because two items on one page are two pieces
+ * of work and the panel is walking the work. It does not wrap, for the same
+ * reason the arrows do not -- being sent back to the front of the book reads
+ * as a bug.
+ *
+ * An id the queue does not hold answers null rather than the first entry: the
+ * caller asked where to go after something that is not here, and guessing
+ * would move the user somewhere they never pointed at.
+ */
+export function entryAfter(queue: QueueEntry[], id: string): QueueEntry | null {
+    const at = queue.findIndex((entry) => entry.item.id === id);
+    if (at === -1) return null;
+    return queue[at + 1] ?? null;
+}
+
 /** The distinct pages a queue touches, ascending. One entry per page. */
 export function queuePages(queue: QueueEntry[]): number[] {
     return [...new Set(queue.map((entry) => entry.pageIndex))].sort((a, b) => a - b);

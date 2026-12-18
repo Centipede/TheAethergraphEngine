@@ -886,6 +886,39 @@ impl HocrPage {
             self.insert_careas_after(carea_index, new_careas);
         }
     }
+    /// Fold careas recognised apart from the page into it, each one placed by
+    /// where it sits on the paper.
+    ///
+    /// A carea goes before the first carea further down the page than itself, so
+    /// an info box recognised on its own lands in the middle of the document
+    /// order rather than after everything else. That is an approximation of
+    /// reading order, not a claim to it: a multi-column page has no single
+    /// answer, and the user settles it by assigning flows and layouts. It is the
+    /// one placement rule, shared by the Tesseract and the PDF path.
+    ///
+    /// The ids come from a separate recognition pass, so they collide with the
+    /// page's own; they are reassigned here before anything is inserted.
+    pub fn insert_careas_by_position(&mut self, mut new_careas: Vec<HocrCarea>) {
+        if new_careas.is_empty() {
+            return;
+        }
+
+        self.assign_unique_ids_to_careas(&mut new_careas);
+
+        for carea in new_careas {
+            let at = self
+                .careas
+                .iter()
+                .position(|existing| existing.bbox.top() > carea.bbox.top())
+                .unwrap_or(self.careas.len());
+            self.careas.insert(at, carea);
+        }
+
+        // The page's own box is left as it is. A block is part of the page it was
+        // cut out of, so folding it back in cannot change the page's extent --
+        // and `HocrPage::rebuild_bbox` would set the frame to the union of the
+        // careas, which is a smaller thing than the recognised image.
+    }
     pub fn insert_careas_after(&mut self, index: usize, new_careas: Vec<HocrCarea>) {
         if index < self.careas.len() {
             let mut tail = self.careas.split_off(index + 1);

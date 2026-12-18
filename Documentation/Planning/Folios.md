@@ -126,9 +126,27 @@ Hinting before OCR scanning is worth the trouble (like cropping).
 **Images**, especially non-page-wide images, will usually also cause problems.
 **Callouts** should also be marked and ignored during OCR scanning. They hold little intellectual value.
 **Garbage** should typically also be removed to avoid the trouble later.
+**Blocks** are for the page where Tesseract runs a line of the column straight
+through an info box, joining text from two content areas into one. A Block is
+whited out of the page like the rest, so the page's own lines stop at its edge,
+and is then put through exactly the treatment a whole page gets: the same image
+pipeline, the same recogniser, the same parser, with the page's other hints
+applied inside it. Only the outer page container of the result is thrown away;
+its content areas are merged back into the page, each placed by where it sits on
+the paper. A Block can therefore hold dropcaps, images, callouts and garbage of
+its own.
 
 All these areas will be whited out before sending the page to the scanner. 
 Dropcaps and images are then reinserted as best as possible after receiving the OCR scan.
+
+A Block is a scanning-time device only. Once the page is recognised, what it
+achieved lives on in the content areas themselves — which the user assigns to
+flows and layouts — so nothing afterwards honours it: rescanning a carea or a
+word inside a Block ignores it rather than handing the recogniser a blank, and
+the processed scan — the Processing view in the canvas, and the crop a work item
+shows — leaves a Block's region showing. The other four hints are honestly white
+there, never having been read; a Block's text was read, and a reader asked to
+judge one of its words needs to see it.
 
 ### Mode: Recognise regions
 

@@ -41,6 +41,12 @@
                   Work
                   <span v-if="openWorkItems > 0" class="subpage-count">{{ openWorkItems }}</span>
                 </RouterLink>
+                <RouterLink
+                    :to="{ name: 'project-agent', params: { machineName } }"
+                    class="subpage-link"
+                >
+                  Agent
+                </RouterLink>
               </div>
             </Transition>
           </div>

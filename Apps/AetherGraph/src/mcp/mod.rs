@@ -7,6 +7,14 @@
 //!
 //! Adding a tool means adding one `#[tool]` fn to the `impl AetherGraphMcp` block below.
 //!
+//! Prose that tells an agent how to carry out a multi-page job does NOT go here and
+//! does not go in the server instructions: it goes in [`guide`], as a topic file, and
+//! reaches the agent through the `guide` tool when it is relevant. The instructions are
+//! a system prompt and at least one client truncates them, so every paragraph added
+//! there pushes the tail out of sight. A tool description keeps what one call needs --
+//! its arguments, what it refuses, what cannot be undone -- and points at the topic for
+//! the procedure around it.
+//!
 //! Almost everything here is read-only. The exceptions are `set_focus`/`release_focus`,
 //! which touch in-memory session state and never a book, and `mark_heading` and
 //! `assign_layouts`, the two tools that edit a page. Both write through `hocr_edit`, the
@@ -29,6 +37,7 @@
 
 pub mod dto;
 pub mod features;
+pub mod guide;
 pub mod headings;
 pub mod pages;
 
@@ -63,6 +72,13 @@ const DEFAULT_PADDING: u32 = 24;
 // ── TOOL PARAMETERS ──────────────────────────────────────────────────────────
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct GuideArgs {
+    /// Which topics to read, by name. Asking for several at once is fine, and cheaper
+    /// than one call each. An unknown name refuses the call and lists the real ones.
+    pub topics: Vec<String>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 pub struct ProjectArgs {
     /// The project's `machine_name`, as returned by `list_projects`.
     pub machine_name: String,
@@ -83,7 +99,7 @@ pub struct PageArgs {
     pub include_lines: Option<bool>,
     /// Also return each line's individual words, with their ids, text and confidence.
     /// This is the only way to learn the word ids that `change_word_texts` and
-    /// `remove_words` take. Off by default, and expensive: a page holds a few dozen
+    /// `remove_items` take. Off by default, and expensive: a page holds a few dozen
     /// blocks but several hundred words, so ask for it on the page you are correcting
     /// and not while surveying a book. Implies `include_lines`, since words are reported
     /// inside their lines.
@@ -106,8 +122,8 @@ pub struct ChangeWordTextsArgs {
 pub struct WordTextEntry {
     /// The word's id, e.g. `word_1_12`, from `get_page` with `include_words`.
     pub word_id: String,
-    /// What the word should say. Empty is refused; `remove_words` is how a word goes
-    /// away.
+    /// What the word should say. Empty is refused; `remove_items` with kind `word` is
+    /// how a word goes away.
     pub text: String,
     /// How sure of this reading you are, 0 to 100, which becomes the word's confidence.
     /// Send 100 when the scan plainly says it, and a lower figure when you are reading a
@@ -118,14 +134,21 @@ pub struct WordTextEntry {
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
-pub struct RemoveWordsArgs {
+pub struct RemoveItemsArgs {
     /// The project's `machine_name`.
     pub machine_name: String,
-    /// Which page the words are on: the scan stem or the printed page number.
+    /// Which page the elements are on: the scan stem or the printed page number.
     pub page: String,
-    /// The words to remove, by id, from `get_page` with `include_words`. Only word ids
-    /// are accepted: this tool cannot delete a line, a block or a carea.
-    pub word_ids: Vec<String>,
+    /// Which tier the ids name: `word`, `line`, `block` or `carea`. Every id in the call
+    /// must be of this tier. The ids do say their own tier, so this is not there to be
+    /// looked up -- it is there for you to state what you mean to remove, so that an id
+    /// gone stale since you read the page is refused instead of taking out a whole column
+    /// you never meant to touch.
+    pub kind: String,
+    /// The elements to remove, by id, from `get_page` -- block and carea ids come back by
+    /// default, line ids with `include_lines`, word ids with `include_words`. Send a
+    /// page's removals in one call: the page is written once either way.
+    pub item_ids: Vec<String>,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -560,8 +583,15 @@ impl AetherGraphMcp {
             .collect()
     }
 
-    /// The page scan with the project's crop, processing settings and hints applied, so
-    /// the agent sees the same image the user is looking at.
+    /// The page scan with the project's crop and processing settings applied.
+    ///
+    /// Hints are deliberately NOT applied. They are applied for the recogniser, and
+    /// for the user's own view, because whiting out a dropcap or a picture is what
+    /// keeps it out of the text. An agent needs the opposite: the region's absence
+    /// from `get_page` is precisely what it cannot work out on its own, and a white
+    /// rectangle where the book has a picture is a puzzle rather than information.
+    /// So the agent is shown the page as it is printed, and told in `get_page`
+    /// which regions the recogniser never saw.
     fn processed_scan(&self, machine_name: &str, page: &Page) -> Result<Vec<u8>, McpError> {
         let project = self.project(machine_name)?;
         let path = self
@@ -580,7 +610,7 @@ impl AetherGraphMcp {
             &bytes,
             Some(page.crop_edges),
             project.processing.as_ref(),
-            &page.hints,
+            &[],
         )
         .map_err(|e| McpError::internal_error(format!("image pipeline failed: {e}"), None))
     }
@@ -747,12 +777,57 @@ impl AetherGraphMcp {
     fn folio_url(machine_name: &str, mode: &str, stem: &str) -> String {
         format!("/projects/{machine_name}/folios/{mode}/{stem}")
     }
+
+    /// Read the tier a caller named, or refuse with the four it could have said.
+    fn item_kind(name: &str) -> Result<hocr_edit::ItemKind, McpError> {
+        hocr_edit::ItemKind::parse(name).ok_or_else(|| {
+            McpError::invalid_params(
+                format!(
+                    "'{name}' is not a tier of a page, and nothing was removed. They are: \
+                     {}, outermost first. A carea is a column or a band, a block a \
+                     paragraph-level element inside it, a line a row of words, and a word \
+                     a single one.",
+                    hocr_edit::ItemKind::ALL
+                        .map(|k| k.as_str())
+                        .join(", ")
+                ),
+                None,
+            )
+        })
+    }
+
+    /// Which `get_page` call reports ids of this tier.
+    ///
+    /// Appended to a refusal about an id, because an agent that was given the wrong tier's
+    /// ids needs to know which call hands out the right ones -- and because every id on a
+    /// page is renumbered by a merge or a rescan, so a list read two writes ago is fiction.
+    fn where_ids_come_from(kind: hocr_edit::ItemKind) -> &'static str {
+        match kind {
+            hocr_edit::ItemKind::Carea | hocr_edit::ItemKind::Block => {
+                "Carea and block ids come from get_page, which reports them by default, \
+                 and they are renumbered by any merge or rescan."
+            }
+            hocr_edit::ItemKind::Line => {
+                "Line ids come from get_page with include_lines, and they are renumbered \
+                 by any merge or rescan."
+            }
+            hocr_edit::ItemKind::Word => {
+                "Word ids come from get_page with include_words, and they are renumbered \
+                 by any merge or rescan."
+            }
+        }
+    }
 }
 
 #[tool_router]
 impl AetherGraphMcp {
     pub fn new(state: AppState) -> Self {
         Self { state }
+    }
+
+    #[tool(description = guide::tool_description())]
+    async fn guide(&self, Parameters(args): Parameters<GuideArgs>) -> Result<String, McpError> {
+        guide::render(&args.topics).map_err(|message| McpError::invalid_params(message, None))
     }
 
     #[tool(
@@ -834,7 +909,10 @@ impl AetherGraphMcp {
                        be read column by column. And no single size measurement is \
                        reliable: when the numbers are close, confirm against the scan \
                        with get_page_image or get_block_image. All coordinates are \
-                       original scan pixels."
+                       original scan pixels. The result also lists the regions the user \
+                       hinted by hand, which the recogniser was never shown -- read \
+                       those before concluding that something visible in the scan is \
+                       missing from the page."
     )]
     async fn get_page(
         &self,
@@ -855,6 +933,7 @@ impl AetherGraphMcp {
             has_edits,
             &parsed,
             page.crop_edges,
+            &page.hints,
             &neighbours,
             // Words are nested inside lines, so asking for words without lines would
             // report nothing at all. Take the request as meaning what it plainly means.
@@ -867,9 +946,12 @@ impl AetherGraphMcp {
         description = "Look at a whole page scan. Works whether or not the page has been \
                        OCR'd, so it is the way to read something OCR cannot handle, such \
                        as a multi-column table of contents. The image has the project's \
-                       crop, processing settings and hints applied, so it matches what \
-                       the user sees. The image may be downscaled; never measure \
-                       coordinates off it, take them from get_page instead."
+                       crop and processing settings applied, but NOT its hints: a \
+                       dropcap, a picture or a hinted block is whited out for the \
+                       recogniser and shown here as it is printed, which is why \
+                       get_page reports no text for it. get_page lists those regions. \
+                       The image may be downscaled; never measure coordinates off it, \
+                       take them from get_page instead."
     )]
     async fn get_page_image(
         &self,
@@ -907,7 +989,10 @@ impl AetherGraphMcp {
                        careas, blocks, lines or words from get_page and get a cropped \
                        image of each. Passing several ids returns several crops in one \
                        result, which is the way to compare how two headings are set and \
-                       decide whether they are the same level."
+                       decide whether they are the same level. As with get_page_image, \
+                       the crops show the page as printed, hinted regions included, so \
+                       a dropcap or a picture beside the text is visible here even \
+                       though no block reports it."
     )]
     async fn get_block_image(
         &self,
@@ -1011,7 +1096,10 @@ impl AetherGraphMcp {
 
     #[tool(
         description = "Find the lines on a page that form a heading named in a table of \
-                       contents. Give it the entry's title and the page the entry cites, \
+                       contents. READ guide([\"toc-markup\"]) BEFORE THE FIRST CALL OF \
+                       A RUN: marking a book up from its contents has an order to it, and \
+                       parameters to agree with the user first. \
+                       Give it the entry's title and the page the entry cites, \
                        and it returns ranked runs of consecutive lines that could be that \
                        heading, each with the block ids to pass to mark_heading. \
                        It matches lines, not blocks, because whether OCR made a heading \
@@ -1278,43 +1366,34 @@ impl AetherGraphMcp {
     }
 
     #[tool(
-        description = "Assign careas on one page to the project's layouts. A layout is a \
-                       named area that recurs through the book -- a column, a margin, a \
-                       page-wide band -- named by the user, who describes each one in \
-                       prose that get_project returns. Match a carea's bbox against those \
-                       descriptions, judging position against the page's crop rectangle \
-                       rather than the whole scan, and pass every carea you have decided \
-                       about in one call. \
+        description = "Assign careas on one page to the project's layouts. READ \
+                       guide([\"layouts\"]) BEFORE THE FIRST CALL OF A RUN: it has the \
+                       procedure, what to settle with the user first, and how to judge a \
+                       carea against a layout's description. \
+                       A layout is a named area that recurs through the book -- a column, \
+                       a margin, a page-wide band -- named by the user, who describes each \
+                       one in prose that get_project returns. Pass every carea you have \
+                       decided about on the page in one call. \
                        One entry is one group: `carea_ids` plus the layout they belong \
-                       to. With `merge` true the group is merged into a single carea \
-                       which then carries the layout -- that is how to consolidate a \
-                       column the recogniser cut into several careas. Without `merge`, \
-                       each carea in the group simply gets the layout. The evidence for \
-                       merging is in `get_page`: `carea_clusters` groups the page's \
-                       careas by the horizontal space they share, keeps page-wide bands \
-                       apart from the columns, gives each vertical gap in multiples of \
-                       the page's body leading, and says whether a group is contiguous. \
-                       Careas about a line apart whose left and right edges line up are \
-                       one column; careas several lines apart, or edges that do not line \
-                       up, are separate areas. Only merge when the user has asked for \
-                       careas to be consolidated, and say which ones you are about to \
-                       merge first: a merge is undone only by restoring the whole page \
-                       from its OCR output. A group that is not contiguous in document \
-                       order cannot be merged, and this tool then refuses the WHOLE call \
-                       and names the careas in the way. A merge keeps only the first \
-                       carea's id, flow and layout, so it also refuses a group whose \
-                       careas carry a different layout, or different flows, unless you \
-                       pass reassign true. CAREAS THAT ALREADY HAVE A LAYOUT ARE LEFT \
-                       ALONE unless you pass reassign true, which you should only do if \
-                       the user has asked for existing assignments to be changed: they \
-                       assign layouts by hand too, and this tool must not quietly undo \
-                       that. The result lists the careas still without a layout; the page \
-                       is only finished when that list is empty. Do not guess at a carea \
-                       no layout describes -- that usually means the scan is at fault, \
-                       with one box holding both a margin and a column, so stop, show the \
-                       user the page with set_focus in edit mode, and ask them to rework \
-                       it. This tool writes the page's edited hOCR, so has_edits \
-                       reads true for that page from then on."
+                       to. Without `merge`, each carea in the group simply gets the \
+                       layout. With `merge` true the group is merged into a single carea \
+                       which then carries it -- a merge keeps only the first carea's id, \
+                       flow and layout and is undone only by restoring the whole page from \
+                       its OCR output, so read guide([\"careas\"]) before passing it. \
+                       CAREAS THAT ALREADY HAVE A LAYOUT ARE LEFT ALONE unless you pass \
+                       reassign true, which you should only do if the user has asked for \
+                       existing assignments to be changed: they assign layouts by hand \
+                       too, and this tool must not quietly undo that. \
+                       Refusals leave the page untouched, so they are always safe to \
+                       correct and retry. A group that is not contiguous in document order \
+                       cannot be merged and refuses the WHOLE call, naming the careas in \
+                       the way; so does a merge of careas carrying a different layout, or \
+                       different flows, unless reassign is true. \
+                       The result lists the careas still without a layout; the page is \
+                       only finished when that list is empty. Do not guess at a carea no \
+                       layout describes -- see guide([\"stopping\"]). This tool writes \
+                       the page's edited hOCR, so has_edits reads true for that page from \
+                       then on."
     )]
     async fn assign_layouts(
         &self,
@@ -1647,46 +1726,38 @@ impl AetherGraphMcp {
     }
 
     #[tool(
-        description = "Assign the project's named flows to the careas of ONE page, and \
-                       optionally merge careas as you go. A flow is a reading stream \
-                       through the book -- body text, footnotes, callouts, captions -- \
-                       named by the user, who describes each one in prose that \
-                       get_project returns. Unlike a layout, a flow is not decided from \
-                       where a carea sits: it is decided from what the text in it IS. \
-                       get_page gives you that evidence, since each carea comes back \
-                       with its blocks, their kind and their text, and get_block_image \
-                       shows you how a stretch is set when the words alone do not \
-                       settle it. Match those against the descriptions and pass every \
-                       carea you have decided about in one call. \
+        description = "Assign the project's named flows to the careas of ONE page. READ \
+                       guide([\"flows\"]) BEFORE THE FIRST CALL OF A RUN: it has the \
+                       procedure, what to settle with the user first, and why this pass \
+                       reads different evidence from the layout pass. \
+                       A flow is a reading stream through the book -- body text, \
+                       footnotes, callouts, captions -- named by the user, who describes \
+                       each one in prose that get_project returns. Unlike a layout, a flow \
+                       is not decided from where a carea sits but from what the text in it \
+                       IS. Pass every carea you have decided about on the page in one \
+                       call. \
                        One entry is one group: `carea_ids` plus the flow they belong to. \
-                       With `merge` true the group is merged into a single carea which \
-                       then carries the flow -- that is how to consolidate a run of \
-                       careas the recogniser cut out of one stretch of a single stream. \
-                       Without `merge`, each carea in the group simply gets the flow. \
-                       `carea_clusters` in get_page is the geometric evidence for \
-                       merging, as it is for layouts, but a shared column is not on its \
-                       own a reason to merge for a flow: two careas in the same column \
-                       can be body text and a footnote. Only merge when the careas are \
-                       one stretch of one stream AND the user has asked for careas to be \
-                       consolidated, and say which ones you are about to merge first: a \
-                       merge is undone only by restoring the whole page from its OCR \
-                       output. A group that is not contiguous in document order cannot \
-                       be merged, and this tool then refuses the WHOLE call and names \
-                       the careas in the way. A merge keeps only the first carea's id, \
-                       flow and layout, so it also refuses a group whose careas carry a \
-                       different flow, or different layouts, unless you pass reassign \
-                       true. CAREAS THAT ALREADY HAVE A FLOW ARE LEFT ALONE unless you \
-                       pass reassign true, which you should only do if the user has \
-                       asked for existing assignments to be changed: they assign flows \
-                       by hand too, and this tool must not quietly undo that. The result \
-                       lists the careas still without a flow; the page is only finished \
-                       when that list is empty. Do not guess at a carea no flow \
-                       describes -- either the user has not described the stream it \
-                       belongs to, in which case ask them to, or the scan is at fault \
-                       with one box holding two streams at once, in which case stop, \
-                       show the user the page with set_focus in edit mode, and ask them \
-                       to rework it. This tool writes the page's edited hOCR, so \
-                       has_edits reads true for that page from then on."
+                       Without `merge`, each carea in the group simply gets the flow. With \
+                       `merge` true the group is merged into a single carea which then \
+                       carries it -- but a shared column is not on its own a reason to \
+                       merge for a flow, since two careas in one column can be body text \
+                       and a footnote. A merge keeps only the first carea's id, flow and \
+                       layout and is undone only by restoring the whole page from its OCR \
+                       output, so read guide([\"careas\"]) before passing it. \
+                       CAREAS THAT ALREADY HAVE A FLOW ARE LEFT ALONE unless you pass \
+                       reassign true, which you should only do if the user has asked for \
+                       existing assignments to be changed: they assign flows by hand too, \
+                       and this tool must not quietly undo that. \
+                       Refusals leave the page untouched, so they are always safe to \
+                       correct and retry. A group that is not contiguous in document order \
+                       cannot be merged and refuses the WHOLE call, naming the careas in \
+                       the way; so does a merge of careas carrying a different flow, or \
+                       different layouts, unless reassign is true. \
+                       The result lists the careas still without a flow; the page is only \
+                       finished when that list is empty. Do not guess at a carea no flow \
+                       describes -- see guide([\"stopping\"]). This tool writes the \
+                       page's edited hOCR, so has_edits reads true for that page from then \
+                       on."
     )]
     async fn assign_flows(
         &self,
@@ -2016,7 +2087,9 @@ impl AetherGraphMcp {
     }
 
     #[tool(
-        description = "Correct what one or more words on a page say. This changes a book: \
+        description = "Correct what one or more words on a page say. Read \
+                       guide([\"ocr-correction\"]) before the first call of a run. \
+                       This changes a book: \
                        it writes the page's edited hOCR, so has_edits reads true for that \
                        page from then on. The word keeps its box and its language, so \
                        this is the tool for a word the recogniser misread, not for one it \
@@ -2030,7 +2103,8 @@ impl AetherGraphMcp {
                        and they go stale: merging or rescanning words renumbers them, so \
                        read the page again after any write rather than reusing a list. \
                        Empty text is refused, because a blanked word stays in the page \
-                       where nobody can see it; remove_words is how a word goes away. \
+                       where nobody can see it; remove_items with kind 'word' is how a \
+                       word goes away. \
                        Send a page's corrections in one call. If any word in the call is \
                        refused, none of them is changed, so a refusal is always safe to \
                        correct and retry. Retype only what the scan actually says, \
@@ -2070,10 +2144,7 @@ impl AetherGraphMcp {
                     // own wordings, which is why matching on them is safe here.
                     let about_an_id = e.contains("is not a word") || e.contains("No element");
                     let message = if about_an_id {
-                        format!(
-                            "{e} Word ids come from get_page with include_words, and they \
-                             are renumbered by any merge or rescan."
-                        )
+                        format!("{e} {}", Self::where_ids_come_from(hocr_edit::ItemKind::Word))
                     } else {
                         e
                     };
@@ -2114,54 +2185,72 @@ impl AetherGraphMcp {
     }
 
     #[tool(
-        description = "Remove one or more words from a page. This changes a book: it \
-                       writes the page's edited hOCR, so has_edits reads true for that \
-                       page from then on, and the only way back is restoring the page \
-                       from its OCR output, which loses every other edit on it. Use this \
-                       for words the recogniser invented out of specks, stains or page \
-                       furniture -- not for words it misread, which change_word_texts \
-                       corrects in place. Removing the last word of a line removes the \
-                       line too, and that cascades up to the block and the carea, so \
-                       emptying a block is a way to delete it by accident: say which \
-                       words you mean to remove and why before you call. Only word ids \
-                       are accepted, from get_page with include_words."
+        description = "Remove elements from a page: words, lines, blocks or careas. This \
+                       changes a book: it writes the page's edited hOCR, so has_edits \
+                       reads true for that page from then on, and there is no undo -- the \
+                       only way back is restoring the page from its OCR output, which \
+                       loses every other edit on it. Say which tier you mean in kind, and \
+                       pass ids of that tier only: an id of another tier, or one that is \
+                       not on the page, refuses the whole call and removes nothing, so a \
+                       refusal is always safe to correct and retry. Removing the last \
+                       child of an element removes that element too, and it cascades -- a \
+                       line's last word takes the line, that block's last line takes the \
+                       block, that carea's last block takes the carea. Emptying something \
+                       is therefore a way to delete it by accident; the answer reports \
+                       under 'cascaded' whatever went that you did not name, and every id \
+                       you read before the call is stale after it. What each tier is for: \
+                       words for text the recogniser invented out of specks, stains or \
+                       page furniture, never for a word it merely misread, which \
+                       change_word_texts corrects in place; lines for a whole row of such; \
+                       blocks for a paragraph-level element that is not text at all, a \
+                       rule or a margin number or a scanning artefact; careas for a column \
+                       or band that is not part of the book's text. A carea holds the most \
+                       and is the least recoverable, so say which careas you mean and why \
+                       before you call. Ids come from get_page: block and carea ids by \
+                       default, line ids with include_lines, word ids with include_words."
     )]
-    async fn remove_words(
+    async fn remove_items(
         &self,
-        Parameters(args): Parameters<RemoveWordsArgs>,
-    ) -> Result<Json<dto::RemoveWordsResult>, McpError> {
-        if args.word_ids.is_empty() {
+        Parameters(args): Parameters<RemoveItemsArgs>,
+    ) -> Result<Json<dto::RemoveItemsResult>, McpError> {
+        let kind = Self::item_kind(&args.kind)?;
+
+        if args.item_ids.is_empty() {
             return Err(McpError::invalid_params(
-                "No word ids given. Pass the ids of the words to remove.".to_string(),
+                format!(
+                    "No {} ids given. Pass the ids of the {} to remove.",
+                    kind.as_str(),
+                    kind.plural()
+                ),
                 None,
             ));
         }
 
-        let (page_ref, (removed, mut warnings), changed) =
+        let (page_ref, removal, changed) =
             self.edit_page(&args.machine_name, &args.page, |parsed| {
-                let out = hocr_edit::remove_words(parsed, &args.word_ids).map_err(|e| {
-                    McpError::invalid_params(
-                        format!(
-                            "{e} Word ids come from get_page with include_words. To delete \
-                             anything larger than a word, the user does it in the Folios \
-                             editor."
-                        ),
-                        None,
-                    )
-                })?;
-                let changed = !out.0.is_empty();
+                let out =
+                    hocr_edit::remove_items(parsed, kind, &args.item_ids).map_err(|e| {
+                        McpError::invalid_params(
+                            format!("{e} {}", Self::where_ids_come_from(kind)),
+                            None,
+                        )
+                    })?;
+                let changed = !out.removed.is_empty();
                 Ok((out, changed))
             })?;
 
+        let mut warnings = removal.warnings;
         if !changed {
             warnings.push("Nothing was removed, so the page was not written.".to_string());
         }
 
-        Ok(Json(dto::RemoveWordsResult {
+        Ok(Json(dto::RemoveItemsResult {
             machine_name: args.machine_name.clone(),
             stem: page_ref.stem.clone(),
             name: page_ref.name.clone(),
-            removed,
+            kind: kind.as_str().to_string(),
+            removed: removal.removed,
+            cascaded: removal.cascaded,
             changed,
             warnings,
             folio_url: Self::folio_url(&args.machine_name, "edit", &page_ref.stem),
@@ -2170,7 +2259,8 @@ impl AetherGraphMcp {
 
     #[tool(
         description = "List a project's work items: the queue the user and you \
-                       share. An item is something to be done on a book, a page \
+                       share, which guide([\"work-items\"]) describes in full. \
+                       An item is something to be done on a book, a page \
                        or a section -- a message, a note, a page to rescan, \
                        markup to fix, a word neither of you can read. Call this \
                        at the start of a session to see what is outstanding, and \
@@ -2256,8 +2346,10 @@ impl AetherGraphMcp {
 
     #[tool(
         description = "File work items for the user: the way to hand back what \
-                       you cannot or should not do yourself. This is how a sweep \
-                       ends. 'Find all pages where the paragraphs look \
+                       you cannot or should not do yourself. Read \
+                       guide([\"work-items\"]) for what makes an item usable to \
+                       somebody who has not read your conversation. \
+                       This is how a sweep ends. 'Find all pages where the paragraphs look \
                        discontinuous and mark them for me' is this tool, once, \
                        with every page in the one call. \
                        Leave an item rather than guessing. A carea no layout \
@@ -2783,163 +2875,11 @@ impl ServerHandler for AetherGraphMcp {
             // can never name 2026-07-28, since that revision replaced the handshake with
             // per-request `_meta`; rmcp negotiates 2025-11-25 there and handles the newer
             // stateless path on its own when a client asks for it.
-            .with_instructions(
-                "AetherGraph ingests, transcribes and indexes scanned books and \
-                 documents, preserving their physical layout and structural hierarchy. \
-                 Work is organised into projects, one per book or document.\n\n\
-                 Three things to know before working on a book.\n\n\
-                 1. Every project is identified by its machine_name; use that value, not \
-                 the display name and not the abbrev, whenever a tool or an API route \
-                 asks which project to act on.\n\n\
-                 2. A page has two names and they usually differ. The scan stem (such as \
-                 prolog-5) is the identifier the tools take. The printed page name (such \
-                 as vi, or 11) is what the reader sees and what the user will say. Front \
-                 matter is often numbered in Roman numerals, and scan numbering can be \
-                 offset from printed numbering, so never assume page 11 is side-011. Call \
-                 list_pages to get the mapping, and tell the user the printed name while \
-                 passing the stem to tools.\n\n\
-                 3. All coordinates are original scan pixels. Images returned by \
-                 get_page_image and get_block_image may be downscaled and state their \
-                 scale; take geometry from get_page, never by measuring an image.\n\n\
-                 4. A page number in a table of contents is approximate. The heading it \
-                 names often sits on the following page, and sometimes at the foot of the \
-                 one before. Search a small window around it rather than concluding the \
-                 heading is missing.\n\n\
-                 When working through pages, call set_focus first for each page so the \
-                 user's screen follows along, and release_focus when you finish.\n\n\
-                 Marking up a book from its table of contents goes like this. Read the \
-                 contents pages with get_page_image rather than get_page: they are \
-                 usually multi-column and OCR interleaves the columns. Before starting, \
-                 ask the user how this book sets its headings, and turn what they say \
-                 into parameters rather than keeping it in your head -- 'chapters appear \
-                 as \"Chapter 4:\" above the title' means max_lines 3 and ignore_leading \
-                 [\"Chapter\"]. Say back which parameters you chose, so the user can \
-                 correct you before a whole book is marked. Then call list_pages once and \
-                 keep the printed-name to stem mapping. Work through the entries in book \
-                 order: set_focus on the page, call find_heading_candidates with every \
-                 entry that cites it, and mark_heading the ones that come back unique. \
-                 Look at anything ambiguous with get_block_image before marking it. \
-                 Keep a list of the entries you could not place, with the reason for \
-                 each, and give the user that list at the end: an honest miss list is \
-                 worth more than a guess, because a wrong heading is harder to find \
-                 later than a missing one.\n\n\
-                 Assigning layouts to a range of pages goes like this. A layout is a \
-                 named area that recurs through the book -- a column, a margin, a \
-                 page-wide band. The names are the user's own system, decided by looking \
-                 through the physical book, and get_project returns each one with the \
-                 user's prose description of where it sits. That description is what you \
-                 match careas against. If a layout has no description, or one too vague \
-                 to tell its area from another's, ask the user to write it in the \
-                 project Overview before you start; do not infer an area from a name.\n\n\
-                 Judge a carea's position against the page's crop rectangle, which \
-                 get_page returns as `crop`, and not against page_bbox: the crop is the \
-                 printed page, while page_bbox includes the scanning edges. Printed page \
-                 names very typically run even for left-hand pages and odd for \
-                 right-hand ones, so a description that treats the two sides \
-                 differently can be applied from the printed name -- but it is a \
-                 convention, not a guarantee, so say which way you are reading it and \
-                 let the user correct you.\n\n\
-                 Before starting, settle one thing with the user and say it back: \
-                 whether careas that already have a layout may be changed. 'Find the \
-                 careas without layouts and assign them one' means leaving them alone, \
-                 which is what assign_layouts does by default. Only a request as \
-                 explicit as 'assign layouts to all careas, including the ones that \
-                 already have one' warrants reassign true. The user assigns layouts by \
-                 hand as well, and overwriting their work quietly is worse than doing \
-                 too little.\n\n\
-                 Then, for each page in order: set_focus on it, get_page, decide which \
-                 layout each carea belongs to, looking at anything ambiguous with \
-                 get_block_image first, and call assign_layouts once with every carea \
-                 you have decided about. The result lists the careas still without a \
-                 layout; the page is done only when that list is empty.\n\n\
-                 Consolidating careas. The recogniser routinely cuts one column into \
-                 several careas, and get_page shows it: carea_clusters groups the \
-                 careas by the horizontal space they share, holds page-wide bands apart \
-                 from the columns so that one band crossing the page cannot chain every \
-                 column together, gives each vertical gap in multiples of the page's \
-                 body leading, and says whether a group is contiguous in document \
-                 order. Careas about a line apart with their edges aligned are one \
-                 column; careas several lines apart are separate areas. Say which \
-                 careas you mean to merge and why before you merge them: a merge keeps \
-                 only the first carea's id, flow and layout, and the only way back is \
-                 restoring the page from its OCR output. Then pass the group as one \
-                 assign_layouts entry with merge true. Only a contiguous group can be \
-                 merged -- where one is not, a heading or a band is usually sitting in \
-                 the middle of the column, and the honest answer is two careas both \
-                 carrying that layout rather than a reordered page.\n\n\
-                 Assigning flows is the other half of the same page, and a separate \
-                 pass over it. A flow is a reading stream rather than an area: body \
-                 text, footnotes, callouts, captions. get_project returns each flow with \
-                 the user's description of it, and what you match those against is what \
-                 the text IS -- get_page gives each carea's blocks with their kind and \
-                 their text, and get_block_image shows how a stretch is set when the \
-                 words alone do not settle it. A carea's position is weak evidence here: \
-                 body text and a footnote share a column. As with layouts, settle with \
-                 the user first whether careas that already have a flow may be changed, \
-                 and if a flow has no description, or one too vague to tell its stream \
-                 from another's, ask them to write it in the project Overview rather \
-                 than inferring it from the name. Then, for each page: set_focus, \
-                 get_page, and one assign_flows call with every carea you have decided \
-                 about. assign_flows can merge too, but a shared column is not a reason \
-                 to merge for a flow -- only merge careas that are one stretch of one \
-                 stream.\n\n\
-                 Flows and layouts are two passes, not one, and the order matters only \
-                 in that a pass which merged anything leaves every consumed id stale. \
-                 Call get_page again before the second pass over a page you have just \
-                 merged on, rather than reusing the list you already have.\n\n\
-                 Correcting OCR text. Call get_page with include_words to get the \
-                 word ids, and read the low-confidence words against the scan with \
-                 get_block_image before touching any of them. Then send the page's \
-                 corrections in one change_word_texts call, each with a wconf saying \
-                 how sure of that reading you are: 100 where the scan is plain, lower \
-                 where the word is damaged, so that the figure a later reader sorts by \
-                 still means something. Retype what the page \
-                 actually says, and nothing else: a word you corrected into what the \
-                 sentence ought to say reads perfectly and is wrong forever, because \
-                 nobody downstream has any reason to doubt it. Where the scan is \
-                 genuinely unreadable, leave the word as it is and tell the user which \
-                 one it was -- a visible OCR error is a thing they can fix, a confident \
-                 guess is not. remove_words is for words the recogniser made out of \
-                 specks and stains, not for words it misread.\n\n\
-                                  Stop at the first page you cannot finish. Scans are imperfect, and the \
-                 usual reason a carea fits no layout is that the box itself is wrong -- \
-                 one carea holding both a margin and a column, or text from two columns \
-                 at once. No layout describes that, and a guess would be worse than \
-                 stopping. Do not skip the page and carry on either. Call set_focus on \
-                 it in edit mode so the user is looking straight at the problem, name \
-                 the carea and say what is wrong with it, and ask them to rework it by \
-                 hand -- sometimes that means deleting the page and rescanning it under \
-                 controlled conditions. Wait for them, then resume from that page. \
-                 Working this way the two of you can ping-pong through a book.\n\n\
-                 Work items are how that handover survives you stopping. An item is a \
-                 short typed record on a book or a page -- a message to be read, a note, \
-                 a page that wants rescanning, markup to be put right, a word you cannot \
-                 read -- and the user works through them on the project's Work page, \
-                 which lets them jump straight to the page each one is about. File them \
-                 with add_work_items, all of a run's items in one call. \n\n\
-                 This changes what to do when you cannot finish a page. If the user is \
-                 there, still stop and ask: a conversation settles it faster than a \
-                 queue. But when you are working through many pages, or they have left \
-                 you to it, file an item and carry on rather than abandoning the run or \
-                 guessing -- then tell them at the end how many you filed and what the \
-                 commonest problem was. An honest queue of twelve items is worth far \
-                 more than five pages done and seven guessed at. \n\n\
-                 Two things make an item usable. Write the body for somebody who has not \
-                 read your conversation: what is wrong, what you tried, what you think \
-                 should happen. And whenever you name element ids, send an excerpt of \
-                 what the text says, because ids are renumbered by any merge, split or \
-                 rescan, and an item whose ids have gone stale is worth only as much as \
-                 its excerpt. \n\n\
-                 Read the queue as well as writing it. list_work_items at the start of a \
-                 session says what is outstanding, and with audience 'agent' it says what \
-                 the user has left for you to do. An interpret_word answer comes back as \
-                 a reply on that item, so that is where to look for the reading they \
-                 gave you. Close an item when the thing it asked for has actually been \
-                 done, with a note saying what you did; closing one of theirs in silence \
-                 looks exactly like dismissing it. An item the user wrote is theirs: \
-                 reply to it rather than rewriting it, and delete nothing without asking."
-                    .to_string(),
-            )
+            // Orientation only. The whole of it is `guides/orientation.md`, and every
+            // procedure lives in a `guide` topic instead -- see [`guide`] for the
+            // measurement that forced that split. `guide(["instructions"])` returns
+            // this same text, for a client that delivered it cut short.
+            .with_instructions(guide::ORIENTATION.to_string())
     }
 }
 

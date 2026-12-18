@@ -7,10 +7,13 @@ pub mod handlers_api;
 pub mod handlers_api_pdf;
 pub mod handlers_api_pdf_text;
 pub mod handlers_api_hocr;
+pub mod hint_blocks;
 pub mod hocr_edit;
 pub mod structure_sync;
 pub mod worknotes;
 pub mod handlers_api_worknotes;
+pub mod agent_files;
+pub mod handlers_api_agent;
 
 #[allow(dead_code)]
 fn parse_date(s: &str) -> Option<time::Date> {

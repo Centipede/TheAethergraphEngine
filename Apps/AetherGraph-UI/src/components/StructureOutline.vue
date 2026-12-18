@@ -14,11 +14,11 @@
     </div>
 
     <template v-if="structure.headlines.length > 0">
-      <div class="sidebar-lead headlines-lead">
-        <div class="sidebar-lead-label">Headlines</div>
-        <div class="sidebar-lead-info" v-if="isFiltered">
+      <div class="list-caption">
+        <span>Headings</span>
+        <span class="list-caption-info" v-if="isFiltered">
           {{ visibleCount }} of {{ structure.headlines.length }}
-        </div>
+        </span>
       </div>
 
       <div class="headline-controls">
@@ -86,7 +86,9 @@
             v-for="row in group.rows"
             :key="row.key"
             class="outline-item headline-item"
-            :class="{ 'is-linked': row.is_linked }"
+            :class="{ 'is-linked': row.is_linked, 'is-unplaced': row.pageIndex === null }"
+            :title="rowTooltip(row)"
+            @click="goTo(row)"
         >
           <span class="page-label" v-if="group.showPage">{{ row.page }}</span>
           <span class="kind-label">{{ sectionKindLabel(row.kind) }}</span>
@@ -112,6 +114,18 @@ import {
 const props = defineProps<{
   structure: StructureDb;
   pages: Page[];
+}>();
+
+const emit = defineEmits<{
+  /**
+   * Go to this page, and to the block the row points at.
+   *
+   * Named as `WorkItemsPanel`'s event is, and for the same reason: a sidebar
+   * panel says where the user wants to be, the workspace owns getting there.
+   * The block id rides along for whoever can act on one -- in a folio mode the
+   * row is a way into that heading, not only onto its page.
+   */
+  navigate: [pageIndex: number, blockId: string];
 }>();
 
 // ── Sections ─────────────────────────────────────────────────────────
@@ -157,6 +171,8 @@ const UNPLACED = Number.MAX_SAFE_INTEGER;
 interface HeadlineRow {
   key: string;
   page: string;
+  /** Book position of the page, or null when no page carries that name. */
+  pageIndex: number | null;
   block_id: string;
   is_linked: boolean;
   kind: SectionKind | null;
@@ -179,7 +195,7 @@ interface PlacedHeadline {
   order: number;
 }
 
-const grouping = ref<Grouping>('1');
+const grouping = ref<Grouping>('10');
 /**
  * The levels to show, or null for all of them.
  *
@@ -301,10 +317,31 @@ function toRow(entry: PlacedHeadline): HeadlineRow {
   return {
     key: `${entry.origin}:${entry.headline.page}/${entry.headline.block_id}`,
     page: entry.headline.page,
+    // `buildPageOrder` keys on `Page.index`, the authority on book position,
+    // so the sort key is also the page the workspace has to go to.
+    pageIndex: entry.order === UNPLACED ? null : entry.order,
     block_id: entry.headline.block_id,
     is_linked: entry.headline.is_linked,
     kind: entry.headline.kind ?? null,
   };
+}
+
+/**
+ * Follow a row to its heading.
+ *
+ * A row whose page is not in the database goes nowhere -- there is nothing to
+ * navigate to, and the tooltip says so rather than the click failing silently.
+ */
+function goTo(row: HeadlineRow): void {
+  if (row.pageIndex === null) return;
+  emit('navigate', row.pageIndex, row.block_id);
+}
+
+function rowTooltip(row: HeadlineRow): string {
+  if (row.pageIndex === null) {
+    return `No page named ${row.page} in this project`;
+  }
+  return `Go to ${row.page} \u00b7 ${row.block_id}`;
 }
 
 const headlineGroups = computed<HeadlineGroup[]>(() => {
@@ -387,22 +424,53 @@ const headlineGroups = computed<HeadlineGroup[]>(() => {
   font-size: 0.8rem;
 }
 
+/*
+ * Indented past the section tree's rows: these hang under a caption and the
+ * controls, and the step in says they belong to that list rather than to the
+ * tree above it.
+ */
+.headline-item {
+  padding-left: 0.9rem;
+  cursor: pointer;
+}
+
 /* Narrower than the section tree's, which has a whole row to itself. */
 .headline-item .kind-label {
   margin-right: 0.35rem;
 }
 
-/*
- * `.sidebar-lead` itself is global, from PageWorkspace's unscoped style --
- * redefining it here would cost the flex row the controls sit on. Only the
- * rule that separates this list from the section tree above it belongs here.
- */
-.headlines-lead {
-  border-top: 1px solid var(--color-border, #dee2e6);
+/* Nowhere to go: no page in the database carries this row's name. */
+.headline-item.is-unplaced {
+  cursor: default;
+  opacity: 0.6;
 }
 
-.headlines-lead .sidebar-lead-label {
+/*
+ * Deliberately not a `.sidebar-lead`: that global class belongs to the pane
+ * headers in PageWorkspace, which fold their panel when clicked. Worn here it
+ * made this caption look exactly like the control above it while doing
+ * nothing, and with the sidebar folded it became a second rotated rail label.
+ * This is only a caption, so it is styled as one -- same quiet treatment as
+ * `.group-label` below, plus a rule to part it from the section tree above.
+ */
+.list-caption {
+  display: flex;
+  flex-direction: row;
+  align-items: baseline;
+  gap: 0.35rem;
+  padding: 0.45rem 0.5rem 0.15rem;
+  font-size: 0.7rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--color-text-dimmed, #6c757d);
   cursor: default;
+}
+
+.list-caption-info {
+  font-weight: 300;
+  text-transform: none;
+  letter-spacing: 0;
 }
 
 /*
@@ -504,6 +572,6 @@ const headlineGroups = computed<HeadlineGroup[]>(() => {
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
-  color: var(--color-text-muted, #6c757d);
+  color: var(--color-text-dimmed, #6c757d);
 }
 </style>

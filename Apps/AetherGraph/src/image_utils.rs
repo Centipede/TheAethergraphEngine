@@ -1,5 +1,5 @@
 use crate::hocr_parser::HocrBbox;
-use crate::routes::projects::models::{CropEdges, Hint, ProcessingSettings};
+use crate::routes::projects::models::{CropEdges, Hint, HintType, ProcessingSettings};
 use image::{GenericImage, GenericImageView, ImageFormat};
 use std::io::Cursor;
 
@@ -90,6 +90,42 @@ pub fn apply_processing_settings(
     }
 
     img
+}
+
+/// The hints that should be whited out of `region`.
+///
+/// Every hint masks the region it covers, with one exception: a Block hint that
+/// encloses `region` is dropped, because masking it would hand the caller a
+/// blank image. That covers both callers. A Block's own recognition pass asks
+/// for its own area, so the Block itself drops out while its siblings -- and
+/// every dropcap, image, callout and garbage mark inside it -- still mask; and a
+/// carea or word rescan inside a Block asks for a box the Block encloses, where
+/// the Block has already done its work and has nothing left to say.
+pub fn hints_for_region(hints: &[Hint], region: HocrBbox) -> Vec<Hint> {
+    hints
+        .iter()
+        .filter(|hint| {
+            !(matches!(hint.hint_type, HintType::Block) && hint.area.contains(region))
+        })
+        .cloned()
+        .collect()
+}
+
+/// The hints to white out of a scan that a person is going to look at.
+///
+/// Block hints are dropped; the other four stay. What a dropcap, image, callout
+/// or garbage mark covers was genuinely never read, so a white rectangle is the
+/// honest picture of it. A Block's region was read -- in a recognition pass of
+/// its own -- and its careas, lines and words sit on the page like any others,
+/// so a work item can be filed against one and a rescan will happily return its
+/// text. Masking it would blank the picture at exactly the spot the reader has
+/// been asked to judge.
+pub fn hints_for_display(hints: &[Hint]) -> Vec<Hint> {
+    hints
+        .iter()
+        .filter(|hint| !matches!(hint.hint_type, HintType::Block))
+        .cloned()
+        .collect()
 }
 
 /// White out regions defined by hints (dropcaps and images).
@@ -252,5 +288,99 @@ pub fn extract_and_process_carea_image(
             final_img = apply_processing_settings(final_img, s);
         }
         write_image_without_unneeded_alpha(final_img, format)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::routes::projects::models::PixelRect;
+
+    fn hint(hint_type: HintType, left: u32, top: u32, right: u32, bottom: u32) -> Hint {
+        Hint {
+            hint_type,
+            area: PixelRect { left, top, right, bottom },
+        }
+    }
+
+    /// The block being recognised must not mask itself, or the recogniser gets a
+    /// white rectangle. Everything inside it still masks: that is the whole point
+    /// of treating the block the way a page is treated.
+    #[test]
+    fn a_block_does_not_mask_its_own_region_but_everything_inside_it_does() {
+        let block = hint(HintType::Block, 100, 100, 900, 900);
+        let hints = vec![
+            block.clone(),
+            hint(HintType::Image, 200, 200, 400, 400),
+            hint(HintType::DropCap { letter: "D".to_string() }, 120, 120, 180, 180),
+            hint(HintType::Garbage, 800, 800, 880, 880),
+        ];
+
+        let kept = hints_for_region(&hints, block.area.to_bbox());
+
+        assert_eq!(kept.len(), 3, "the block itself is gone, the three inside it stay");
+        assert!(!kept.iter().any(|h| matches!(h.hint_type, HintType::Block)));
+    }
+
+    /// A second block elsewhere on the page is ordinary content to mask: the
+    /// first block's job is to look like a page with everything else taken out.
+    #[test]
+    fn a_sibling_block_still_masks() {
+        let first = hint(HintType::Block, 100, 100, 900, 900);
+        let hints = vec![first.clone(), hint(HintType::Block, 1100, 100, 1900, 900)];
+
+        let kept = hints_for_region(&hints, first.area.to_bbox());
+
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].area.left, 1100);
+    }
+
+    /// Rescanning a carea that sits inside a block: the block has already done
+    /// its work, and honouring it now would return a blank.
+    #[test]
+    fn a_rescan_inside_a_block_is_not_blanked_by_it() {
+        let hints = vec![
+            hint(HintType::Block, 100, 100, 900, 900),
+            hint(HintType::Image, 200, 200, 400, 400),
+        ];
+
+        let kept = hints_for_region(&hints, HocrBbox([150, 450, 850, 600]));
+
+        assert_eq!(kept.len(), 1, "the enclosing block drops, the image inside stays");
+        assert!(matches!(kept[0].hint_type, HintType::Image));
+    }
+
+    /// A page-wide pass asks for the whole scan, which no block encloses, so
+    /// every hint masks -- including the blocks, whose regions the mother page
+    /// must not see.
+    #[test]
+    fn the_mother_page_masks_every_hint_including_blocks() {
+        let hints = vec![
+            hint(HintType::Block, 100, 100, 900, 900),
+            hint(HintType::Callout, 1000, 100, 1200, 300),
+        ];
+
+        let kept = hints_for_region(&hints, HocrBbox([0, 0, 2000, 3000]));
+
+        assert_eq!(kept.len(), 2);
+    }
+
+    /// The picture a person is shown: a block's text was recognised and can be
+    /// filed against, so blanking it would hide the very thing being judged.
+    /// The other four were never read and are honestly white.
+    #[test]
+    fn a_displayed_scan_keeps_its_blocks_and_masks_the_rest() {
+        let hints = vec![
+            hint(HintType::Block, 100, 100, 900, 900),
+            hint(HintType::Image, 1000, 100, 1200, 300),
+            hint(HintType::DropCap { letter: "D".to_string() }, 120, 120, 180, 180),
+            hint(HintType::Callout, 1300, 100, 1500, 300),
+            hint(HintType::Garbage, 1600, 100, 1700, 200),
+        ];
+
+        let kept = hints_for_display(&hints);
+
+        assert_eq!(kept.len(), 4);
+        assert!(!kept.iter().any(|h| matches!(h.hint_type, HintType::Block)));
     }
 }

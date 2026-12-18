@@ -82,12 +82,23 @@
             done: entry.item.status === 'done',
           }"
       >
-        <button type="button" class="wi-row" :title="rowTooltip(entry.item)" @click="pick(entry)">
-          <sl-icon class="wi-kind" :name="kindMeta(entry.item.kind).icon"></sl-icon>
-          <span class="wi-page">{{ pageLabel(entry.pageIndex) }}</span>
-          <span class="wi-title">{{ entry.item.title }}</span>
-          <sl-icon v-if="entry.item.author.by === 'agent'" class="wi-by" name="robot"></sl-icon>
-        </button>
+        <div class="wi-line">
+          <button type="button" class="wi-row" :title="rowTooltip(entry.item)" @click="pick(entry)">
+            <sl-icon class="wi-kind" :name="kindMeta(entry.item.kind).icon"></sl-icon>
+            <code class="wi-id">{{ entry.item.id }}</code>
+            <span class="wi-page">{{ pageLabel(entry.pageIndex) }}</span>
+            <span class="wi-title">{{ entry.item.title }}</span>
+            <sl-icon v-if="entry.item.author.by === 'agent'" class="wi-by" name="robot"></sl-icon>
+          </button>
+
+          <RouterLink
+              class="wi-open"
+              :to="itemLink(entry.item)"
+              :title="`Open ${entry.item.id} on the Work page`"
+          >
+            <sl-icon name="box-arrow-up-right" :label="`Open ${entry.item.id} on the Work page`"></sl-icon>
+          </RouterLink>
+        </div>
 
         <div v-if="expandedId === entry.item.id" class="wi-detail">
           <p v-if="entry.item.body" class="wi-body">{{ entry.item.body }}</p>
@@ -101,7 +112,7 @@
           <p v-if="entry.item.replies.length" class="wi-replies">
             {{ entry.item.replies.length }}
             {{ entry.item.replies.length === 1 ? 'reply' : 'replies' }} —
-            <RouterLink :to="workPageLink">read them</RouterLink>
+            <RouterLink :to="itemLink(entry.item)">read them</RouterLink>
           </p>
 
           <div class="wi-actions">
@@ -113,6 +124,11 @@
             <RouterLink class="wi-action" :to="modeLink(entry)">
               <sl-icon name="box-arrow-up-right"></sl-icon>
               {{ modeLabel(entry.item) }}
+            </RouterLink>
+
+            <RouterLink class="wi-action" :to="itemLink(entry.item)">
+              <sl-icon name="chat-left-text"></sl-icon>
+              Reply
             </RouterLink>
           </div>
         </div>
@@ -129,6 +145,7 @@ import type { WorkItem, Worker, WorkStatus } from '../types/worknotes';
 import { useWorkNotesContext } from '../composables/useWorkNotes';
 import {
   emptyFilter,
+  entryAfter,
   folioRouteFor,
   kindMeta,
   matchesFilter,
@@ -258,7 +275,9 @@ function pageLabel(pageIndex: number): string {
 function rowTooltip(item: WorkItem): string {
   const meta = kindMeta(item.kind);
   const who = item.author.label || (item.author.by === 'agent' ? 'the AI' : 'me');
-  return [`${meta.label} · by ${who}`, item.title, item.body ?? ''].filter(Boolean).join('\n');
+  return [`${item.id} · ${meta.label} · by ${who}`, item.title, item.body ?? '']
+      .filter(Boolean)
+      .join('\n');
 }
 
 function modeLabel(item: WorkItem): string {
@@ -281,10 +300,33 @@ function pick(entry: QueueEntry): void {
   }
 }
 
+/**
+ * Tick an item off, and move on to the next piece of work.
+ *
+ * Settling an item from the navigator is a step in a walk: the panel opens the
+ * next item waiting and takes the workspace to its page, so the user carries on
+ * rather than hunting for where they were. The successor is read from the
+ * visible queue before the write, so the filters and "Here" decide what counts
+ * as next, and it is only acted on once the server has confirmed the tick --
+ * nothing is written optimistically, and a failed tick must not move anybody.
+ *
+ * Reopening moves nothing. It undoes a mistake; it is not progress.
+ */
 async function toggleDone(item: WorkItem): Promise<void> {
+  const closing = item.status === 'open';
+  const next = closing ? entryAfter(queue.value, item.id) : null;
+
   busyId.value = item.id;
   try {
-    await setStatus(item.id, item.status === 'open' ? 'done' : 'open');
+    const saved = await setStatus(item.id, closing ? 'done' : 'open');
+    if (!saved || !closing) return;
+
+    // Null at the end of the queue: collapse and stay put. The work is done
+    // and there is nowhere further to go.
+    expandedId.value = next ? next.item.id : null;
+    if (next && next.pageIndex !== props.currentPageIndex) {
+      emit('navigate', next.pageIndex);
+    }
   } finally {
     busyId.value = null;
   }
@@ -294,6 +336,22 @@ const workPageLink = computed((): RouteLocationRaw => ({
   name: 'project-work',
   params: { machineName: props.machineName },
 }));
+
+/**
+ * The Work page, at this item.
+ *
+ * A RouterLink and not a click handler, because this is the way out of the
+ * navigator and into the only place an item can be replied to or edited: it
+ * needs a real href, so the page it leads to can be opened in a second tab
+ * with the book still open in the first.
+ */
+function itemLink(item: WorkItem): RouteLocationRaw {
+  return {
+    name: 'project-work',
+    params: { machineName: props.machineName },
+    hash: `#${item.id}`,
+  };
+}
 
 // An item that has been filtered out of the list should not stay expanded
 // underneath a row that is no longer there.
@@ -390,11 +448,18 @@ defineExpose({
   background: var(--color-bg-muted, #f1f3f5);
 }
 
+.wi-line {
+  display: flex;
+  align-items: center;
+}
+
 .wi-row {
   display: flex;
   align-items: center;
   gap: 0.3rem;
-  width: 100%;
+  /* Shares the line with the link to the Work page, and gives up the width. */
+  flex: 1 1 auto;
+  min-width: 0;
   padding: 0.25rem 0.4rem;
   font: inherit;
   font-size: 0.75rem;
@@ -419,9 +484,32 @@ defineExpose({
   text-decoration: line-through;
 }
 
+.wi-open {
+  flex: 0 0 auto;
+  display: inline-flex;
+  padding: 0.25rem 0.4rem;
+  font-size: 0.7rem;
+  color: var(--color-text-muted, #6c757d);
+  text-decoration: none;
+}
+
+.wi-open:hover {
+  color: var(--sl-color-primary-700);
+  background: var(--color-bg-muted, #f1f3f5);
+}
+
 .wi-kind {
   flex: 0 0 auto;
   color: var(--color-text-muted, #6c757d);
+}
+
+/* Printed as the AI writes it, so a cited id can be matched by eye. */
+.wi-id {
+  flex: 0 0 auto;
+  font-family: var(--mono);
+  font-size: 0.65rem;
+  color: var(--color-text-muted, #6c757d);
+  font-variant-numeric: tabular-nums;
 }
 
 .wi-page {

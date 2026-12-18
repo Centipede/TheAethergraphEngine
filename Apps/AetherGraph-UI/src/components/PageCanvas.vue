@@ -397,6 +397,9 @@ const pointerVisible = ref(false);
 const pointerX = ref(0);
 const pointerY = ref(0);
 const showConfidence = ref(false);
+// The processed scan is the page as the recogniser was given it, save for Block
+// regions, which the server leaves showing: those were recognised in a pass of
+// their own, so their text is on the page and white would be a lie.
 const applyProcessing = ref(false);
 
 // ── Drag-to-draw state ───────────────────────────────────────────────
@@ -840,6 +843,7 @@ function getHintColor(type: HintType) {
   if (type === 'image') return props.palette.hintImageColor;
   if (type === 'callout') return props.palette.hintCalloutColor;
   if (type === 'garbage') return props.palette.hintGarbageColor;
+  if (type === 'block') return props.palette.hintBlockColor;
   return '#000000';
 }
 

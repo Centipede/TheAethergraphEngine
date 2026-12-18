@@ -78,6 +78,25 @@
           </sl-button>
         </div>
       </form>
+
+      <sl-details class="shared-brief" @sl-show="briefOpened = true">
+        <span slot="summary">What the AI is told about every project — CLAUDE.md</span>
+        <p class="brief-intro muted">
+          <code>CLAUDE.md</code> sits beside the projects and is the first thing the agent
+          reads. What belongs here is what holds for all of them — where to look for a
+          project's own notes, the conventions of this machine. Anything about one book goes
+          on that project's Agent page.
+        </p>
+        <NotesEditor
+            v-if="briefOpened"
+            url="/api/agent/notes"
+            path="CLAUDE.md"
+            :rows="14"
+            hint="Nothing here yet. A line telling the agent to read
+                  &lt;project&gt;/agent/NOTES.md first is a good start."
+            template="# Working on the books here&#10;&#10;Check `&lt;project&gt;/agent/NOTES.md` before you start on a book.&#10;"
+        />
+      </sl-details>
     </div>
   </div>
 </template>
@@ -86,6 +105,7 @@
 import { onMounted, reactive, ref } from 'vue';
 import { useHead } from '@unhead/vue';
 import type { Project, ProjectCreateForm } from '../types/project';
+import NotesEditor from './agent/NotesEditor.vue';
 
 useHead({
   title: 'Projects',
@@ -106,6 +126,10 @@ const isCreating = ref(false);
 const errorMessage = ref('');
 
 const userEditedMachineName = ref(false);
+
+// The shared brief is fetched when the panel is first opened, not with the page:
+// most visits here are on the way into a project.
+const briefOpened = ref(false);
 
 const newProject = reactive<ProjectCreateForm>({
   name: '',
@@ -186,6 +210,17 @@ onMounted(() => {
 </script>
 
 <style scoped>
+.shared-brief {
+  margin-top: 2rem;
+}
+
+.brief-intro {
+  margin: 0 0 0.75rem;
+  font-size: 0.875rem;
+  max-width: 44rem;
+  line-height: 1.5;
+}
+
 .projects-layout {
   position: relative;
   box-sizing: border-box;

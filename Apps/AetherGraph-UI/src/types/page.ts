@@ -1,4 +1,11 @@
-export type HintType = 'dropcap' | 'image' | 'callout' | 'garbage';
+/**
+ * What the user marked a region as, in Hint mode.
+ *
+ * All five are whited out before recognition. `block` is the one that puts
+ * something back: its region is recognised on its own, as a page is, so a line
+ * of the surrounding column cannot run through it.
+ */
+export type HintType = 'dropcap' | 'image' | 'callout' | 'garbage' | 'block';
 
 export interface Hint {
     type: HintType;

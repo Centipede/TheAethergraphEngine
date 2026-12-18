@@ -3,8 +3,8 @@ use crate::routes::projects::forms::{
     SettingsUpdate, AutoAssistRequest, AutoBridgeRequest, OcrLocalAvailability,
     ScanJobStatus, JobState, AgentFocusResponse, SyncHeadlinesRequest,
 };
-use crate::routes::projects::models::{IMPORT_ORDER_GAP, Page, PageDb, StructureDb, HintType};
-use crate::routes::projects::{images, storage, structure_sync};
+use crate::routes::projects::models::{IMPORT_ORDER_GAP, Page, PageDb, StructureDb};
+use crate::routes::projects::{hint_blocks, images, storage, structure_sync};
 use crate::state::AppState;
 use crate::hocr_parser::ParserConfig;
 use crate::hocr_parser::navigation::{preceding_block, succeeding_block};
@@ -433,6 +433,13 @@ async fn run_scan_job(
         let scan_name = page.scan.clone();
         let settings = processing_settings.clone();
 
+        // The masked page is what OCR recogniser sees, Block hints whited out
+        // with everything else. Their own recognition needs the scan as it came
+        // off disk, so keep a copy before the mask takes ownership -- and only
+        // when there is a block to recognise.
+        let raw_for_blocks = (!hint_blocks::block_areas(&page.hints).is_empty())
+            .then(|| raw.clone());
+
         let bytes_result = tokio::task::spawn_blocking(move || {
             crate::image_utils::apply_crop_mask(&raw, crop, settings.as_ref(), &hints)
         })
@@ -474,53 +481,43 @@ async fn run_scan_job(
             Ok(mut results) if !results.is_empty() => {
                 let ocr = results.remove(0);
                 if let Some(original_hocr) = ocr.hocr {
-                    // Process hOCR (inject dropcaps/images)
+                    // Every Block hint now goes through recognition on its own.
+                    // This is the last async step, so the rebuild below is one
+                    // uninterrupted piece of blocking work.
+                    let (blocks, mut hint_notes) = match raw_for_blocks {
+                        Some(raw) => {
+                            hint_blocks::recognise(
+                                &target,
+                                raw,
+                                &page,
+                                processing_settings.as_ref(),
+                                &language,
+                            )
+                            .await
+                        }
+                        None => (Vec::new(), Vec::new()),
+                    };
+
+                    // The blocks' careas go in first and the user's dropcaps and
+                    // images after them, so a dropcap or an image inside a block
+                    // finds the line it belongs to.
                     let hints = page.hints.clone();
-                    let hocr_to_save = if hints.iter().any(|h| {
-                        matches!(h.hint_type, HintType::DropCap { .. })
-                            || matches!(h.hint_type, HintType::Image)
-                    }) {
+                    let hocr_to_save = if hint_blocks::needs_further_processing(&hints) {
                         let hocr_str = original_hocr.clone();
+                        let lang = language.clone();
                         let processed = tokio::task::spawn_blocking(move || {
                             let mut hocr_page =
                                 crate::hocr_parser::parse(&hocr_str, ParserConfig::default())?;
-                            let mut dropcaps = Vec::new();
-                            let mut images = Vec::new();
-                            for h in hints {
-                                match h.hint_type {
-                                    HintType::DropCap { letter } => {
-                                        dropcaps.push(crate::hocr_parser::DropCapInjection {
-                                            text: letter,
-                                            bbox: crate::hocr_parser::HocrBbox([
-                                                h.area.left as i32,
-                                                h.area.top as i32,
-                                                h.area.right as i32,
-                                                h.area.bottom as i32,
-                                            ]),
-                                        });
-                                    }
-                                    HintType::Image => {
-                                        images.push(crate::hocr_parser::HocrBbox([
-                                            h.area.left as i32,
-                                            h.area.top as i32,
-                                            h.area.right as i32,
-                                            h.area.bottom as i32,
-                                        ]));
-                                    }
-                                    _ => {}
-                                }
-                            }
-                            if !dropcaps.is_empty() {
-                                hocr_page.inject_dropcaps(dropcaps);
-                            }
-                            if !images.is_empty() {
-                                hocr_page.inject_images(images);
-                            }
-                            Some(hocr_page.to_hocr_html())
+                            let notes = hint_blocks::merge(&mut hocr_page, &blocks, &lang);
+                            hint_blocks::inject(&mut hocr_page, &hints, false);
+                            Some((hocr_page.to_hocr_html(), notes))
                         })
                         .await;
                         match processed {
-                            Ok(Some(html)) => html,
+                            Ok(Some((html, notes))) => {
+                                hint_notes.extend(notes);
+                                html
+                            }
                             _ => original_hocr,
                         }
                     } else {
@@ -547,10 +544,14 @@ async fn run_scan_job(
                                 &machine_name,
                                 std::slice::from_ref(&page.scan),
                             );
+                            // A block that failed is worth saying out loud, but
+                            // the page itself came through: `RecogniseMode`
+                            // shows the note beside a successful row.
                             job_status.results.push(ScanPageResult {
                                 scan: page.scan.clone(),
                                 success: true,
-                                error: None,
+                                error: (!hint_notes.is_empty())
+                                    .then(|| hint_notes.join("; ")),
                             });
                         }
                         Err(e) => {

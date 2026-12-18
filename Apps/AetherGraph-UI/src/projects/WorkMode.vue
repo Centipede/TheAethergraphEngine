@@ -57,6 +57,7 @@
               v-for="item in group.items"
               :key="item.id"
               :item="item"
+              :class="{ targeted: item.id === targetedId }"
               :machine-name="machineName"
           />
         </div>
@@ -70,8 +71,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useHead } from '@unhead/vue';
+import { useRoute } from 'vue-router';
 import type { NewWorkItem, WorkItem } from '../types/worknotes';
 import { useWorkNotesContext } from '../composables/useWorkNotes';
 import { provideWorkPreviewContext } from '../composables/useWorkPreviews';
@@ -172,6 +174,60 @@ function iconFor(item: WorkItem): string {
   return 'file-earmark-image';
 }
 
+/**
+ * Arriving at #wi-22, from the navigator or from an id the AI wrote in prose.
+ *
+ * The filter is widened rather than obeyed, for the same reason a newly filed
+ * item widens it: the item that was asked for beats the filter left behind
+ * from last time. The card is then scrolled to and flashed, because landing on
+ * twenty cards with no mark on any of them answers nothing.
+ *
+ * The wanted id is held until it has been shown, because the items arrive from
+ * the shared context and may not be loaded yet when the page opens.
+ */
+const route = useRoute();
+const targetedId = ref<string | null>(null);
+const wantedId = ref<string | null>(null);
+let flashTimer: ReturnType<typeof setTimeout> | undefined;
+
+async function reveal(): Promise<void> {
+  const id = wantedId.value;
+  if (!id) return;
+
+  const item = items.value.find((candidate) => candidate.id === id);
+  // Not loaded yet, or gone for good. The watcher on items tries again.
+  if (!item) return;
+
+  if (!applyFilter([item], filter.value, pages.value).length) {
+    filter.value = { ...emptyFilter(), status: 'all' };
+  }
+
+  await nextTick();
+  const card = document.getElementById(id);
+  if (!card) return;
+
+  wantedId.value = null;
+  const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  card.scrollIntoView({ block: 'center', behavior: still ? 'auto' : 'smooth' });
+
+  targetedId.value = id;
+  clearTimeout(flashTimer);
+  flashTimer = setTimeout(() => { targetedId.value = null; }, 2600);
+}
+
+watch(
+    () => route.hash,
+    (hash) => {
+      wantedId.value = hash.replace(/^#/, '') || null;
+      void reveal();
+    },
+    { immediate: true },
+);
+
+watch(items, () => { if (wantedId.value) void reveal(); });
+
+onUnmounted(() => clearTimeout(flashTimer));
+
 async function onCreate(item: NewWorkItem): Promise<void> {
   const created = await create(item);
   if (created) {
@@ -255,6 +311,23 @@ async function reload(): Promise<void> {
 .group-items {
   display: grid;
   gap: 0.5rem;
+}
+
+/* Scoped styles reach the child card's root element, which is where this lands. */
+.targeted {
+  animation: flash 2.6s ease-out;
+  border-radius: 0.5rem;
+}
+
+@keyframes flash {
+  0%,
+  55% {
+    box-shadow: 0 0 0 3px var(--color-accent);
+  }
+
+  100% {
+    box-shadow: 0 0 0 3px transparent;
+  }
 }
 
 .empty {

@@ -65,12 +65,24 @@
 
       <div class="sidebar-lead">
         <div class="sidebar-lead-label" @click="togglePanel('section-structure')">Sections</div>
+        <div style="flex: 1"></div>
+
+        <!-- The only thing that re-reads the structure database: the page
+             loads it once, and MCP writes to it from outside the page. Sits in
+             the lead, so it is there even with the panel folded shut. -->
+        <sl-icon-button
+            name="arrow-clockwise"
+            label="Reload structure"
+            :disabled="structureLoading"
+            :class="{ 'icon-spinning': structureLoading }"
+            @click="loadStructureDb()"
+        ></sl-icon-button>
       </div>
       <div
           class="workspace-structure-outline-pane"
           :class="{ 'workspace-pane-hidden': !isPanelVisible('section-structure') }"
       >
-        <StructureOutline :structure="structure" :pages="pages"/>
+        <StructureOutline :structure="structure" :pages="pages" @navigate="goToHeadline"/>
       </div>
 
       <div class="sidebar-lead">
@@ -351,6 +363,11 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   pagesLoaded: [data: PageDb];
   structureLoaded: [data: StructureDb];
+  /**
+   * A headline row was followed: its page is now current, and this is the
+   * block it points at, for a mode that can select one.
+   */
+  headlineActivate: [target: { page: Page; block_id: string }];
   currentPageChange: [page: Page | null];
 }>();
 
@@ -388,6 +405,8 @@ const effectiveFilterMode = computed(() => canPagesBeFiltered.value ? filterMode
 const pages = ref<Page[]>([]);
 let pageDbNextBatch = 0;
 const structure = ref<StructureDb>({ sections: [], headlines: [] });
+/** True while `loadStructureDb` runs, so the reload button can show its work. */
+const structureLoading = ref(false);
 
 const thumbBaseUrl = computed(() => `/media/projects/${props.machineName}/pages/thumbs/`);
 const scanBaseUrl = computed(() => `/media/projects/${props.machineName}/pages/scans/`);
@@ -538,11 +557,14 @@ async function scrollPageListItemIntoView(pageIndex: number) {
   await pageListComponentRef.value?.scrollPageIntoView(pageIndex);
 }
 
-async function scrollStripItemIntoView(pageIndex: number) {
+async function scrollStripItemIntoView(
+    pageIndex: number,
+    block: ScrollLogicalPosition = 'nearest',
+) {
   await nextTick();
   stripWorkareaRef.value
       ?.querySelector<HTMLElement>(`[data-page-idx="${pageIndex}"]`)
-      ?.scrollIntoView({block: 'nearest', inline: 'nearest', behavior: 'smooth'});
+      ?.scrollIntoView({block, inline: 'nearest', behavior: 'smooth'});
 }
 
 function focusPage(pageIndex: number) {
@@ -566,6 +588,23 @@ function extendSelection(pageIndex: number) {
   currentPageIndex.value = pageIndex;
   void scrollPageListItemIntoView(pageIndex);
   void scrollStripItemIntoView(pageIndex);
+}
+
+/**
+ * Follow a headline row from the structure outline.
+ *
+ * The page is this component's business -- it owns the page database and the
+ * selection. The block is not: the hOCR of the target page has not even been
+ * fetched when this runs, so the id is passed up to the mode, which selects it
+ * once the page lands. A mode with no use for a block binds nothing and gets
+ * the page change alone.
+ */
+function goToHeadline(pageIndex: number, blockId: string) {
+  // Re-anchoring the page already under the cursor would collapse a multi-page
+  // selection for nothing, so only move when the row points elsewhere.
+  if (pageIndex !== currentPageIndex.value) setAnchor(pageIndex);
+  const page = pages.value.find(p => p.index === pageIndex);
+  if (page) emit('headlineActivate', { page, block_id: blockId });
 }
 
 function handleListClick(pageIndex: number, e: MouseEvent) {
@@ -720,6 +759,7 @@ async function savePageDb(): Promise<void> {
 }
 
 async function loadStructureDb() {
+  structureLoading.value = true;
   try {
     const res = await fetch(`/api/projects/${props.machineName}/structure`);
     if (!res.ok) {
@@ -732,6 +772,8 @@ async function loadStructureDb() {
   } catch (e) {
     console.error('Failed to load structure:', e);
     showError(e instanceof Error ? e.message : String(e));
+  } finally {
+    structureLoading.value = false;
   }
 }
 
@@ -785,6 +827,16 @@ watch(currentPage, (page) => {
       }
     }
   }
+});
+
+// The strip grid reflows when the crop edge or its percentage changes: strips
+// turn into narrow slices, so the row width changes and every page lands
+// somewhere else. Pull the current page back into view, centred, so the user
+// does not have to hunt for it.
+watch(() => [props.stripEdge, props.stripFraction], () => {
+  const pageIndex = currentPageIndex.value;
+  if (pageIndex === null) return;
+  void scrollStripItemIntoView(pageIndex, 'center');
 });
 
 watch(() => hocrContext.error.value, (newError) => {
@@ -1100,6 +1152,18 @@ sl-icon-button.filter-button-active:hover::part(base) {
 
 .icon-flipped::part(base) {
   transform: scaleX(-1);
+}
+
+/* A reload in flight. The button is disabled while it runs, so the turning
+   icon is the only sign that the press registered. */
+.icon-spinning::part(base) {
+  animation: icon-spin 0.8s linear infinite;
+}
+
+@keyframes icon-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 </style>

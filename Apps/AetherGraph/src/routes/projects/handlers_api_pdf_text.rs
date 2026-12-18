@@ -7,8 +7,10 @@
 //! It runs *after* ingest on purpose. A freshly imported page has no crop and
 //! no hints, so there is nothing to respect yet; by the time the book has been
 //! through Crop and Hint, the same marks that steer Tesseract can steer this —
-//! text outside the crop or under a hint is dropped, and the dropcaps and
-//! images the user marked are injected back exactly as they are for OCR.
+//! text outside the crop or under a hint is dropped, the dropcaps and images the
+//! user marked are injected back exactly as they are for OCR, and a Block hint's
+//! characters are harvested in a pass of their own, which is what handing the
+//! region to the recogniser by itself amounts to here.
 
 use axum::{
     Json,
@@ -18,10 +20,9 @@ use axum::{
 };
 use serde::Deserialize;
 
-use crate::hocr_parser::{DropCapInjection, HocrBbox};
 use crate::pdf::hocr::{BuildOpts, PageGeometry};
-use crate::routes::projects::models::{HintType, Page};
-use crate::routes::projects::{forms::*, storage, structure_sync};
+use crate::routes::projects::models::Page;
+use crate::routes::projects::{forms::*, hint_blocks, storage, structure_sync};
 use crate::state::AppState;
 
 /// Key for this job's abort handle.
@@ -284,28 +285,23 @@ async fn build_one(
     // full-scan space and the crop is simply the region that survives.
     let (w, h) = (page.scan_width as i32, page.scan_height as i32);
     let c = page.crop_edges;
+    let keep = [
+        c.left as i32,
+        c.top as i32,
+        w - c.right as i32,
+        h - c.bottom as i32,
+    ];
     let geom = PageGeometry {
         width: w,
         height: h,
-        keep: [
-            c.left as i32,
-            c.top as i32,
-            w - c.right as i32,
-            h - c.bottom as i32,
-        ],
+        keep,
         // Every hint type, exactly as `apply_hints_to_image` whites them all
-        // out before Tesseract: DropCap and Image come back as structure below.
+        // out before Tesseract: DropCap and Image come back as structure below,
+        // and a Block's own characters are harvested separately after this.
         exclude: page
             .hints
             .iter()
-            .map(|hint| {
-                [
-                    hint.area.left as i32,
-                    hint.area.top as i32,
-                    hint.area.right as i32,
-                    hint.area.bottom as i32,
-                ]
-            })
+            .map(|hint| hint.area.to_bbox().0)
             .collect(),
     };
 
@@ -315,10 +311,37 @@ async fn build_one(
         .unwrap_or_else(|| page.scan.clone());
 
     let built = crate::pdf::hocr::build(&stem, &chars, &geom, &BuildOpts { ignore_dropcaps });
+    let mut found_dropcaps = built.dropcaps;
+
+    // A Block hint is excluded from the harvest above, as every hint is, so its
+    // characters would simply be lost. Gather them in a pass of their own -- the
+    // text-layer twin of handing the region to the recogniser by itself -- with
+    // the block's own area as the region that survives and every other hint
+    // still excluded. No shift: the characters are already in scan space.
+    let mut block_careas = Vec::new();
+    for area in hint_blocks::block_areas(&page.hints) {
+        let region = area.to_bbox();
+        let block_geom = PageGeometry {
+            width: w,
+            height: h,
+            keep: region.intersection(crate::hocr_parser::HocrBbox(keep)).0,
+            exclude: crate::image_utils::hints_for_region(&page.hints, region)
+                .iter()
+                .map(|hint| hint.area.to_bbox().0)
+                .collect(),
+        };
+
+        let block =
+            crate::pdf::hocr::build(&stem, &chars, &block_geom, &BuildOpts { ignore_dropcaps });
+        block_careas.extend(block.page.careas);
+        found_dropcaps.extend(block.dropcaps);
+    }
 
     // An empty result is worth explaining. "Nothing came out" reads as a bug
-    // when in fact the crop or a hint covered everything on the page.
-    if built.page.careas.is_empty() {
+    // when in fact the crop or a hint covered everything on the page. A page
+    // whose whole text sits inside a Block is not empty, so the blocks are
+    // counted here too.
+    if built.page.careas.is_empty() && block_careas.is_empty() {
         return Err(if built.excluded > 0 {
             format!(
                 "every character on this page ({}) was removed by the crop or a hint",
@@ -330,28 +353,11 @@ async fn build_one(
     }
 
     let mut hocr_page = built.page;
+    hocr_page.insert_careas_by_position(block_careas);
 
     // The user's own marks win over anything inferred from font sizes.
-    let mut dropcaps: Vec<DropCapInjection> = Vec::new();
-    let mut images: Vec<HocrBbox> = Vec::new();
-    for hint in &page.hints {
-        let bbox = HocrBbox([
-            hint.area.left as i32,
-            hint.area.top as i32,
-            hint.area.right as i32,
-            hint.area.bottom as i32,
-        ]);
-        match &hint.hint_type {
-            HintType::DropCap { letter } => {
-                if !ignore_dropcaps {
-                    dropcaps.push(DropCapInjection { text: letter.clone(), bbox });
-                }
-            }
-            HintType::Image => images.push(bbox),
-            _ => {}
-        }
-    }
-    dropcaps.extend(built.dropcaps);
+    let (mut dropcaps, images) = hint_blocks::injections(&page.hints, ignore_dropcaps);
+    dropcaps.extend(found_dropcaps);
 
     if !dropcaps.is_empty() {
         hocr_page.inject_dropcaps(dropcaps);
