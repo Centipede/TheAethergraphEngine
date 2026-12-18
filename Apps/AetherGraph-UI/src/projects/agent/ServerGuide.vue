@@ -35,7 +35,8 @@
           <p class="muted note">
             This goes into the agent's prompt whether it asks for it or not, and some clients
             shorten it. That is why it stays this brief, and why the procedures below are kept
-            out of it.
+            out of it. Shown as sent, unrendered, because its length in characters is the thing
+            that matters about it.
           </p>
           <pre class="guide-source">{{ guide.instructions }}</pre>
         </div>
@@ -50,7 +51,8 @@
           <span class="muted entry-meta">{{ topic.summary }}</span>
         </div>
         <div v-if="open === topic.name" class="entry-body">
-          <pre class="guide-source">{{ topic.body }}</pre>
+          <!-- Sanitized in renderMarkdown, as every v-html in this app is. -->
+          <article class="markdown" v-html="renderMarkdown(topic.body)"></article>
         </div>
       </article>
     </template>
@@ -62,6 +64,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue';
 import { loadAgentGuide } from '../../composables/useAgentFiles';
+import { renderMarkdown } from '../../utils/renderMarkdown';
 import type { AgentGuide } from '../../types/agent';
 
 /**
@@ -76,6 +79,10 @@ import type { AgentGuide } from '../../types/agent';
  *
  * Loaded on its own rather than with the project overview: it is the same text
  * for every book, and a failure to read it must not cost the page its notes.
+ *
+ * The topics are rendered, the instructions are not. A topic is documentation
+ * and reads better as prose; the instructions are a payload with a budget, and
+ * seeing them exactly as they go over the wire is the point of showing them.
  */
 const guide = ref<AgentGuide | null>(null);
 const loading = ref(false);

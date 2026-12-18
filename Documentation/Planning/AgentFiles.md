@@ -114,7 +114,12 @@ what the modification time above is for.
 - No MCP tools for these files. The agent has the filesystem, and giving it a second
   path to a file it already owns would only add a way for the two to disagree. A
   server/client split changes that answer.
-- No rendered Markdown. A preview is a small, self-contained addition if reading long
-  notes on the page turns out to be the common case.
+- ~~No rendered Markdown.~~ Done. Reading a long note turned out to be the common case,
+  so `NotesEditor` has a Read/Edit toggle and opens rendered when the file exists. The
+  rendering is `src/utils/renderMarkdown.ts` -- `marked` to parse, DOMPurify to
+  sanitize -- which is the app's only route from text to `v-html`.
+  `assets/markdown.css` styles what comes out of it. Sanitizing is not ceremony here: a note is
+  written by an agent out of the text of a scanned book, so a page of OCR is upstream of
+  that function.
 - Nothing creates `agent/` for the agent. It makes the folder itself; the page only
   offers to write the first `NOTES.md`.

@@ -12,6 +12,23 @@
       </div>
 
       <div class="editor-tools">
+        <sl-button-group v-if="doc?.exists" label="How to show the note">
+          <sl-button
+              size="small"
+              :variant="mode === 'preview' ? 'primary' : 'default'"
+              @click="mode = 'preview'"
+          >
+            Read
+          </sl-button>
+          <sl-button
+              size="small"
+              :variant="mode === 'edit' ? 'primary' : 'default'"
+              @click="mode = 'edit'"
+          >
+            Edit
+          </sl-button>
+        </sl-button-group>
+
         <sl-button size="small" :loading="loading" @click="reload">
           <sl-icon slot="prefix" name="arrow-clockwise"></sl-icon>
           Reload
@@ -51,7 +68,18 @@
       </div>
     </template>
 
+    <!--
+      Sanitized in renderMarkdown, which is the only place this app turns text
+      into HTML. See that file before adding a second one.
+    -->
+    <article
+        v-if="mode === 'preview'"
+        class="rendered markdown"
+        v-html="rendered"
+    ></article>
+
     <textarea
+        v-else
         v-model="draft"
         class="editor"
         spellcheck="false"
@@ -63,18 +91,28 @@
 </template>
 
 <script setup lang="ts">
-import { computed, toRef, watch } from 'vue';
+import { computed, ref, toRef, watch } from 'vue';
 import { useAgentNote } from '../../composables/useAgentFiles';
+import { renderMarkdown } from '../../utils/renderMarkdown';
 import { formatWhen } from '../../utils/workItems';
 import type { NoteDoc } from '../../types/agent';
 
 /**
- * One of the agent's Markdown files, read and edited as it is on disk.
+ * One of the agent's Markdown files, read rendered and edited as source.
  *
- * Plain source in a textarea, not a rendered view: this is a file the agent
- * reads back verbatim, and someone correcting what it believes about their book
- * is better served seeing exactly what it will see. The editor is deliberately
- * dumb -- no autosave, and a save that collides is handed back to the person.
+ * Two views of one draft. Reading is how you arrive at a long note, so a file
+ * that exists opens rendered; editing is a decision, and the moment somebody
+ * takes it they want the source, because this is a file the agent reads back
+ * verbatim and a person correcting what it believes about their book is better
+ * served seeing exactly what it will see. Switching never touches the draft, so
+ * nothing typed can be lost in the swap, and Read shows what was typed rather
+ * than what is on disk -- previewing unsaved work is most of the point of it.
+ *
+ * A file that does not exist has nothing to render, so it opens in Edit with
+ * the toggle hidden until there is something to read.
+ *
+ * The editor is otherwise deliberately dumb -- no autosave, and a save that
+ * collides is handed back to the person.
  *
  * `initial` lets the page that already fetched the file hand it over instead of
  * this component fetching it a second time; everything after that -- reloads,
@@ -117,6 +155,33 @@ watch(
       }
     },
     { immediate: true },
+);
+
+/**
+ * Which view is showing. Not persisted, and not reset by a save or a reload: a
+ * person who switched to Edit is working, and being put back into Read because
+ * the file came back from the server would interrupt exactly that.
+ */
+const mode = ref<'preview' | 'edit'>('preview');
+
+/** Nothing to read means nothing to choose: an absent file opens in Edit. */
+watch(
+    () => doc.value?.exists,
+    (exists) => {
+      if (exists === false) mode.value = 'edit';
+    },
+    { immediate: true },
+);
+
+/**
+ * The draft as HTML, not the saved file: Read is also the preview of what has
+ * been typed. `breaks` stays off because these notes are Markdown written as
+ * Markdown, where a wrapped line is one paragraph and means nothing by its
+ * wrapping.
+ */
+const rendered = computed(() =>
+    renderMarkdown(draft.value) ||
+    '<p class="empty">Nothing written here yet.</p>',
 );
 
 const placeholder = computed(() =>
@@ -181,6 +246,23 @@ function startFromTemplate(): void {
 .editor-tools {
   display: flex;
   gap: 0.5rem;
+}
+
+/*
+ * The box the rendered note sits in. Matches the textarea's, so the two views
+ * do not jump when you switch between them; the prose inside is styled once for
+ * the whole app in assets/markdown.css, since scoped rules cannot reach v-html
+ * content without :deep and two components now show Markdown.
+ */
+.rendered {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 8rem;
+  padding: 0.75rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.375rem;
+  background: var(--sl-color-neutral-0, #fff);
+  overflow-wrap: break-word;
 }
 
 .editor {

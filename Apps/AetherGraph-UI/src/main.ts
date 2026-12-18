@@ -2,6 +2,7 @@ import { setBasePath } from '@shoelace-style/shoelace/dist/utilities/base-path.j
 import { createApp } from 'vue';
 import { createHead } from '@unhead/vue/client'
 import './shoelace'
+import './assets/markdown.css'
 import App from './App.vue';
 import {router} from "./router/router.ts";
 
