@@ -1,5 +1,9 @@
 <template>
-  <article class="work-item" :class="[`kind-${item.kind}`, { done: item.status === 'done' }]">
+  <article
+      :id="item.id"
+      class="work-item"
+      :class="[`kind-${item.kind}`, { done: item.status === 'done' }]"
+  >
     <header class="head">
       <sl-tooltip :content="meta.label">
         <sl-icon :name="meta.icon" class="kind-icon" :label="meta.label"></sl-icon>
@@ -18,6 +22,8 @@
         </div>
 
         <div class="chips">
+          <code class="chip id" :title="`Work item ${item.id}`">{{ item.id }}</code>
+
           <span class="chip kind">{{ meta.label }}</span>
 
           <RouterLink v-if="pageLink" :to="pageLink" class="chip link">
@@ -297,6 +303,8 @@ function confirmDelete(): void {
 
 <style scoped>
 .work-item {
+  /* Room above when a #wi-22 link scrolls this card into view. */
+  scroll-margin: 1rem 0;
   padding: 0.875rem 1rem;
   background: var(--color-surface, #fff);
   border: 1px solid var(--color-border);
@@ -357,6 +365,18 @@ function confirmDelete(): void {
   background: var(--color-bg-muted, #f1f3f5);
   border-radius: 999px;
   white-space: nowrap;
+}
+
+/*
+ * The id is quoted back by the AI in prose ("I filed wi-22"), so it is printed
+ * literally -- no uppercasing, no "#" -- and left selectable, because the way
+ * it is used is to copy it into a reply.
+ */
+.chip.id {
+  font-family: var(--mono);
+  text-transform: none;
+  letter-spacing: 0;
+  user-select: text;
 }
 
 .chip.link {

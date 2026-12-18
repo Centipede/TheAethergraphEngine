@@ -192,9 +192,24 @@ and Codex groups — a shell view with named children and a subpage strip in the
 - `projects/SetupMode.vue` — what used to be `ProjectDetailView.vue`, unchanged.
 - `projects/WorkMode.vue` — the work page: filters, a composer, and the items grouped by
   the page they are about.
-- `projects/work/WorkItemCard.vue` — the shared chrome (kind, title, author, time, done
-  tick, replies, reply box, edit, hand-over, delete), with one body component per kind:
-  `NoteItem`, `MessageItem`, `RescanItem`, `FixHocrItem`, `InterpretWordItem`.
+- `projects/work/WorkItemCard.vue` — the shared chrome (id, kind, title, author, time,
+  done tick, replies, reply box, edit, hand-over, delete), with one body component per
+  kind: `NoteItem`, `MessageItem`, `RescanItem`, `FixHocrItem`, `InterpretWordItem`.
+### The id on screen, and linking to one item
+
+An agent cites ids in prose — "I filed wi-22 and closed wi-17" — so the id is printed
+wherever an item is listed: the leading chip on a card, and a column in the navigator's
+rows. Literally `wi-22`, not `#22` and not uppercased by the chip styling, because the
+whole value of printing it is that it matches what the user has just read in chat
+character for character, and it is left selectable so it can be pasted back in a reply.
+
+Each card is also an anchor (`id="wi-22"`), and the Work page honours a `#wi-22` in the
+address: it scrolls that card into view and flashes it. If the current filter would hide
+the item, the filter is widened, exactly as filing a new item already does — the item
+asked for beats the filter left behind. The wanted id is kept until the item has
+actually been shown, because the items come from the app-level context and may not have
+arrived when the page opens.
+
 - `projects/work/WorkItemCrop.vue` — a crop of one element, on demand. The crop is done
   with CSS, not by the server: `?processed=true` masks the scan rather than resizing it,
   so hOCR coordinates are coordinates in that image and a window onto it is all that is
@@ -223,6 +238,11 @@ the others (`PanelId` gained `work-items`). It is a navigator, not a second Work
   those are all there is the empty state says so and links to the Work page, rather than
   leaving a blank list to be read as "no work". When section workspaces arrive the same component takes a scope and swaps
   `pageQueue` for the section equivalent; that is the only change it needs.
+- **A row is a button, with a link beside it.** `RouterLink`s to the Work page, at the
+  item's anchor, sit at the end of each row and again in the expanded detail, as the
+  replies count does. They are real `<a href>`s, and a sibling of the row button rather
+  than nested inside it, so a modifier click opens the Work page in a second tab with
+  the book still open in the first. Replying and editing live only on that page.
 - **Clicking a row does both jobs.** It navigates the workspace to that page and opens
   the row, which is where the body, the element ids, the excerpt, a done tick and a link
   to the mode the item is worked in (`rescan` → Recognise, the rest → Edit) live. In
