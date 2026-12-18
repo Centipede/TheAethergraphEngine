@@ -19,6 +19,7 @@
       :page-interaction-click="pageInteractionClick"
       :page-interaction-drag="pageInteractionDrag"
       @current-page-change="clearSelection"
+      @headline-activate="goToHeadlineBlock"
   >
     <template #tools="{ currentPage }">
 
@@ -234,6 +235,7 @@ import { usePanelVisibilityContext } from '../composables/usePanelVisibility';
 import { usePersistentPanels } from '../composables/usePersistentPanels';
 import { provideHocrContext } from '../composables/useHocr';
 import { isTypingTarget } from '../utils/dom';
+import { stemOfScan } from '../utils/workItems';
 import {type HocrPage} from '../types';
 import { applyColorSpecs } from '../utils/colors';
 
@@ -432,6 +434,57 @@ provide('selectNode', (level: OcrLevel, id: string, e?: MouseEvent) => {
     newSelection(id);
   }
 });
+/**
+ * The heading a structure outline row asked for, until its page is loaded.
+ *
+ * The workspace changes page synchronously, but the hOCR of that page arrives a
+ * fetch later and `clearSelection` runs on the way -- so there is nothing to
+ * select at the moment of the click. The request is parked here and picked up
+ * by the watcher below, matched on stem so a slow fetch cannot drop the
+ * selection onto whichever page happens to be loaded.
+ */
+const pendingHeadline = ref<{ stem: string; blockId: string } | null>(null);
+
+function goToHeadlineBlock(target: { page: Page; block_id: string }): void {
+  pendingHeadline.value = { stem: stemOfScan(target.page.scan), blockId: target.block_id };
+  // The page the click asked for is current, but the context still names the
+  // page being left: the jump reaches the hOCR a tick later. So this attempt
+  // only pays off when the row was on the page already open.
+  selectPendingHeadline(false);
+}
+
+/**
+ * Put the selection on the parked block, if its page is the one now loaded.
+ *
+ * Blocks become the active level: the row names a block, and leaving the level
+ * where the user last had it would select its carea or nothing at all.
+ *
+ * `settled` says this ran off a finished load rather than off the click. By
+ * then the context names the page the user is actually on, so a stem that does
+ * not match is a request overtaken by a later navigation -- dropped, or it
+ * would select a block out of nowhere when that page is next opened.
+ */
+function selectPendingHeadline(settled: boolean): void {
+  const pending = pendingHeadline.value;
+  if (!pending || hocrContext.loading.value) return;
+  if (hocrContext.stem.value !== pending.stem) {
+    if (settled) pendingHeadline.value = null;
+    return;
+  }
+  pendingHeadline.value = null;
+  const page = hocrPage.value;
+  // No hOCR on the page at all: `useHocr` has already reported that.
+  if (!page) return;
+  if (!findMultilevelById(page, pending.blockId)) {
+    showError?.(`Block ${pending.blockId} is not on ${pending.stem} -- reload the structure database.`);
+    return;
+  }
+  setOcrLevel('block');
+  newSelection(pending.blockId);
+}
+
+watch([hocrPage, hocrContext.loading], () => selectPendingHeadline(true));
+
 const betweenTargets = ref<[HocrNode | null, HocrNode | null]>([null, null]);
 const betweenSubTargets = ref<[HocrNode | null, HocrNode | null]>([null, null]);
 
