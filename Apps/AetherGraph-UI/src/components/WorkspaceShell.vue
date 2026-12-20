@@ -1,0 +1,300 @@
+<template>
+  <div class="three-column-grid">
+
+    <!-- Left sidebar -->
+    <div class="workspace-left-sidebar"
+         :class="{ 'sidebar-collapsed': !isLeftSidebarVisible }">
+      <slot name="left"/>
+    </div>
+
+    <!-- Centre: the workarea's panes, in the order the workspace declared them -->
+    <div class="workspace-workarea">
+      <div
+          v-for="pane in panes"
+          :key="pane.id"
+          class="workspace-pane"
+          :class="[pane.class, { 'workspace-pane-hidden': !isPanelVisible(pane.id) }]"
+      >
+        <slot :name="pane.id"/>
+      </div>
+    </div>
+
+    <!-- Right sidebar -->
+    <div class="workspace-right-sidebar"
+         :class="{ 'sidebar-collapsed': !isRightSidebarVisible }">
+      <slot name="right"/>
+    </div>
+
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed } from 'vue';
+import type { PanelId, PanelVisibility, WorkspacePane } from '../types';
+
+/**
+ * The chrome every workspace screen shares: two collapsing sidebars around a
+ * workarea of panes, and the CSS that goes with them.
+ *
+ * Deliberately dumb. It holds no page, no section and no selection -- a
+ * workspace built on it owns all of that, and fills the `left`, `right` and
+ * per-pane slots itself. What is shared here is the layout and the folding, not
+ * the state, which is why two workspaces as different as
+ * [`PageWorkspace`](./PageWorkspace.vue) and
+ * [`StructureWorkspace`](./StructureWorkspace.vue) can both sit on it.
+ *
+ * The workarea is a list rather than a fixed pair of slots: a pane is named for
+ * what it holds (`page-canvas`, `section-editor`), never for where it sits, and
+ * a third pane costs a line in `panes`. Each pane's own look -- how wide it
+ * starts, whether it scrolls -- stays with the workspace that declared it, via
+ * `class`; the shell contributes only the folding and the rule between panes.
+ */
+const props = defineProps<{
+  /**
+   * The panel visibility map this screen persists. Every pane id and every id
+   * in `leftPanels`/`rightPanels` is looked up here.
+   *
+   * Null while a screen has not registered its panels yet, which reads as
+   * "nothing visible" rather than as an error -- the nav bar's panel menu is
+   * driven by the same map and would otherwise have to special-case the gap.
+   */
+  panels: PanelVisibility | null;
+  /** The workarea's panes, left to right. */
+  panes: WorkspacePane[];
+  /**
+   * The panels that live in the left sidebar, and in the right. The shell folds
+   * a sidebar shut when none of its panels is open, so it has to be told which
+   * ones are its -- the panes in between are nobody's sidebar.
+   */
+  leftPanels: PanelId[];
+  rightPanels: PanelId[];
+}>();
+
+const isPanelVisible = (panelId: PanelId) => {
+  return props.panels ? props.panels[panelId] : false;
+};
+
+const isLeftSidebarVisible = computed(() => props.leftPanels.some(isPanelVisible));
+const isRightSidebarVisible = computed(() => props.rightPanels.some(isPanelVisible));
+</script>
+
+<style>
+
+.three-column-grid {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  overflow: hidden;
+}
+
+/* Sidebars — vertical flex columns */
+
+.workspace-left-sidebar {
+  flex: 0 0 14rem;
+  min-height: 0;
+  max-height: 100%;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--color-border, #dee2e6);
+}
+
+.workspace-right-sidebar {
+  flex: 0 0 20rem;
+  min-height: 0;
+  max-height: 100%;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+/* A section of a sidebar: a scrolling pane under its lead. A workspace that
+   wants one pane to take more of the height than another overrides `flex` on
+   its own class, as PageWorkspace does for the page list. */
+.workspace-sidebar-pane {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* Workarea */
+
+.workspace-workarea {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  max-height: 100%;
+  display: flex;
+  overflow: hidden;
+  border-right: 1px solid var(--color-border, #dee2e6);
+}
+
+.workspace-pane {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  max-height: 100%;
+  overflow: hidden;
+  transition: flex-basis 160ms ease,
+  width 160ms ease,
+  border-color 160ms ease;
+}
+
+/* The rule between panes, which belongs to the gap rather than to either pane:
+   written on every pane but the first, so it survives any number of them and
+   never leaves a stray edge when the first one folds away. */
+.workspace-pane + .workspace-pane {
+  border-left: 1px solid var(--color-border, #dee2e6);
+}
+
+/* Folded shut: a pane keeps its place in the flex row at zero width, so the
+   transition has something to animate and the content does not reflow twice. */
+.workspace-pane-hidden {
+  flex: 0 0 0;
+  width: 0;
+  min-width: 0;
+  border-color: transparent;
+  overflow: hidden;
+}
+
+/* Sidebar leads — the label strip above a panel, with its buttons */
+
+.sidebar-lead {
+  font-size: 0.75rem;
+  font-weight: 600;
+  min-height: 1.2rem;
+  color: var(--color-text-muted, #6c757d);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  padding: 0.3rem 0.75rem 0.3rem;
+  border-bottom: 1px solid var(--color-border, #dee2e6);
+  position: sticky;
+  top: 0;
+  background: var(--color-surface, #fff);
+  z-index: 1;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.sidebar-lead-label {
+  writing-mode: horizontal-tb;
+  cursor: pointer;
+  user-select: none;
+}
+
+.sidebar-lead-info {
+  font-weight: 300;
+  font-size: 0.7rem;
+  color: var(--color-text-muted, #6c757d);
+}
+
+.sidebar-content {
+  padding: 0.75rem;
+  font-size: 0.875rem;
+  color: var(--color-text-muted, #6c757d);
+}
+
+/* A sidebar folded to its leads alone: the labels turn on their side and the
+   buttons stack under them, so a panel's own controls stay reachable. */
+.sidebar-collapsed {
+  flex: 0 0 2.4rem;
+  display: flex;
+  flex-direction: column;
+}
+
+.sidebar-collapsed .sidebar-lead {
+  position: static;
+  min-height: 0;
+  min-width: 2.4rem;
+  padding: 0.75rem 0;
+  align-items: center;
+  justify-content: flex-start;
+  display: flex;
+  flex-direction: column;
+}
+
+.sidebar-collapsed .sidebar-lead-label {
+  writing-mode: vertical-lr;
+  transform: rotate(180deg);
+}
+
+.sidebar-collapsed .sidebar-lead-info {
+  display: none;
+}
+
+.sidebar-lead sl-icon-button::part(base) {
+  font-size: 0.9rem;
+  padding: 0.1rem;
+}
+
+sl-icon-button.filter-button-active::part(base) {
+  background: var(--sl-color-primary-200);
+  color: var(--sl-color-primary-700);
+}
+
+sl-icon-button.filter-button-active:hover::part(base) {
+  background: var(--sl-color-primary-300);
+}
+
+/* Info panels — the read-out blocks a tools panel is built from */
+
+.info-panel {
+  border: 1px solid var(--color-border, #dee2e6);
+  border-radius: 0.375rem;
+  padding: 0.5rem;
+  font-size: 0.8rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  margin-bottom: 0.5rem;
+}
+
+.info-row {
+  display: flex;
+  align-items: baseline;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+}
+
+.info-label {
+  font-weight: 600;
+  color: var(--color-text-muted, #6c757d);
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  flex-shrink: 0;
+}
+
+.info-value {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.info-count {
+  color: var(--color-text-muted, #6c757d);
+  flex-shrink: 0;
+}
+
+.icon-flipped::part(base) {
+  transform: scaleX(-1);
+}
+
+/* A reload in flight. The button is disabled while it runs, so the turning
+   icon is the only sign that the press registered. */
+.icon-spinning::part(base) {
+  animation: icon-spin 0.8s linear infinite;
+}
+
+@keyframes icon-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+</style>

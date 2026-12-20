@@ -243,14 +243,23 @@ pub struct ColorSpecification {
 /// is about where on the page an area sits, a flow's is about what the text in it *is*:
 /// a carea's blocks and their text are the evidence for it, not its bbox.
 ///
-/// `description` is declared before `color` on purpose. `color` serialises as a
-/// sub-table inside `[[flows]]`, and TOML rejects a plain value written after a table,
-/// so a scalar field added below it would fail to save the project.
+/// `is_default` marks the one flow name a parent organised into flows is given as its
+/// `subsection_default_flow` -- the body track, invisible in the coded path and in the
+/// breadcrumb. It is the *marking* that counts and not the name, so a book whose body
+/// track is called `body` behaves exactly like one that calls it `main`; `main` is a
+/// convention, not a reserved word. The project is free to mark none, which only means
+/// the Codex cannot assign a default for the operator and has to say so.
+///
+/// `description` and `is_default` are declared before `color` on purpose. `color`
+/// serialises as a sub-table inside `[[flows]]`, and TOML rejects a plain value written
+/// after a table, so a scalar field added below it would fail to save the project.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FlowSchema {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    #[serde(default)]
+    pub is_default: bool,
     pub color: Option<ColorSpecification>,
 }
 

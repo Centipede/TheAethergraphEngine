@@ -1,9 +1,12 @@
 <template>
-  <div class="three-column-grid">
+  <WorkspaceShell
+      :panels="panels"
+      :panes="PANES"
+      :left-panels="LEFT_PANELS"
+      :right-panels="RIGHT_PANELS"
+  >
 
-    <!-- Left sidebar -->
-    <div class="workspace-left-sidebar"
-         :class="{ 'sidebar-collapsed': !isLeftSidebarVisible }">
+    <template #left>
 
       <div class="sidebar-lead">
         <div class="sidebar-lead-label" @click="togglePanel('page-list')">Pages ({{ pages.length }})</div>
@@ -119,15 +122,13 @@
             @navigate="setAnchor"
         />
       </div>
-    </div>
+    </template>
 
-    <!-- Central: workspace panes -->
-    <div class="workspace-workarea">
-      <div
-          class="workspace-page-strips-pane"
-          :class="{ 'workspace-pane-hidden': !isPanelVisible('page-strips') }"
-          :ref="setStripWorkareaRef"
-      >
+    <!-- The pane scrolls; this inner wrapper is only the root that
+         `scrollStripItemIntoView` searches for a strip by page index, so that it
+         never has to reach into the document at large. -->
+    <template #page-strips>
+      <div class="strip-pane-content" :ref="setStripWorkareaRef">
         <slot
             name="page-strips"
             :pages="pages"
@@ -173,56 +174,51 @@
           </div>
         </slot>
       </div>
+    </template>
 
-      <div
-          class="workspace-page-canvas-pane"
-          :class="{ 'workspace-pane-hidden': !isPanelVisible('page-canvas') }"
+    <template #page-canvas>
+      <slot
+          name="page-canvas"
+          :pages="pages"
+          :filtered-pages="filteredPages"
+          :visible-pages="visiblePages"
+          :selected-page-indices="selectedPageSet"
+          :current-page-index="currentPageIndex"
+          :current-page="currentPage"
+          :current-page-crop="currentPageCrop"
+          :focus-page="focusPage"
+          :set-anchor="setAnchor"
+          :extend-selection="extendSelection"
+          :thumb-base-url="thumbBaseUrl"
+          :scan-base-url="scanBaseUrl"
+          :show-page-strips="!isPanelVisible('page-strips')"
+          :show-page-canvas="!isPanelVisible('page-canvas')"
+          :palette="effectivePalette"
+          :pointer-settings="pointerSettings"
+          :dim-layers="dimLayers"
       >
-        <slot
-            name="page-canvas"
-            :pages="pages"
-            :filtered-pages="filteredPages"
-            :visible-pages="visiblePages"
-            :selected-page-indices="selectedPageSet"
-            :current-page-index="currentPageIndex"
-            :current-page="currentPage"
-            :current-page-crop="currentPageCrop"
-            :focus-page="focusPage"
-            :set-anchor="setAnchor"
-            :extend-selection="extendSelection"
-            :thumb-base-url="thumbBaseUrl"
-            :scan-base-url="scanBaseUrl"
-            :show-page-strips="!isPanelVisible('page-strips')"
-            :show-page-canvas="!isPanelVisible('page-canvas')"
+        <PageCanvas
+            v-if="currentPage && currentPageCrop"
+            :page="currentPage"
+            :image-base-url="scanBaseUrl"
+            :crop="currentPageCrop"
+            :show-crop-overlay="showCropOverlay ?? false"
             :palette="effectivePalette"
+            :hocr-level="hocrLevel"
             :pointer-settings="pointerSettings"
+            :interaction-update="pageInteractionUpdate"
+            :interaction-click="pageInteractionClick"
+            :interaction-drag="pageInteractionDrag"
+            :flows="flowsMap"
+            :layouts="layoutsMap"
+            :carea-layers="showLayers"
+            :machine-name="machineName"
             :dim-layers="dimLayers"
-        >
-          <PageCanvas
-              v-if="currentPage && currentPageCrop"
-              :page="currentPage"
-              :image-base-url="scanBaseUrl"
-              :crop="currentPageCrop"
-              :show-crop-overlay="showCropOverlay ?? false"
-              :palette="effectivePalette"
-              :hocr-level="hocrLevel"
-              :pointer-settings="pointerSettings"
-              :interaction-update="pageInteractionUpdate"
-              :interaction-click="pageInteractionClick"
-              :interaction-drag="pageInteractionDrag"
-              :flows="flowsMap"
-              :layouts="layoutsMap"
-              :carea-layers="showLayers"
-              :machine-name="machineName"
-              :dim-layers="dimLayers"
-          />
-        </slot>
-      </div>
-    </div>
+        />
+      </slot>
+    </template>
 
-    <!-- Right sidebar -->
-    <div class="workspace-right-sidebar"
-         :class="{ 'sidebar-collapsed': !isRightSidebarVisible }">
+    <template #right>
 
       <div class="sidebar-lead">
         <div class="sidebar-lead-label" @click="togglePanel('tools')">Tools</div>
@@ -271,9 +267,9 @@
             :initial-collapse-mode="hocrInitialCollapseMode"
         />
       </div>
-    </div><!-- end workspace-right-sidebar -->
+    </template>
 
-  </div>
+  </WorkspaceShell>
 </template>
 
 <script setup lang="ts">
@@ -287,10 +283,11 @@ import { isTypingTarget } from '../utils/dom';
 import type {
   CropEdges, FlowSchema, HocrLevel,
   LayoutSchema, Page, PageDb, PageInteractionUpdate, PanelId, PointerSettings, StructureDb, EditorPalette,
-  Project, DimLayers
+  Project, DimLayers, WorkspacePane
 } from '../types';
 import { DEFAULT_PALETTE } from '../types';
 import type {PanelVisibility} from '../types';
+import WorkspaceShell from '../components/WorkspaceShell.vue';
 import PageStrip from '../components/PageStrip.vue';
 import PageCanvas from './PageCanvas.vue';
 import PageList from "../components/PageList.vue";
@@ -385,17 +382,22 @@ const togglePanel = (panelId: PanelId) => {
     props.panels[panelId] = !props.panels[panelId];
   }
 };
-const isLeftSidebarVisible = computed(() => {
-  return isPanelVisible('page-list') || isPanelVisible('section-structure') || isPanelVisible('work-items');
-});
+
+// What this workspace puts where, for the shell: which panels fold which
+// sidebar shut, and the two panes of the workarea. The per-pane classes stay
+// here rather than in the shell, since how wide a strip grid starts and whether
+// it scrolls is this screen's business, not the chrome's.
+const LEFT_PANELS: PanelId[] = ['page-list', 'section-structure', 'work-items'];
+const RIGHT_PANELS: PanelId[] = ['tools', 'ocr-structure'];
+const PANES: WorkspacePane[] = [
+  { id: 'page-strips', class: 'workspace-page-strips-pane' },
+  { id: 'page-canvas', class: 'workspace-page-canvas-pane' },
+];
 
 // The work panel owns the queue's filters, so it also owns what "the next page
 // with work" means; the lead only borrows its arrows. It stays mounted while
 // the pane is folded away, which is what keeps those arrows live.
 const workItemsPanelRef = ref<InstanceType<typeof WorkItemsPanel> | null>(null);
-const isRightSidebarVisible = computed(() => {
-  return isPanelVisible('tools') || isPanelVisible('ocr-structure');
-});
 
 // ── Mode / tool / edge ───────────────────────────────────────────────
 const filterMode = ref('all')
@@ -889,26 +891,8 @@ defineExpose({
 
 <style>
 
-.three-column-grid {
-  flex: 1 1 auto;
-  min-height: 0;
-  height: 100%;
-  display: flex;
-  overflow: hidden;
-}
-
-/* Left sidebar — vertical flex column */
-.workspace-left-sidebar {
-  flex: 0 0 14rem;
-  min-height: 0;
-  max-height: 100%;
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-  border-right: 1px solid var(--color-border, #dee2e6);
-}
-
-/* Left sidebar — content items */
+/* Left sidebar — content items. The page list carries the greater share of the
+   height, since it is the one list a mode is navigated from. */
 
 .workspace-page-list-pane {
   flex: 2 1 0;
@@ -929,22 +913,6 @@ defineExpose({
   overflow-y: auto;
 }
 
-/* Centre */
-.workspace-workarea {
-  flex: 1 1 auto;
-  border-right: 1px solid var(--color-border, #dee2e6);
-}
-
-/* Right sidebar — vertical flex column */
-.workspace-right-sidebar {
-  flex: 0 0 20rem;
-  min-height: 0;
-  max-height: 100%;
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-}
-
 /* Right sidebar — content items */
 
 .workspace-tools {
@@ -963,97 +931,9 @@ defineExpose({
   overflow-y: auto;
 }
 
-.sidebar-lead {
-  font-size: 0.75rem;
-  font-weight: 600;
-  min-height: 1.2rem;
-  color: var(--color-text-muted, #6c757d);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  padding: 0.3rem 0.75rem 0.3rem;
-  border-bottom: 1px solid var(--color-border, #dee2e6);
-  position: sticky;
-  top: 0;
-  background: var(--color-surface, #fff);
-  z-index: 1;
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  gap: 0.35rem;
-}
-
-.sidebar-lead-label {
-  writing-mode: horizontal-tb;
-  cursor: pointer;
-  user-select: none;
-}
-
-.sidebar-content {
-  padding: 0.75rem;
-  font-size: 0.875rem;
-  color: var(--color-text-muted, #6c757d);
-}
-
-.sidebar-collapsed {
-  flex: 0 0 2.4rem;
-  display: flex;
-  flex-direction: column;
-}
-
-.sidebar-collapsed .sidebar-lead {
-  position: static;
-  min-height: 0;
-  min-width: 2.4rem;
-  padding: 0.75rem 0;
-  align-items: center;
-  justify-content: flex-start;
-  display: flex;
-  flex-direction: column;
-}
-
-.sidebar-collapsed .sidebar-lead-label {
-  writing-mode: vertical-lr;
-  transform: rotate(180deg);
-}
-
-.sidebar-collapsed .sidebar-lead-info {
-  display: none;
-}
-
-.sidebar-lead sl-icon-button::part(base) {
-  font-size: 0.9rem;
-  padding: 0.1rem;
-}
-
-sl-icon-button.filter-button-active::part(base) {
-  background: var(--sl-color-primary-200);
-  color: var(--sl-color-primary-700);
-}
-
-sl-icon-button.filter-button-active:hover::part(base) {
-  background: var(--sl-color-primary-300);
-}
-
-/* Workarea */
-
-.workspace-workarea {
-  min-width: 0;
-  min-height: 0;
-  max-height: 100%;
-  display: flex;
-  overflow: hidden;
-}
-
-.workspace-page-strips-pane,
-.workspace-page-canvas-pane {
-  min-width: 0;
-  min-height: 0;
-  max-height: 100%;
-  overflow: hidden;
-  transition: flex-basis 160ms ease,
-  width 160ms ease,
-  border-color 160ms ease;
-}
+/* Workarea panes. The rule between them, the folding and the transition come
+   from WorkspaceShell; what is left here is how each one starts out and whether
+   it scrolls. */
 
 .workspace-page-strips-pane {
   flex: 1 1 45%;
@@ -1062,18 +942,7 @@ sl-icon-button.filter-button-active:hover::part(base) {
 
 .workspace-page-canvas-pane {
   flex: 1 1 45%;
-  border-left: 1px solid var(--color-border, #dee2e6);
   display: flex;
-  min-width: 0;
-  min-height: 0;;
-}
-
-.workspace-pane-hidden {
-  flex: 0 0 0;
-  width: 0;
-  min-width: 0;
-  border-color: transparent;
-  overflow: hidden;
 }
 
 .strip-grid {
@@ -1101,69 +970,6 @@ sl-icon-button.filter-button-active:hover::part(base) {
 
 .page-nav-list li:hover {
   background: var(--color-bg-muted, #f1f3f5);
-}
-
-/* Info panels */
-.info-panel {
-  border: 1px solid var(--color-border, #dee2e6);
-  border-radius: 0.375rem;
-  padding: 0.5rem;
-  font-size: 0.8rem;
-  display: flex;
-  flex-direction: column;
-  gap: 0.3rem;
-  margin-bottom: 0.5rem;
-}
-
-.info-row {
-  display: flex;
-  align-items: baseline;
-  gap: 0.35rem;
-  flex-wrap: wrap;
-}
-
-.info-label {
-  font-weight: 600;
-  color: var(--color-text-muted, #6c757d);
-  font-size: 0.7rem;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  flex-shrink: 0;
-}
-
-.info-value {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.info-count {
-  color: var(--color-text-muted, #6c757d);
-  flex-shrink: 0;
-}
-
-.sidebar-lead-info {
-  font-weight: 300;
-  font-size: 0.7rem;
-  color: var(--color-text-muted, #6c757d);
-}
-
-.icon-flipped::part(base) {
-  transform: scaleX(-1);
-}
-
-/* A reload in flight. The button is disabled while it runs, so the turning
-   icon is the only sign that the press registered. */
-.icon-spinning::part(base) {
-  animation: icon-spin 0.8s linear infinite;
-}
-
-@keyframes icon-spin {
-  to {
-    transform: rotate(360deg);
-  }
 }
 
 </style>

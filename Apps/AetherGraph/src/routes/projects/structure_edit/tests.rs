@@ -1,0 +1,600 @@
+use super::*;
+use crate::hocr_parser::FlowSchema;
+use crate::routes::projects::models::{CodeStyle, LevelScheme};
+use crate::routes::projects::structure_fixtures::*;
+use crate::routes::projects::structure_paths::walk;
+use crate::routes::projects::structure_validate::validate;
+
+/// A project whose vocabulary is `main` (the default) and `infoboxes`.
+fn project_with_flows() -> Project {
+    let mut project = project();
+    project.flows = vec![
+        FlowSchema {
+            name: "main".to_string(),
+            description: None,
+            is_default: true,
+            color: None,
+        },
+        FlowSchema {
+            name: "infoboxes".to_string(),
+            description: None,
+            is_default: false,
+            color: None,
+        },
+    ];
+    project
+}
+
+fn coded(db: &StructureDb, project: &Project) -> Vec<(String, String)> {
+    walk(db, project)
+        .into_iter()
+        .map(|row| (row.path_full, row.path_coded))
+        .collect()
+}
+
+/// A chapter with two sections under it, no flows.
+fn chapter() -> StructureDb {
+    db(vec![with_sections(
+        sec("ch4", SectionKind::Chapter, Some("4")),
+        vec![
+            sec("sec1", SectionKind::Section, Some("1")),
+            sec("sec2", SectionKind::Section, Some("2")),
+        ],
+    )])
+}
+
+// ── ADD FLOWS ────────────────────────────────────────────────────────
+
+/// The operation the whole screen is built around: the existing sections move
+/// down into the default track, every machine path beneath changes, and not one
+/// coded path does.
+#[test]
+fn adding_flows_reparents_the_existing_sections_without_moving_a_coded_path() {
+    let project = project_with_flows();
+    let mut tree = chapter();
+    let before: Vec<String> = coded(&tree, &project)
+        .into_iter()
+        .map(|(_, c)| c)
+        .collect();
+
+    let report = add_flows(
+        &mut tree,
+        &project,
+        &["ch4".to_string()],
+        &["main".to_string(), "infoboxes".to_string()],
+    )
+    .unwrap();
+
+    assert_eq!(
+        coded(&tree, &project),
+        vec![
+            ("ch4".to_string(), "4".to_string()),
+            ("ch4.main".to_string(), "4".to_string()),
+            ("ch4.main.sec1".to_string(), "4.1".to_string()),
+            ("ch4.main.sec2".to_string(), "4.2".to_string()),
+            ("ch4.infoboxes".to_string(), "4.infoboxes".to_string()),
+        ]
+    );
+
+    // The sections' own coded paths, unchanged. The flow nodes are new.
+    let after: Vec<String> = coded(&tree, &project)
+        .into_iter()
+        .filter(|(full, _)| full.ends_with("sec1") || full.ends_with("sec2") || full == "ch4")
+        .map(|(_, c)| c)
+        .collect();
+    assert_eq!(before, after);
+
+    assert!(report.changed.iter().any(|line| line.contains("2 sections moved down")));
+    assert_eq!(validate(&tree, &project), vec![]);
+}
+
+/// The tool assigns the default itself rather than saving a parent that names
+/// none, which is the invariant it exists to keep.
+#[test]
+fn adding_flows_names_the_default_and_leaves_it_codeless() {
+    let project = project_with_flows();
+    let mut tree = chapter();
+    add_flows(&mut tree, &project, &["ch4".to_string()], &["main".to_string()]).unwrap();
+
+    let chapter = structure_paths::find(&tree, "ch4").unwrap();
+    assert_eq!(chapter.subsection_type, SubsectionType::Flows);
+    assert_eq!(chapter.subsection_default_flow.as_deref(), Some("main"));
+
+    let main = structure_paths::find(&tree, "ch4.main").unwrap();
+    assert_eq!(main.number_code, None, "the default track carries no code");
+    assert_eq!(validate(&tree, &project), vec![]);
+}
+
+#[test]
+fn a_flow_name_the_project_does_not_list_refuses_the_whole_call() {
+    let project = project_with_flows();
+    let mut tree = chapter();
+
+    let error = add_flows(
+        &mut tree,
+        &project,
+        &["ch4".to_string()],
+        &["main".to_string(), "sidenotes".to_string()],
+    )
+    .unwrap_err();
+
+    assert!(error.contains("sidenotes"), "{error}");
+    assert!(error.contains("main, infoboxes"), "{error}");
+    // Refused means nothing moved.
+    assert_eq!(
+        structure_paths::find(&tree, "ch4").unwrap().subsection_type,
+        SubsectionType::Sections
+    );
+}
+
+#[test]
+fn a_book_marking_no_default_flow_is_told_to_mark_one() {
+    let mut project = project_with_flows();
+    for flow in &mut project.flows {
+        flow.is_default = false;
+    }
+    let mut tree = chapter();
+
+    let error = add_flows(&mut tree, &project, &["ch4".to_string()], &["main".to_string()])
+        .unwrap_err();
+    assert!(error.contains("default"), "{error}");
+}
+
+/// A book whose body track is called `body` has to behave exactly like one that
+/// calls it `main`: the marking is what counts, not the name.
+#[test]
+fn the_marking_rather_than_the_name_makes_a_flow_the_default() {
+    let mut project = project();
+    project.flows = vec![FlowSchema {
+        name: "body".to_string(),
+        description: None,
+        is_default: true,
+        color: None,
+    }];
+    let mut tree = chapter();
+
+    add_flows(&mut tree, &project, &["ch4".to_string()], &["body".to_string()]).unwrap();
+
+    assert_eq!(
+        structure_paths::find(&tree, "ch4")
+            .unwrap()
+            .subsection_default_flow
+            .as_deref(),
+        Some("body")
+    );
+    assert_eq!(
+        coded(&tree, &project)
+            .into_iter()
+            .find(|(full, _)| full == "ch4.body.sec2")
+            .map(|(_, c)| c),
+        Some("4.2".to_string()),
+        "the body track is transparent, exactly as main would be"
+    );
+}
+
+/// Dragging down the table selects a part and the chapters inside it, and
+/// pressing *Add to sections* on that is a reasonable thing to want. It used to
+/// fail: reorganising the part moved its chapters one level down, and the
+/// chapters' own paths were stale by the time their turn came.
+#[test]
+fn a_selection_spanning_a_parent_and_its_children_reorganises_both() {
+    let project = project_with_flows();
+    let mut tree = db(vec![with_sections(
+        sec("part2", SectionKind::Part, Some("2")),
+        vec![
+            with_sections(
+                sec("ch1", SectionKind::Chapter, Some("1")),
+                vec![sec("sec1", SectionKind::Section, Some("1"))],
+            ),
+            sec("ch2", SectionKind::Chapter, Some("2")),
+        ],
+    )]);
+
+    // Parent first in the list, which is the order the table hands over.
+    add_flows(
+        &mut tree,
+        &project,
+        &[
+            "part2".to_string(),
+            "part2.ch1".to_string(),
+            "part2.ch2".to_string(),
+        ],
+        &["main".to_string()],
+    )
+    .unwrap();
+
+    // The part holds a body track; the chapters are inside it, each with a body
+    // track of its own.
+    assert!(structure_paths::find(&tree, "part2.main.ch1.main.sec1").is_some());
+    assert!(structure_paths::find(&tree, "part2.main.ch2.main").is_some());
+    assert_eq!(validate(&tree, &project), vec![]);
+
+    // And not one coded path moved, which is the promise the whole tool rests
+    // on.
+    assert_eq!(
+        coded(&tree, &project)
+            .into_iter()
+            .filter(|(full, _)| full.ends_with("sec1"))
+            .map(|(_, c)| c)
+            .collect::<Vec<_>>(),
+        vec!["2.1.1".to_string()]
+    );
+}
+
+#[test]
+fn adding_a_flow_twice_changes_nothing_the_second_time() {
+    let project = project_with_flows();
+    let mut tree = chapter();
+    let names = ["main".to_string(), "infoboxes".to_string()];
+
+    add_flows(&mut tree, &project, &["ch4".to_string()], &names).unwrap();
+    let report = add_flows(&mut tree, &project, &["ch4".to_string()], &names).unwrap();
+
+    assert!(report.changed.is_empty(), "{:?}", report.changed);
+    assert!(report.skipped.iter().any(|l| l.contains("already there")));
+    assert_eq!(
+        structure_paths::find(&tree, "ch4").unwrap().subsections.len(),
+        2
+    );
+}
+
+// ── REMOVE FLOWS ─────────────────────────────────────────────────────
+
+/// The inverse, and the reason *Remove from sections* is safe to offer: the
+/// sections come back up and no coded path moves.
+#[test]
+fn removing_the_default_flow_lifts_its_sections_back_up() {
+    let project = project_with_flows();
+    let mut tree = chapter();
+    let before = coded(&tree, &project);
+
+    add_flows(&mut tree, &project, &["ch4".to_string()], &["main".to_string()]).unwrap();
+    remove_flows(&mut tree, &["ch4".to_string()], &["main".to_string()], false).unwrap();
+
+    assert_eq!(coded(&tree, &project), before);
+    assert_eq!(
+        structure_paths::find(&tree, "ch4").unwrap().subsection_type,
+        SubsectionType::Sections
+    );
+    assert_eq!(validate(&tree, &project), vec![]);
+}
+
+#[test]
+fn a_flow_that_still_holds_sections_is_not_removed_by_default() {
+    let project = project_with_flows();
+    let mut tree = chapter();
+    add_flows(
+        &mut tree,
+        &project,
+        &["ch4".to_string()],
+        &["main".to_string(), "infoboxes".to_string()],
+    )
+    .unwrap();
+    structure_paths::find_mut(&mut tree, "ch4.infoboxes")
+        .unwrap()
+        .subsections = vec![sec("box1", SectionKind::Subsection, Some("1"))];
+
+    let report = remove_flows(
+        &mut tree,
+        &["ch4".to_string()],
+        &["infoboxes".to_string()],
+        false,
+    )
+    .unwrap();
+
+    assert!(report.changed.is_empty());
+    assert!(report.skipped.iter().any(|l| l.contains("no undo")), "{:?}", report.skipped);
+    assert!(structure_paths::find(&tree, "ch4.infoboxes").is_some());
+
+    // Opted into, it goes, and says what went with it.
+    let report = remove_flows(
+        &mut tree,
+        &["ch4".to_string()],
+        &["infoboxes".to_string()],
+        true,
+    )
+    .unwrap();
+    assert!(report.changed.iter().any(|l| l.contains("discarding")));
+    assert!(structure_paths::find(&tree, "ch4.infoboxes").is_none());
+}
+
+/// Removing the body track while other tracks remain would leave the parent
+/// with no default, which is a tree that cannot be saved. Refused rather than
+/// saved and reported.
+#[test]
+fn the_default_flow_is_kept_while_other_tracks_remain() {
+    let project = project_with_flows();
+    let mut tree = chapter();
+    add_flows(
+        &mut tree,
+        &project,
+        &["ch4".to_string()],
+        &["main".to_string(), "infoboxes".to_string()],
+    )
+    .unwrap();
+
+    let report = remove_flows(&mut tree, &["ch4".to_string()], &["main".to_string()], false)
+        .unwrap();
+
+    assert!(report.changed.is_empty());
+    assert!(structure_paths::find(&tree, "ch4.main").is_some());
+    assert_eq!(validate(&tree, &project), vec![]);
+}
+
+/// Removing every track in one press has to work whichever way round the names
+/// came: the default is kept while others remain, so taking it first would skip
+/// it and leave the operator pressing the button twice.
+#[test]
+fn removing_every_track_takes_the_default_last_whatever_the_order() {
+    let project = project_with_flows();
+
+    for names in [
+        vec!["main".to_string(), "infoboxes".to_string()],
+        vec!["infoboxes".to_string(), "main".to_string()],
+    ] {
+        let mut tree = chapter();
+        let before = coded(&tree, &project);
+        add_flows(
+            &mut tree,
+            &project,
+            &["ch4".to_string()],
+            &["main".to_string(), "infoboxes".to_string()],
+        )
+        .unwrap();
+
+        remove_flows(&mut tree, &["ch4".to_string()], &names, false).unwrap();
+
+        assert_eq!(
+            structure_paths::find(&tree, "ch4").unwrap().subsection_type,
+            SubsectionType::Sections,
+            "listed as {names:?}"
+        );
+        assert_eq!(coded(&tree, &project), before, "listed as {names:?}");
+    }
+}
+
+// ── SUBSECTION TYPE ──────────────────────────────────────────────────
+
+/// Flipping the word has to do the work, or it leaves a tree that cannot be
+/// saved.
+#[test]
+fn switching_a_parent_to_flows_creates_the_default_track_and_moves_its_children() {
+    let project = project_with_flows();
+    let mut tree = chapter();
+
+    set_subsection_type(&mut tree, &project, "ch4", SubsectionType::Flows).unwrap();
+
+    assert!(structure_paths::find(&tree, "ch4.main.sec1").is_some());
+    assert_eq!(validate(&tree, &project), vec![]);
+
+    set_subsection_type(&mut tree, &project, "ch4", SubsectionType::Sections).unwrap();
+    assert!(structure_paths::find(&tree, "ch4.sec1").is_some());
+    assert_eq!(validate(&tree, &project), vec![]);
+}
+
+#[test]
+fn switching_back_to_sections_is_refused_while_parallel_tracks_remain() {
+    let project = project_with_flows();
+    let mut tree = chapter();
+    add_flows(
+        &mut tree,
+        &project,
+        &["ch4".to_string()],
+        &["main".to_string(), "infoboxes".to_string()],
+    )
+    .unwrap();
+
+    let error = set_subsection_type(&mut tree, &project, "ch4", SubsectionType::Sections)
+        .unwrap_err();
+    assert!(error.contains("infoboxes"), "{error}");
+}
+
+// ── PROPERTIES ───────────────────────────────────────────────────────
+
+#[test]
+fn properties_are_written_where_they_are_unset_and_skipped_where_they_are_not() {
+    let mut tree = chapter();
+
+    let report = set_properties(
+        &mut tree,
+        "ch4.sec1",
+        &SectionProperties {
+            number_code: Some("9".to_string()),
+            pure_title: Some("The Mongol Invasion".to_string()),
+            ..Default::default()
+        },
+        false,
+    )
+    .unwrap();
+
+    let sec1 = structure_paths::find(&tree, "ch4.sec1").unwrap();
+    assert_eq!(sec1.number_code.as_deref(), Some("1"), "already set, kept");
+    assert_eq!(sec1.pure_title.as_deref(), Some("The Mongol Invasion"));
+    assert!(report.skipped.iter().any(|l| l.contains("already '1'")), "{:?}", report.skipped);
+    assert_eq!(report.changed.len(), 1);
+
+    // Opted into, the set value is replaced and the change is reported both
+    // ways round, so the old value is still on the record.
+    let report = set_properties(
+        &mut tree,
+        "ch4.sec1",
+        &SectionProperties {
+            number_code: Some("9".to_string()),
+            ..Default::default()
+        },
+        true,
+    )
+    .unwrap();
+    assert_eq!(
+        structure_paths::find(&tree, "ch4.sec1")
+            .unwrap()
+            .number_code
+            .as_deref(),
+        Some("9")
+    );
+    assert!(report.changed[0].contains("'1' -> '9'"), "{}", report.changed[0]);
+}
+
+#[test]
+fn a_path_id_rename_needs_reassign_and_says_what_it_moves() {
+    let mut tree = chapter();
+
+    let report = set_properties(
+        &mut tree,
+        "ch4.sec1",
+        &SectionProperties {
+            path_id: Some("intro".to_string()),
+            ..Default::default()
+        },
+        false,
+    )
+    .unwrap();
+    assert!(report.changed.is_empty());
+    assert!(structure_paths::find(&tree, "ch4.sec1").is_some());
+
+    let report = set_properties(
+        &mut tree,
+        "ch4.sec1",
+        &SectionProperties {
+            path_id: Some("intro".to_string()),
+            ..Default::default()
+        },
+        true,
+    )
+    .unwrap();
+    assert!(report.changed[0].contains("descendant"), "{}", report.changed[0]);
+    assert!(structure_paths::find(&tree, "ch4.intro").is_some());
+}
+
+#[test]
+fn an_unknown_path_is_an_error_rather_than_a_silent_no_op() {
+    let mut tree = chapter();
+    assert!(
+        set_properties(&mut tree, "ch9", &SectionProperties::default(), false)
+            .unwrap_err()
+            .contains("ch9")
+    );
+}
+
+// ── NUMBERING ────────────────────────────────────────────────────────
+
+#[test]
+fn numbering_a_level_fills_the_gaps_and_leaves_the_rest() {
+    let project = project();
+    let mut tree = db(vec![with_sections(
+        sec("ch4", SectionKind::Chapter, Some("4")),
+        vec![
+            sec("sec1", SectionKind::Section, Some("A")),
+            sec("sec2", SectionKind::Section, None),
+            sec("sec3", SectionKind::Section, None),
+        ],
+    )]);
+
+    let report = number_level(&mut tree, &project, SectionKind::Section, None, false).unwrap();
+
+    let codes: Vec<Option<String>> = structure_paths::find(&tree, "ch4")
+        .unwrap()
+        .subsections
+        .iter()
+        .map(|s| s.number_code.clone())
+        .collect();
+    assert_eq!(
+        codes,
+        vec![
+            Some("A".to_string()),
+            Some("2".to_string()),
+            Some("3".to_string())
+        ],
+        "the hand-written code stays; the ordinals are positions, not a recount"
+    );
+    assert!(report.skipped.iter().any(|l| l.contains("already 'A'")));
+}
+
+#[test]
+fn numbering_renders_in_the_levels_own_style() {
+    let mut project = project();
+    project.levels = vec![LevelScheme {
+        code_style: CodeStyle::UpperRoman,
+        ..LevelScheme::conventional(SectionKind::Chapter)
+    }];
+    let mut tree = db(vec![
+        sec("ch1", SectionKind::Chapter, None),
+        sec("ch2", SectionKind::Chapter, None),
+        sec("ch3", SectionKind::Chapter, None),
+        sec("ch4", SectionKind::Chapter, None),
+    ]);
+
+    number_level(&mut tree, &project, SectionKind::Chapter, None, false).unwrap();
+
+    assert_eq!(
+        tree.sections
+            .iter()
+            .map(|s| s.number_code.clone().unwrap())
+            .collect::<Vec<_>>(),
+        vec!["I", "II", "III", "IV"]
+    );
+}
+
+#[test]
+fn numbering_can_be_scoped_to_one_subtree() {
+    let project = project();
+    let mut tree = db(vec![
+        with_sections(
+            sec("ch1", SectionKind::Chapter, Some("1")),
+            vec![sec("sec1", SectionKind::Section, None)],
+        ),
+        with_sections(
+            sec("ch2", SectionKind::Chapter, Some("2")),
+            vec![sec("sec1", SectionKind::Section, None)],
+        ),
+    ]);
+
+    number_level(&mut tree, &project, SectionKind::Section, Some("ch2"), false).unwrap();
+
+    assert_eq!(
+        structure_paths::find(&tree, "ch1.sec1")
+            .unwrap()
+            .number_code,
+        None
+    );
+    assert_eq!(
+        structure_paths::find(&tree, "ch2.sec1")
+            .unwrap()
+            .number_code
+            .as_deref(),
+        Some("1")
+    );
+}
+
+/// A flow's code stands for a track rather than a position, so a sweep must not
+/// touch it -- numbering `infoboxes` by where it sits would put a meaningless
+/// code in every citation beneath it.
+#[test]
+fn numbering_never_touches_a_flow() {
+    let project = project_with_flows();
+    let mut tree = chapter();
+    add_flows(
+        &mut tree,
+        &project,
+        &["ch4".to_string()],
+        &["main".to_string(), "infoboxes".to_string()],
+    )
+    .unwrap();
+
+    number_level(&mut tree, &project, SectionKind::Section, None, true).unwrap();
+
+    assert_eq!(
+        structure_paths::find(&tree, "ch4.main").unwrap().number_code,
+        None,
+        "the default track still carries no code"
+    );
+    assert_eq!(
+        structure_paths::find(&tree, "ch4.infoboxes")
+            .unwrap()
+            .number_code
+            .as_deref(),
+        Some("infoboxes"),
+        "and the parallel track keeps the code it got from its name"
+    );
+    assert_eq!(validate(&tree, &project), vec![]);
+}

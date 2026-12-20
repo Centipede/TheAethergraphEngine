@@ -17,7 +17,7 @@ import Settings from '../settings/Settings.vue';
 import RecogniseMode from "../folios/RecogniseMode.vue";
 import CodexView from '../codex/CodexView.vue';
 import CodexEditMode from '../codex/EditMode.vue';
-import CodexScriptMode from '../codex/ScriptMode.vue';
+import CodexStructureMode from '../codex/StructureMode.vue';
 
 const projectProps = (route: { params: Record<string, unknown> }) => ({
     machineName: String(route.params.machineName),
@@ -152,7 +152,7 @@ export const router = createRouter({
             children: [
                 {
                     path: '',
-                    redirect: { name: 'codex-edit' },
+                    redirect: { name: 'codex-structure' },
                 },
                 {
                     path: 'edit/:page?',
@@ -161,10 +161,13 @@ export const router = createRouter({
                     props: folioProps,
                 },
                 {
-                    path: 'script/:page?',
-                    name: 'codex-script',
-                    component: CodexScriptMode,
-                    props: folioProps,
+                    // No :page. The structure tree spans the whole book, so
+                    // there is no page for the route to carry -- which is the
+                    // difference between this screen and every other one.
+                    path: 'structure',
+                    name: 'codex-structure',
+                    component: CodexStructureMode,
+                    props: projectProps,
                 },
             ],
         },

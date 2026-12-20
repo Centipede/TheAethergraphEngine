@@ -131,7 +131,7 @@
 
           <div class="nav-group">
             <RouterLink
-                :to="{ name: 'codex-edit', params: { machineName, page: currentPageParam } }"
+                :to="{ name: 'codex-structure', params: { machineName } }"
                 class="nav-link"
                 :class="{ active: isCodexRoute }"
             >
@@ -141,16 +141,16 @@
             <Transition name="subsection">
               <div v-if="isCodexRoute" class="subpage-links">
                 <RouterLink
+                    :to="{ name: 'codex-structure', params: { machineName } }"
+                    class="subpage-link"
+                >
+                  Structure
+                </RouterLink>
+                <RouterLink
                     :to="{ name: 'codex-edit', params: { machineName, page: currentPageParam } }"
                     class="subpage-link"
                 >
                   Edit
-                </RouterLink>
-                <RouterLink
-                    :to="{ name: 'codex-script', params: { machineName, page: currentPageParam } }"
-                    class="subpage-link"
-                >
-                  Script
                 </RouterLink>
               </div>
             </Transition>
