@@ -17,7 +17,7 @@
 //! with the value it kept.
 
 use crate::routes::projects::models::{
-    Project, Section, SectionKind, StructureDb, SubsectionType,
+    Project, Section, SectionHeadline, SectionKind, StructureDb, SubsectionType,
 };
 use crate::routes::projects::structure_paths;
 
@@ -133,6 +133,264 @@ pub fn set_properties(
                 ));
             }
         }
+    }
+
+    Ok(report)
+}
+
+/// A headline being turned into a section.
+#[derive(Debug, Clone)]
+pub struct NewSection {
+    /// The printed page name the heading sits on, as `Headline::page` holds it.
+    pub page: String,
+    pub block_id: String,
+    /// The heading's level, copied from the headline row rather than chosen
+    /// here: the hOCR block says what it is.
+    pub kind: SectionKind,
+    /// The heading's own words, for a starting title. Empty where the page
+    /// could not be read -- a section with no title is worth more than no
+    /// section, and the title is the operator's to write anyway.
+    pub title: String,
+}
+
+/// Turn headlines into sections, under a parent or at the root of the book.
+///
+/// This is the one direction that is never automatic. A heading becoming a
+/// section, and where it then hangs, is an editorial decision: a book that
+/// wants a flow level under each chapter cannot have its H2s filed under its
+/// H1s by a machine, which is exactly why `structure_sync` adds headline rows
+/// and never sections. So the operator picks the headings and picks the parent,
+/// and this does only what they said.
+///
+/// A heading that is already a section is skipped and reported, not added
+/// twice: selecting a range in the outliner is a rough gesture, and the rows
+/// that were already dealt with should not punish it.
+///
+/// `number_code` is deliberately left unset. Codes come from the level scheme
+/// in a sweep over a whole tier, not from the order headings happened to be
+/// added in, so the new sections are reported as missing codes until
+/// `number_level` settles them.
+pub fn add_sections(
+    db: &mut StructureDb,
+    project: &Project,
+    parent: Option<&str>,
+    sources: &[NewSection],
+) -> Result<EditReport, String> {
+    if sources.is_empty() {
+        return Err("No headings given. Pick them in the outline first.".to_string());
+    }
+
+    if let Some(path_full) = parent {
+        let section = structure_paths::find(db, path_full)
+            .ok_or_else(|| format!("No section at '{path_full}'."))?;
+        if section.subsection_type == SubsectionType::Flows {
+            let tracks: Vec<&str> = section
+                .subsections
+                .iter()
+                .map(|s| s.path_id.as_str())
+                .collect();
+            return Err(format!(
+                "{path_full} is organised into parallel tracks, so a section cannot hang \
+                 directly under it -- its children are flows. Pick the track these \
+                 headings belong to{}.",
+                if tracks.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {}", tracks.join(", "))
+                }
+            ));
+        }
+    }
+
+    let mut report = EditReport::default();
+    let mut added: Vec<(String, String)> = Vec::new();
+
+    for source in sources {
+        if let Some(existing) = section_for_headline(&db.sections, "", source) {
+            report.skipped(format!(
+                "{} \u{b7} {}: already a section, at {existing}",
+                source.page, source.block_id
+            ));
+            continue;
+        }
+
+        let siblings: &mut Vec<Section> = match parent {
+            None => &mut db.sections,
+            Some(path_full) => {
+                &mut structure_paths::find_mut(db, path_full)
+                    .ok_or_else(|| format!("No section at '{path_full}'."))?
+                    .subsections
+            }
+        };
+
+        let path_id = next_path_id(siblings, &project.level_scheme(source.kind).path_prefix);
+        siblings.push(Section {
+            path_id: path_id.clone(),
+            kind: source.kind,
+            title: source.title.trim().to_string(),
+            number_code: None,
+            pure_title: None,
+            title_prefix: None,
+            subsection_default_flow: None,
+            is_linked: true,
+            is_orphaned: false,
+            is_suggested: false,
+            headline: Some(SectionHeadline {
+                page: source.page.clone(),
+                block_id: source.block_id.clone(),
+            }),
+            subsection_type: SubsectionType::Sections,
+            subsections: vec![],
+        });
+
+        let path_full = match parent {
+            None => path_id,
+            Some(prefix) => format!("{prefix}.{path_id}"),
+        };
+        report.changed(format!(
+            "{path_full}: added from the heading on page {} ({})",
+            source.page, source.block_id
+        ));
+        added.push((source.page.clone(), source.block_id.clone()));
+    }
+
+    // The headline rows these came from are linked now. `structure_sync` owns
+    // `is_linked` in the other direction -- it recomputes the flag from the
+    // page's blocks -- but it reads the sections to do so, so setting it here
+    // agrees with what the next reconcile would work out anyway.
+    for headline in &mut db.headlines {
+        if added
+            .iter()
+            .any(|(page, block_id)| &headline.page == page && &headline.block_id == block_id)
+        {
+            headline.is_linked = true;
+        }
+    }
+
+    Ok(report)
+}
+
+/// The `path_full` of the section already anchored to this heading, if there is
+/// one.
+fn section_for_headline(
+    sections: &[Section],
+    prefix: &str,
+    source: &NewSection,
+) -> Option<String> {
+    for section in sections {
+        let path_full = if prefix.is_empty() {
+            section.path_id.clone()
+        } else {
+            format!("{prefix}.{}", section.path_id)
+        };
+        if let Some(headline) = &section.headline {
+            if headline.page == source.page && headline.block_id == source.block_id {
+                return Some(path_full);
+            }
+        }
+        if let Some(found) = section_for_headline(&section.subsections, &path_full, source) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// The first `{prefix}{n}` no sibling is using.
+///
+/// From the level's `path_prefix`, so a chapter comes out `ch1` and not
+/// `section-4-b`: a path_id follows the book's scheme rather than being
+/// invented per section. Counting past what is taken rather than from the
+/// sibling count, so inserting into a tier somebody has already pruned does not
+/// collide.
+fn next_path_id(siblings: &[Section], prefix: &str) -> String {
+    let taken: Vec<&str> = siblings.iter().map(|s| s.path_id.as_str()).collect();
+    let prefix = if prefix.is_empty() { "sec" } else { prefix };
+    (1..)
+        .map(|n| format!("{prefix}{n}"))
+        .find(|candidate| !taken.contains(&candidate.as_str()))
+        .expect("an unused path_id exists for any finite sibling set")
+}
+
+/// Delete a section, and everything under it.
+///
+/// Refused while it still holds subsections unless `with_subsections`: the
+/// whole subtree goes with it and there is no undo. The headline rows it was
+/// anchored to are left alone -- a heading is still on the page, and
+/// `structure_sync` will mark it unlinked at the next reconcile.
+pub fn delete_sections(
+    db: &mut StructureDb,
+    targets: &[String],
+    with_subsections: bool,
+) -> Result<EditReport, String> {
+    let mut report = EditReport::default();
+
+    // Deepest first, for the same reason the flow operations are: removing a
+    // parent takes its children's paths with it.
+    for target in deepest_first(targets) {
+        let Some(section) = structure_paths::find(db, &target) else {
+            report.skipped(format!("{target}: not there, nothing to delete"));
+            continue;
+        };
+        let holds = section.subsections.len();
+        if holds > 0 && !with_subsections {
+            report.skipped(format!(
+                "{target}: still holds {holds} subsection{}, left as it is. Deleting it \
+                 takes them with it, and there is no undo.",
+                if holds == 1 { "" } else { "s" }
+            ));
+            continue;
+        }
+
+        let (parent_path, path_id) = match target.rsplit_once('.') {
+            Some((prefix, id)) => (Some(prefix.to_string()), id.to_string()),
+            None => (None, target.clone()),
+        };
+        let siblings: &mut Vec<Section> = match &parent_path {
+            None => &mut db.sections,
+            Some(prefix) => {
+                &mut structure_paths::find_mut(db, prefix)
+                    .ok_or_else(|| format!("No section at '{prefix}'."))?
+                    .subsections
+            }
+        };
+        let Some(index) = siblings.iter().position(|s| s.path_id == path_id) else {
+            report.skipped(format!("{target}: not there, nothing to delete"));
+            continue;
+        };
+
+        // A parent organised into flows has just lost one of its tracks, and
+        // may have lost the one it named as the default. Saying so here, rather
+        // than letting validation refuse the save with nothing to point at.
+        if let Some(prefix) = &parent_path {
+            let still_default = structure_paths::find(db, prefix)
+                .and_then(|p| p.subsection_default_flow.clone())
+                .is_some_and(|name| name == path_id);
+            if still_default {
+                report.skipped(format!(
+                    "{target}: is its parent's default flow, which cannot simply be \
+                     deleted -- use Remove from sections, which lifts its sections back up."
+                ));
+                continue;
+            }
+        }
+
+        let siblings: &mut Vec<Section> = match &parent_path {
+            None => &mut db.sections,
+            Some(prefix) => {
+                &mut structure_paths::find_mut(db, prefix)
+                    .ok_or_else(|| format!("No section at '{prefix}'."))?
+                    .subsections
+            }
+        };
+        siblings.remove(index);
+        report.changed(format!(
+            "{target}: deleted{}",
+            if holds == 0 {
+                String::new()
+            } else {
+                format!(", with the {holds} subsections under it")
+            }
+        ));
     }
 
     Ok(report)

@@ -465,3 +465,33 @@ pub struct NumberingRequest {
     #[serde(default)]
     pub reassign: bool,
 }
+
+/// Headlines the Codex is turning into sections.
+#[derive(Deserialize, Serialize)]
+pub struct AddSectionsRequest {
+    /// Where they go: a section's `path_full`, or null for the root of the
+    /// book. Two selections meet in this request -- the section picked in the
+    /// table, and the headings picked in the outline.
+    #[serde(default)]
+    pub parent: Option<String>,
+    /// The headings, in the order they should be added, each as it appears in
+    /// `StructureDb::headlines`.
+    pub headlines: Vec<HeadlineRef>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct HeadlineRef {
+    /// The printed page name, as the headline row holds it.
+    pub page: String,
+    pub block_id: String,
+}
+
+/// Sections to delete.
+#[derive(Deserialize, Serialize)]
+pub struct DeleteSectionsRequest {
+    pub sections: Vec<String>,
+    /// Delete a section that still holds subsections, taking them with it.
+    /// There is no undo, so the button that sets this asks first.
+    #[serde(default)]
+    pub with_subsections: bool,
+}

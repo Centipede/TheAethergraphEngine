@@ -130,6 +130,29 @@ export function useStructureView(machineName: () => string) {
         discard_contents?: boolean;
     }) => post('/structure/flows', body);
 
+    /**
+     * Turn picked headlines into sections, under a parent or at the root.
+     *
+     * Where the screen's two selections meet: the section picked in the table
+     * says where, the headlines picked in the outline say what. A heading that
+     * is already a section is skipped and reported rather than added twice,
+     * since picking a range is a rough gesture.
+     */
+    const addSections = (body: {
+        parent: string | null;
+        headlines: { page: string; block_id: string }[];
+    }) => post('/structure/sections', body);
+
+    /** Delete sections. `with_subsections` takes the subtree with them. */
+    const deleteSections = (body: {
+        sections: string[];
+        with_subsections?: boolean;
+    }) => request('/structure/sections', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+    });
+
     /** Sweep one level's codes from that level's style. */
     const numberLevel = (body: {
         level: string;
@@ -149,6 +172,8 @@ export function useStructureView(machineName: () => string) {
         lastReport,
         load,
         setSection,
+        addSections,
+        deleteSections,
         changeFlows,
         numberLevel,
     };

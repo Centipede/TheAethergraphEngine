@@ -615,5 +615,65 @@ pub fn sync_page_db_change(
     });
 }
 
+/// The OCR text of named heading blocks, keyed `page/block_id`.
+///
+/// For the Codex, which turns a headline into a section and wants the heading's
+/// own words as the title rather than making the operator retype them. The
+/// title is the operator's from then on -- `Section::title` is "the headline as
+/// the book prints it", which is not always what the recogniser read -- so this
+/// supplies a starting point and never corrects one later.
+///
+/// Reading is per page, not per heading: a page is parsed once however many of
+/// its headings were asked for. A page that cannot be read contributes nothing
+/// rather than failing the call, since a section with no title is worth more
+/// than no section.
+pub fn heading_texts(
+    projects_dir: &PathBuf,
+    machine_name: &str,
+    wanted: &[(String, String)],
+) -> HashMap<String, String> {
+    let page_db = load_page_db(projects_dir, machine_name);
+
+    // `Headline::page` holds the printed page name, so the scan stem has to be
+    // looked up the other way round from `page_name_for_stem`.
+    let mut stems: HashMap<&str, &str> = HashMap::new();
+    for page in &page_db.pages {
+        if !page.name.is_empty() {
+            stems.entry(page.name.as_str()).or_insert(&page.scan);
+        }
+    }
+
+    let mut by_page: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (page, block_id) in wanted {
+        by_page.entry(page.as_str()).or_default().push(block_id);
+    }
+
+    let mut out = HashMap::new();
+    for (page_name, block_ids) in by_page {
+        let Some(scan) = stems.get(page_name) else {
+            continue;
+        };
+        let stem = stem_of(scan);
+        let Some(path) = storage::hocr_active_path(projects_dir, machine_name, stem) else {
+            continue;
+        };
+        let Ok(html) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Some(parsed) = crate::hocr_parser::parse(&html, ParserConfig::default()) else {
+            continue;
+        };
+        for block in parsed.careas.iter().flat_map(|carea| carea.blocks.iter()) {
+            if block_ids.contains(&block.id.as_str()) {
+                out.insert(
+                    format!("{page_name}/{}", block.id),
+                    crate::mcp::features::block_text(block),
+                );
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests;

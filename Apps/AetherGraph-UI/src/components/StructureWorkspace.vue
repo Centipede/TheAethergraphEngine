@@ -23,9 +23,11 @@
           :class="{ 'workspace-pane-hidden': !isPanelVisible('section-structure') }"
       >
         <StructureOutline
+            ref="outlineRef"
             :structure="structure.view.value?.structure ?? EMPTY_STRUCTURE"
             :pages="pages"
-            @navigate="goToHeadline"
+            selectable
+            @selection-change="selectedHeadlines = $event"
         />
       </div>
 
@@ -85,6 +87,51 @@
               <span class="info-label">Problems</span>
               <span class="info-value">{{ structure.problems.value.length }}</span>
             </div>
+          </div>
+
+          <!-- Headlines into sections. Two selections meet here: the section
+               picked in the table says where, the headings picked in the
+               outline say what. Nothing about this is automatic -- which
+               heading becomes a section, and where it then hangs, is the
+               editorial decision the whole screen exists to let someone
+               make. -->
+          <div class="tool-block">
+            <div class="tool-title">Headings picked</div>
+
+            <p v-if="!selectedHeadlines.length" class="tool-note">
+              None. Click a heading in the outline on the left; shift-click for
+              a run of them, ⌘-click to add one at a time. Narrow the list with
+              the level chips first and a run takes only that level.
+            </p>
+
+            <template v-else>
+              <div class="info-panel">
+                <div class="info-row">
+                  <span class="info-label">Picked</span>
+                  <span class="info-value">{{ headlineSummary }}</span>
+                </div>
+              </div>
+
+              <div class="tool-actions">
+                <sl-button
+                    size="small"
+                    variant="primary"
+                    :disabled="!currentRow || structure.loading.value"
+                    @click="addPickedUnder(currentPath)"
+                >Add under this section
+                </sl-button>
+                <sl-button
+                    size="small"
+                    :disabled="structure.loading.value"
+                    @click="addPickedUnder(null)"
+                >Add at root
+                </sl-button>
+              </div>
+              <p v-if="!currentRow" class="tool-note">
+                Pick a row in the table to add them underneath it, or add them
+                at the root of the book.
+              </p>
+            </template>
           </div>
 
           <!-- Add flows: the one tool this screen exists for. -->
@@ -165,6 +212,24 @@
             </p>
           </div>
 
+          <div class="tool-block">
+            <div class="tool-title">Delete</div>
+            <div class="tool-actions">
+              <sl-button
+                  size="small"
+                  variant="danger"
+                  :disabled="!selectedPaths.size || structure.loading.value"
+                  @click="deletePicked"
+              >Delete {{ selectedPaths.size || '' }} selected
+              </sl-button>
+            </div>
+            <p class="tool-note">
+              A section that still holds subsections is left alone and reported
+              unless you confirm taking them with it. The headings on the pages
+              are untouched either way — only the section goes.
+            </p>
+          </div>
+
           <div v-if="structure.lastReport.value" class="tool-block">
             <div class="tool-title">Last operation</div>
             <div v-if="structure.lastReport.value.changed.length" class="report-list">
@@ -192,7 +257,6 @@
 
 <script setup lang="ts">
 import { computed, inject, onMounted, ref, watch } from 'vue';
-import { useRouter } from 'vue-router';
 import WorkspaceShell from './WorkspaceShell.vue';
 import SectionTable from './SectionTable.vue';
 import SectionEditor from './SectionEditor.vue';
@@ -201,7 +265,8 @@ import WorkItemsPanel from './WorkItemsPanel.vue';
 import { useStructureView } from '../composables/useStructureView';
 import { SECTION_KINDS } from '../utils/sectionKinds';
 import type {
-  Page, PageDb, PanelId, PanelVisibility, SectionRow, StructureDb, WorkspacePane,
+  HeadlineSelection, Page, PageDb, PanelId, PanelVisibility, SectionRow, StructureDb,
+  WorkspacePane,
 } from '../types';
 
 /**
@@ -246,7 +311,6 @@ const showError = inject<(msg: string) => void>('showError', (msg: string) => {
 const structure = useStructureView(() => props.machineName);
 const pages = ref<Page[]>([]);
 const workItemsPanelRef = ref<InstanceType<typeof WorkItemsPanel> | null>(null);
-const router = useRouter();
 
 // ── Selection ────────────────────────────────────────────────────────
 // A range, anchored, the same gesture the page list uses: plain click sets the
@@ -356,6 +420,49 @@ async function applyFlows(remove: boolean) {
   });
 }
 
+// ── Headlines ────────────────────────────────────────────────────────
+
+const selectedHeadlines = ref<HeadlineSelection[]>([]);
+const outlineRef = ref<InstanceType<typeof StructureOutline> | null>(null);
+
+const headlineSummary = computed(() => {
+  const picked = selectedHeadlines.value;
+  if (!picked.length) return 'none';
+  // Which levels are in the run, so a selection that accidentally spans two
+  // tiers is visible before it becomes nine sections.
+  const levels = [...new Set(picked.map(h => h.kind ?? 'level not recorded'))];
+  return `${picked.length} heading${picked.length === 1 ? '' : 's'} · ${levels.join(', ')}`;
+});
+
+async function addPickedUnder(parent: string | null) {
+  const headlines = selectedHeadlines.value.map(h => ({
+    page: h.page,
+    block_id: h.block_id,
+  }));
+  if (!headlines.length) return;
+  if (await structure.addSections({ parent, headlines })) {
+    // The run has been dealt with; leaving it picked invites a second press
+    // that would only report everything as already a section.
+    outlineRef.value?.clearSelection();
+  }
+}
+
+async function deletePicked() {
+  const sections = [...selectedPaths.value];
+  if (!sections.length) return;
+
+  // Deleting a section takes its whole subtree and there is no undo, so the
+  // opt-in is a question rather than a checkbox sitting armed.
+  const withSubsections = window.confirm(
+      `Delete ${sections.length} section(s).\n\n`
+      + 'Press OK to delete any subsections underneath them too — this cannot be undone. '
+      + 'Press Cancel to leave sections that still hold subsections alone and have them '
+      + 'reported instead.',
+  );
+
+  await structure.deleteSections({ sections, with_subsections: withSubsections });
+}
+
 async function applyNumbering() {
   await structure.numberLevel({
     level: numberingLevel.value,
@@ -382,22 +489,6 @@ async function loadPages() {
   } catch (e) {
     console.error('Failed to load pages in the Codex:', e);
   }
-}
-
-/**
- * Follow a headline row into Folios.
- *
- * This screen has no page canvas to show it on, so the row leads out rather
- * than nowhere: the heading is a block on a page, and Folios is where blocks
- * are looked at.
- */
-function goToHeadline(pageIndex: number) {
-  const page = pages.value.find(p => p.index === pageIndex);
-  if (!page) return;
-  void router.push({
-    name: 'folios-edit',
-    params: { machineName: props.machineName, page: page.scan.replace(/\.[^.]+$/, '') },
-  });
 }
 
 onMounted(() => {

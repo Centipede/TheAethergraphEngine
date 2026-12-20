@@ -1,6 +1,6 @@
 use super::*;
 use crate::hocr_parser::FlowSchema;
-use crate::routes::projects::models::{CodeStyle, LevelScheme};
+use crate::routes::projects::models::{CodeStyle, Headline, LevelScheme};
 use crate::routes::projects::structure_fixtures::*;
 use crate::routes::projects::structure_paths::walk;
 use crate::routes::projects::structure_validate::validate;
@@ -387,6 +387,185 @@ fn switching_back_to_sections_is_refused_while_parallel_tracks_remain() {
     let error = set_subsection_type(&mut tree, &project, "ch4", SubsectionType::Sections)
         .unwrap_err();
     assert!(error.contains("infoboxes"), "{error}");
+}
+
+// ── HEADLINES INTO SECTIONS ──────────────────────────────────────────
+
+fn heading(page: &str, block_id: &str, kind: SectionKind, title: &str) -> NewSection {
+    NewSection {
+        page: page.to_string(),
+        block_id: block_id.to_string(),
+        kind,
+        title: title.to_string(),
+    }
+}
+
+/// A book with four headlines and no sections, which is where every migrated
+/// project starts.
+fn headlines_only() -> StructureDb {
+    StructureDb {
+        sections: vec![],
+        headlines: vec![
+            Headline {
+                page: "9".to_string(),
+                block_id: "par_1_1".to_string(),
+                is_linked: false,
+                kind: Some(SectionKind::Part),
+            },
+            Headline {
+                page: "11".to_string(),
+                block_id: "par_1_1".to_string(),
+                is_linked: false,
+                kind: Some(SectionKind::Chapter),
+            },
+        ],
+    }
+}
+
+#[test]
+fn headlines_become_root_sections_with_the_levels_path_prefix() {
+    let project = project();
+    let mut tree = headlines_only();
+
+    let report = add_sections(
+        &mut tree,
+        &project,
+        None,
+        &[
+            heading("9", "par_1_1", SectionKind::Part, "  Part One  "),
+            heading("11", "par_1_1", SectionKind::Chapter, "The Mongol Invasion"),
+        ],
+    )
+    .unwrap();
+
+    assert_eq!(report.changed.len(), 2);
+    let part = structure_paths::find(&tree, "part1").unwrap();
+    assert_eq!(part.kind, SectionKind::Part);
+    assert_eq!(part.title, "Part One", "the heading's words, trimmed");
+    assert!(part.is_linked);
+    assert_eq!(part.headline.as_ref().unwrap().page, "9");
+    // Codes come from a sweep over a tier, not from the order headings were
+    // picked in, so a new section arrives without one.
+    assert_eq!(part.number_code, None);
+
+    // `ch1`, from the chapter level's own prefix rather than the part's.
+    assert!(structure_paths::find(&tree, "ch1").is_some());
+
+    // And the rows they came from are linked now.
+    assert!(tree.headlines.iter().all(|h| h.is_linked));
+}
+
+#[test]
+fn headlines_can_be_added_under_a_section() {
+    let project = project();
+    let mut tree = chapter();
+
+    add_sections(
+        &mut tree,
+        &project,
+        Some("ch4"),
+        &[heading("11", "par_1_1", SectionKind::Section, "A Small Section")],
+    )
+    .unwrap();
+
+    // `sec1` and `sec2` are taken by the fixture, so the new one counts past
+    // them rather than colliding.
+    assert!(structure_paths::find(&tree, "ch4.sec3").is_some());
+}
+
+/// Selecting a range in the outliner is a rough gesture, and rows already dealt
+/// with should not punish it.
+#[test]
+fn a_heading_that_is_already_a_section_is_skipped_rather_than_added_twice() {
+    let project = project();
+    let mut tree = headlines_only();
+    let sources = [heading("9", "par_1_1", SectionKind::Part, "Part One")];
+
+    add_sections(&mut tree, &project, None, &sources).unwrap();
+    let report = add_sections(&mut tree, &project, None, &sources).unwrap();
+
+    assert!(report.changed.is_empty());
+    assert!(report.skipped[0].contains("already a section, at part1"), "{:?}", report.skipped);
+    assert_eq!(tree.sections.len(), 1);
+}
+
+/// A parent organised into flows has flows for children, so a section cannot
+/// hang directly under it. Refused with the tracks named, rather than saved and
+/// then refused by validation with nothing to point at.
+#[test]
+fn adding_under_a_parent_organised_into_flows_is_refused_and_names_the_tracks() {
+    let project = project_with_flows();
+    let mut tree = chapter();
+    add_flows(
+        &mut tree,
+        &project,
+        &["ch4".to_string()],
+        &["main".to_string(), "infoboxes".to_string()],
+    )
+    .unwrap();
+
+    let error = add_sections(
+        &mut tree,
+        &project,
+        Some("ch4"),
+        &[heading("11", "par_1_1", SectionKind::Section, "A Section")],
+    )
+    .unwrap_err();
+
+    assert!(error.contains("main"), "{error}");
+    assert!(error.contains("infoboxes"), "{error}");
+
+    // Under the track itself it works.
+    add_sections(
+        &mut tree,
+        &project,
+        Some("ch4.infoboxes"),
+        &[heading("11", "par_1_1", SectionKind::Section, "A Box")],
+    )
+    .unwrap();
+    assert!(structure_paths::find(&tree, "ch4.infoboxes.sec1").is_some());
+}
+
+// ── DELETING ─────────────────────────────────────────────────────────
+
+#[test]
+fn a_section_holding_subsections_is_not_deleted_by_default() {
+    let mut tree = chapter();
+
+    let report = delete_sections(&mut tree, &["ch4".to_string()], false).unwrap();
+    assert!(report.changed.is_empty());
+    assert!(report.skipped[0].contains("no undo"), "{:?}", report.skipped);
+    assert!(structure_paths::find(&tree, "ch4").is_some());
+
+    // A leaf goes without ceremony.
+    delete_sections(&mut tree, &["ch4.sec1".to_string()], false).unwrap();
+    assert!(structure_paths::find(&tree, "ch4.sec1").is_none());
+    assert!(structure_paths::find(&tree, "ch4.sec2").is_some());
+
+    // Opted into, the subtree goes and the report says how much went with it.
+    let report = delete_sections(&mut tree, &["ch4".to_string()], true).unwrap();
+    assert!(report.changed[0].contains("with the 1 subsections"), "{:?}", report.changed);
+    assert!(tree.sections.is_empty());
+}
+
+/// Deleting a default flow outright would leave its parent organised into flows
+/// with no body track -- a tree that cannot be saved. Sent to the tool that
+/// does it properly instead.
+#[test]
+fn a_default_flow_is_not_deleted_through_the_delete_button() {
+    let project = project_with_flows();
+    let mut tree = chapter();
+    add_flows(&mut tree, &project, &["ch4".to_string()], &["main".to_string()]).unwrap();
+
+    let report = delete_sections(&mut tree, &["ch4.main".to_string()], true).unwrap();
+
+    assert!(report.changed.is_empty());
+    assert!(
+        report.skipped[0].contains("Remove from sections"),
+        "{:?}",
+        report.skipped
+    );
+    assert_eq!(validate(&tree, &project), vec![]);
 }
 
 // ── PROPERTIES ───────────────────────────────────────────────────────

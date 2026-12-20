@@ -2,7 +2,7 @@ use crate::routes::projects::forms::{
     CreateProject, IngestQuery, RemoveRequest, ScanConflict, ScanPageResult, ScanRequest,
     SettingsUpdate, AutoAssistRequest, AutoBridgeRequest, OcrLocalAvailability,
     ScanJobStatus, JobState, AgentFocusResponse, SyncHeadlinesRequest,
-    SetSectionRequest, FlowsRequest, NumberingRequest,
+    SetSectionRequest, FlowsRequest, NumberingRequest, AddSectionsRequest, DeleteSectionsRequest,
 };
 use crate::routes::projects::models::{IMPORT_ORDER_GAP, Page, PageDb, Project, StructureDb};
 use crate::routes::projects::{
@@ -953,6 +953,69 @@ pub async fn post_structure_section(
         }
 
         Ok(report)
+    })
+    .await
+}
+
+/// Turn chosen headlines into sections, under a parent or at the root.
+///
+/// The headings' own words come along as starting titles, read from the pages'
+/// hOCR here rather than in `structure_edit`, which stays pure. A page that
+/// cannot be read contributes no title and still contributes its section: an
+/// untitled section the operator names is worth more than a refusal.
+pub async fn post_structure_sections(
+    State(state): State<AppState>,
+    Path(machine_name): Path<String>,
+    Json(req): Json<AddSectionsRequest>,
+) -> impl IntoResponse {
+    let wanted: Vec<(String, String)> = req
+        .headlines
+        .iter()
+        .map(|h| (h.page.clone(), h.block_id.clone()))
+        .collect();
+    let titles = structure_sync::heading_texts(&state.projects_dir, &machine_name, &wanted);
+
+    structure_operation(&state, &machine_name, move |db, project| {
+        let sources: Vec<structure_edit::NewSection> = req
+            .headlines
+            .iter()
+            .map(|h| {
+                // The level is the headline row's, which is a copy of what the
+                // hOCR block says. A row written before `Headline::kind`
+                // existed has none; `section` is the safe floor, and the
+                // operator can raise it in the editor -- refusing the whole
+                // call over it would strand exactly the books that most need
+                // their structure built.
+                let kind = db
+                    .headlines
+                    .iter()
+                    .find(|row| row.page == h.page && row.block_id == h.block_id)
+                    .and_then(|row| row.kind)
+                    .unwrap_or(crate::routes::projects::models::SectionKind::Section);
+                structure_edit::NewSection {
+                    page: h.page.clone(),
+                    block_id: h.block_id.clone(),
+                    kind,
+                    title: titles
+                        .get(&format!("{}/{}", h.page, h.block_id))
+                        .cloned()
+                        .unwrap_or_default(),
+                }
+            })
+            .collect();
+        structure_edit::add_sections(db, project, req.parent.as_deref(), &sources)
+    })
+    .await
+}
+
+/// Delete sections.
+pub async fn delete_structure_sections(
+    State(state): State<AppState>,
+    Path(machine_name): Path<String>,
+    Json(req): Json<DeleteSectionsRequest>,
+) -> impl IntoResponse {
+    structure_operation(&state, &machine_name, move |db, _project| {
+        structure_edit::delete_sections(db, &req.sections, req.with_subsections)
     })
     .await
 }

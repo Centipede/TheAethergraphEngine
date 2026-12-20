@@ -148,3 +148,16 @@ export interface StructureView {
     changed?: string[];
     skipped?: string[];
 }
+
+/**
+ * A headline picked out in the outline, on its way to becoming a section.
+ *
+ * `page` and `block_id` are the identity — the same pair `Headline` carries —
+ * and `kind` rides along so the tool can say what levels are in the selection
+ * before the server is asked to do anything with it.
+ */
+export interface HeadlineSelection {
+    page: string;
+    block_id: string;
+    kind: SectionKind | null;
+}
