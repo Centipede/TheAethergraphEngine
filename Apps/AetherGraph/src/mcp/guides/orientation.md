@@ -23,8 +23,8 @@ Call set_focus on each page as you reach it, so the user's screen follows along,
 release_focus when you finish.
 
 How to carry out a job is in the guide tool, a topic at a time, and costs nothing until
-you call it. Read the topic before the first call of a run: toc-markup, layouts, careas,
-flows, ocr-correction, work-items, stopping. If this orientation reached you cut off
+you call it. Read the topic before the first call of a run: toc-markup, structure,
+layouts, careas, flows, ocr-correction, work-items, stopping. If this orientation reached you cut off
 part-way, guide(["instructions"]) returns it whole.
 
 -- End of instructions (AetherGraph server). If you cannot see this line, your client

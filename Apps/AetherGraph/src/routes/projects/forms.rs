@@ -398,3 +398,100 @@ pub struct PdfImportConflict {
     pub error: String,
     pub conflicts: Vec<String>,
 }
+
+// ── STRUCTURE ────────────────────────────────────────────────────────────────
+//
+// What the Codex sends for each of the three structure operations. Each goes
+// through `structure_edit`, the same functions the MCP tools call, so that the
+// screen and the agent cannot drift into two conventions for the same job.
+
+/// One section's properties, and optionally a change to how its children are
+/// organised.
+///
+/// A field left out is not touched; a field already set is left alone and
+/// reported unless `reassign` says otherwise. There is no way to clear a field
+/// here, because every one of these is either required or an optional override
+/// whose absence is expressed by never having set it.
+#[derive(Deserialize, Serialize)]
+pub struct SetSectionRequest {
+    /// Which section, by `path_full`.
+    pub path_full: String,
+    #[serde(default)]
+    pub path_id: Option<String>,
+    #[serde(default)]
+    pub number_code: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub pure_title: Option<String>,
+    #[serde(default)]
+    pub title_prefix: Option<String>,
+    /// Switching this is not a relabelling: see
+    /// [`crate::routes::projects::structure_edit::set_subsection_type`].
+    #[serde(default)]
+    pub subsection_type: Option<crate::routes::projects::models::SubsectionType>,
+    /// Overwrite values that are already set.
+    #[serde(default)]
+    pub reassign: bool,
+}
+
+/// Add parallel tracks to a set of sections, or take them off again.
+#[derive(Deserialize, Serialize)]
+pub struct FlowsRequest {
+    /// The sections to reorganise, by `path_full`. The whole selection in one
+    /// request: the tree is written once either way, and a half-applied
+    /// reorganisation is worse than none.
+    pub sections: Vec<String>,
+    /// The tracks, by name, from the project's flow vocabulary.
+    pub flow_names: Vec<String>,
+    /// False adds, true removes. One field rather than two routes, because the
+    /// two are the same operation read in opposite directions and the Codex
+    /// offers them as one pair of buttons.
+    #[serde(default)]
+    pub remove: bool,
+    /// Remove a track that still holds sections, discarding them. There is no
+    /// undo, so the button that sets this asks first.
+    #[serde(default)]
+    pub discard_contents: bool,
+}
+
+/// Sweep one level's codes.
+#[derive(Deserialize, Serialize)]
+pub struct NumberingRequest {
+    pub level: crate::routes::projects::models::SectionKind,
+    /// Limit the sweep to one subtree, by `path_full`.
+    #[serde(default)]
+    pub under: Option<String>,
+    #[serde(default)]
+    pub reassign: bool,
+}
+
+/// Headlines the Codex is turning into sections.
+#[derive(Deserialize, Serialize)]
+pub struct AddSectionsRequest {
+    /// Where they go: a section's `path_full`, or null for the root of the
+    /// book. Two selections meet in this request -- the section picked in the
+    /// table, and the headings picked in the outline.
+    #[serde(default)]
+    pub parent: Option<String>,
+    /// The headings, in the order they should be added, each as it appears in
+    /// `StructureDb::headlines`.
+    pub headlines: Vec<HeadlineRef>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct HeadlineRef {
+    /// The printed page name, as the headline row holds it.
+    pub page: String,
+    pub block_id: String,
+}
+
+/// Sections to delete.
+#[derive(Deserialize, Serialize)]
+pub struct DeleteSectionsRequest {
+    pub sections: Vec<String>,
+    /// Delete a section that still holds subsections, taking them with it.
+    /// There is no undo, so the button that sets this asks first.
+    #[serde(default)]
+    pub with_subsections: bool,
+}

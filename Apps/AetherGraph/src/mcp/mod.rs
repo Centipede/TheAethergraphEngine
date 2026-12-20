@@ -40,6 +40,7 @@ pub mod features;
 pub mod guide;
 pub mod headings;
 pub mod pages;
+pub mod structure;
 
 use base64::Engine as _;
 use rmcp::{
@@ -54,9 +55,10 @@ use rmcp::{
 
 use crate::hocr_parser::{self, HocrBlockKind, HocrPage, HocrPath, ParserConfig};
 use crate::routes::projects::models::{
-    Actor, Audience, Page, PageDb, Project, WorkItem, WorkItemKind, WorkScope, WorkStatus,
-    WorkTarget,
+    Actor, Audience, Page, PageDb, Project, SectionKind, StructureDb, SubsectionType, WorkItem,
+    WorkItemKind, WorkScope, WorkStatus, WorkTarget,
 };
+use crate::routes::projects::{structure_edit, structure_paths, structure_validate};
 use crate::routes::projects::hocr_edit;
 use crate::routes::projects::storage;
 use crate::routes::projects::worknotes::{self, NewWorkItem, WorkError, WorkItemPatch};
@@ -479,6 +481,70 @@ pub struct AetherGraphMcp {
 impl AetherGraphMcp {
     fn page_db(&self, machine_name: &str) -> PageDb {
         storage::load_page_db(&self.state.project_pagesdb_path(machine_name))
+    }
+
+    /// A project's structure tree.
+    ///
+    /// Fallible, like the REST handler's read: treating unparseable JSON as an
+    /// empty tree would have an agent report a book with no structure and then
+    /// cheerfully write one over the file that was merely unreadable.
+    fn structure_db(&self, machine_name: &str) -> Result<StructureDb, McpError> {
+        storage::try_load_structure_db(&self.state.project_structuredb_path(machine_name))
+            .map_err(|e| McpError::internal_error(e, None))
+    }
+
+    /// Validate an edited tree and write it, or refuse it whole.
+    ///
+    /// Refusing rather than saving is the point: a tree whose addresses resolve
+    /// to the wrong section is damage no later pass can see -- a duplicate
+    /// coded path reads as a working citation and sends a reader to a coin
+    /// toss. An *incomplete* tree is a different matter and goes through, with
+    /// the missing codes reported; see
+    /// `structure_validate::ProblemKind::blocks_save`.
+    ///
+    /// A report with no changes in it writes nothing. Rewriting the file to the
+    /// bytes it already holds would be a lie in its mtime, and the answer says
+    /// `saved: false` so the agent can tell the user it found nothing to do.
+    fn save_structure(
+        &self,
+        machine_name: &str,
+        db: StructureDb,
+        project: &Project,
+        report: structure_edit::EditReport,
+    ) -> Result<Json<structure::StructureEditResult>, McpError> {
+        let problems = structure_validate::validate(&db, project);
+
+        if !structure_validate::may_save(&problems) {
+            let blocking: Vec<String> = problems
+                .iter()
+                .filter(|p| p.kind.blocks_save())
+                .map(|p| format!("{} {}", p.path_full, p.message))
+                .collect();
+            return Err(McpError::invalid_params(
+                format!(
+                    "That edit would leave the structure tree breaking an invariant, so \
+                     nothing was written: {}",
+                    blocking.join(" | ")
+                ),
+                None,
+            ));
+        }
+
+        let saved = !report.changed.is_empty();
+        if saved {
+            storage::save_structure_db_atomic(
+                &self.state.project_structuredb_path(machine_name),
+                &db,
+            )
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        }
+
+        Ok(Json(structure::StructureEditResult::new(
+            machine_name,
+            report,
+            saved,
+            problems,
+        )))
     }
 
     fn project(&self, machine_name: &str) -> Result<Project, McpError> {
@@ -2711,6 +2777,270 @@ impl AetherGraphMcp {
             .map_err(|_| McpError::internal_error("focus lock poisoned", None))?;
         *guard = None;
         Ok("Focus released; the user is back in control of the view.".to_string())
+    }
+
+    // ── STRUCTURE ────────────────────────────────────────────────────────────
+
+    #[tool(
+        description = "List a book's structure tree: every section and flow, in reading \
+                       order, with both of its addresses. path_full ('ch4.main.sec2') is \
+                       the machine path and identifies a section -- every structure tool \
+                       takes it. path_coded ('4.2') is the human path, composed from the \
+                       codes: safe to read back to the user and to accept from them, but \
+                       not an identity, since renumbering a book moves it. The answer also \
+                       reports what the tree currently breaks, under 'problems', and the \
+                       flow names this book allows. Read it before any structure edit: a \
+                       sweep's job is to settle what those problems name. \
+                       guide([\"structure\"]) describes the tree and the passes over it."
+    )]
+    async fn list_sections(
+        &self,
+        Parameters(args): Parameters<structure::ListSectionsArgs>,
+    ) -> Result<Json<structure::SectionList>, McpError> {
+        let project = self.project(&args.machine_name)?;
+        let db = self.structure_db(&args.machine_name)?;
+
+        let under = args.under.as_deref();
+        if let Some(path) = under {
+            if structure_paths::find(&db, path).is_none() {
+                return Err(McpError::invalid_params(
+                    format!("No section at '{path}'. Call list_sections with no 'under' to see the tree."),
+                    None,
+                ));
+            }
+        }
+
+        let sections = structure_paths::walk(&db, &project)
+            .into_iter()
+            .filter(|row| match under {
+                None => true,
+                Some(path) => {
+                    row.path_full == path || row.path_full.starts_with(&format!("{path}."))
+                }
+            })
+            .map(|row| structure::SectionEntry {
+                path_full: row.path_full,
+                path_coded: row.path_coded,
+                depth: row.depth,
+                kind: row.section.kind.as_str().to_string(),
+                is_flow: row.is_flow,
+                is_default_flow: row.is_default_flow,
+                number_code: row.section.number_code.clone(),
+                title: row.section.title.clone(),
+                pure_title: row.section.pure_title.clone(),
+                title_prefix: row.section.title_prefix.clone(),
+                subsection_type: match row.section.subsection_type {
+                    SubsectionType::Flows => "flows".to_string(),
+                    SubsectionType::Sections => "sections".to_string(),
+                },
+                subsection_default_flow: row.section.subsection_default_flow.clone(),
+                headline: row
+                    .section
+                    .headline
+                    .as_ref()
+                    .map(|h| structure::SectionHeadlineEntry {
+                        page: h.page.clone(),
+                        block_id: h.block_id.clone(),
+                    }),
+                is_orphaned: row.section.is_orphaned,
+            })
+            .collect();
+
+        Ok(Json(structure::SectionList {
+            machine_name: args.machine_name.clone(),
+            sections,
+            problems: structure_validate::validate(&db, &project)
+                .iter()
+                .map(structure::ProblemEntry::from)
+                .collect(),
+            flow_names: project.flows.iter().map(|f| f.name.clone()).collect(),
+            default_flow_name: project.default_flow_name().map(str::to_string),
+        }))
+    }
+
+    #[tool(
+        description = "Set one section's names and codes. Takes path_full from \
+                       list_sections, not a coded path. number_code is the bare code the \
+                       section contributes -- 'IV', never 'Chapter IV', since codes are \
+                       joined with dots. Fields you leave out are not touched, and a field \
+                       that already has a value is left alone and reported under 'skipped' \
+                       unless you pass reassign: the user corrects by hand what a sweep \
+                       could not place, so say back which reading of their wording you \
+                       chose before running a range. Renaming path_id moves this section's \
+                       machine address and every descendant's, so it always needs \
+                       reassign; the coded paths are untouched by it. Setting \
+                       subsection_type to 'flows' is not a relabelling -- it creates the \
+                       book's default track and moves the existing children down into it, \
+                       which changes their path_full and no coded path. For codes across a \
+                       whole level use number_sections instead of calling this per section."
+    )]
+    async fn set_section_properties(
+        &self,
+        Parameters(args): Parameters<structure::SetSectionPropertiesArgs>,
+    ) -> Result<Json<structure::StructureEditResult>, McpError> {
+        let project = self.project(&args.machine_name)?;
+        let mut db = self.structure_db(&args.machine_name)?;
+
+        let subsection_type = match args.subsection_type.as_deref() {
+            None => None,
+            Some("flows") => Some(SubsectionType::Flows),
+            Some("sections") => Some(SubsectionType::Sections),
+            Some(other) => {
+                return Err(McpError::invalid_params(
+                    format!(
+                        "subsection_type '{other}' is not a value. It is 'sections' for a \
+                         sequence or 'flows' for parallel tracks."
+                    ),
+                    None,
+                ));
+            }
+        };
+
+        let mut report = structure_edit::set_properties(
+            &mut db,
+            &args.path_full,
+            &structure_edit::SectionProperties {
+                path_id: args.path_id.clone(),
+                number_code: args.number_code.clone(),
+                title: args.title.clone(),
+                pure_title: args.pure_title.clone(),
+                title_prefix: args.title_prefix.clone(),
+            },
+            args.reassign,
+        )
+        .map_err(|e| McpError::invalid_params(e, None))?;
+
+        if let Some(subsection_type) = subsection_type {
+            // After the property write, and against the path the rename may
+            // have moved: a path_id change makes the old path_full stale within
+            // this very call.
+            let path_full = match (&args.path_id, args.reassign) {
+                (Some(new_id), true) => replace_last_segment(&args.path_full, new_id),
+                _ => args.path_full.clone(),
+            };
+            let switched =
+                structure_edit::set_subsection_type(&mut db, &project, &path_full, subsection_type)
+                    .map_err(|e| McpError::invalid_params(e, None))?;
+            report.changed.extend(switched.changed);
+            report.skipped.extend(switched.skipped);
+        }
+
+        self.save_structure(&args.machine_name, db, &project, report)
+    }
+
+    #[tool(
+        description = "Fill in the number_code of every section at one level, from that \
+                       level's code style -- arabic, roman or alphabetic, as the project \
+                       configures it per level, which is what lets 'IV.4.1' run roman at \
+                       chapter level and arabic below. One level per call. A section's code \
+                       is its position among its siblings, counting every sibling, so a \
+                       book whose chapters and appendices sit side by side numbers them \
+                       straight through. Codes already set are left alone and reported \
+                       unless you pass reassign. Flows are never numbered here: a flow's \
+                       code stands for a track rather than a position, and add_flows gives \
+                       it one from its name. Pass 'under' to sweep one chapter rather than \
+                       the book."
+    )]
+    async fn number_sections(
+        &self,
+        Parameters(args): Parameters<structure::NumberSectionsArgs>,
+    ) -> Result<Json<structure::StructureEditResult>, McpError> {
+        let project = self.project(&args.machine_name)?;
+        let mut db = self.structure_db(&args.machine_name)?;
+
+        let level = SectionKind::parse(&args.level).ok_or_else(|| {
+            McpError::invalid_params(
+                format!(
+                    "'{}' is not a level. The levels are: {}.",
+                    args.level,
+                    SectionKind::ALL
+                        .iter()
+                        .map(|k| k.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                None,
+            )
+        })?;
+
+        let report = structure_edit::number_level(
+            &mut db,
+            &project,
+            level,
+            args.under.as_deref(),
+            args.reassign,
+        )
+        .map_err(|e| McpError::invalid_params(e, None))?;
+
+        self.save_structure(&args.machine_name, db, &project, report)
+    }
+
+    #[tool(
+        description = "Reorganise sections to hold parallel tracks -- a body flow beside \
+                       footnotes, infoboxes, further reading. For each section named: its \
+                       children become flows, the book's default track is created and \
+                       named as the default, and whatever sections it already held move \
+                       down into that track. That move rewrites path_full for every \
+                       descendant and changes no coded path, because the default track is \
+                       transparent -- which is why it is safe to run on a book that is \
+                       already cited. Flow names come from the project's own vocabulary \
+                       and nowhere else, so that a flow means the same thing in every \
+                       chapter; get_project lists them, and a name the project does not \
+                       list refuses the whole call rather than reorganising half a book \
+                       under two conventions. The book's default track must be among the \
+                       names, since it is where the existing sections go. Pass every \
+                       section in one call. remove_flows undoes it. \
+                       guide([\"structure\"]) covers when to reach for this."
+    )]
+    async fn add_flows(
+        &self,
+        Parameters(args): Parameters<structure::AddFlowsArgs>,
+    ) -> Result<Json<structure::StructureEditResult>, McpError> {
+        let project = self.project(&args.machine_name)?;
+        let mut db = self.structure_db(&args.machine_name)?;
+
+        let report =
+            structure_edit::add_flows(&mut db, &project, &args.sections, &args.flow_names)
+                .map_err(|e| McpError::invalid_params(e, None))?;
+
+        self.save_structure(&args.machine_name, db, &project, report)
+    }
+
+    #[tool(
+        description = "Take parallel tracks off sections again: the inverse of add_flows. \
+                       Removing a section's default track lifts its sections back up and \
+                       leaves the parent holding sections, moving no coded path. A track \
+                       that still holds sections is left alone and reported, because \
+                       removing it takes them with it and there is no undo -- ask the user \
+                       before passing discard_contents. The default track is also kept \
+                       while other tracks remain, since a parent organised into flows must \
+                       have a body track: remove the parallel ones first."
+    )]
+    async fn remove_flows(
+        &self,
+        Parameters(args): Parameters<structure::RemoveFlowsArgs>,
+    ) -> Result<Json<structure::StructureEditResult>, McpError> {
+        let project = self.project(&args.machine_name)?;
+        let mut db = self.structure_db(&args.machine_name)?;
+
+        let report = structure_edit::remove_flows(
+            &mut db,
+            &args.sections,
+            &args.flow_names,
+            args.discard_contents,
+        )
+        .map_err(|e| McpError::invalid_params(e, None))?;
+
+        self.save_structure(&args.machine_name, db, &project, report)
+    }
+}
+
+/// Swap the last segment of a `path_full`, for a section whose `path_id` has
+/// just been renamed inside the same call.
+fn replace_last_segment(path_full: &str, path_id: &str) -> String {
+    match path_full.rsplit_once('.') {
+        Some((prefix, _)) => format!("{prefix}.{path_id}"),
+        None => path_id.to_string(),
     }
 }
 

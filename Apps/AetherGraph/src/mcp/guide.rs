@@ -48,6 +48,11 @@ pub const TOPICS: &[Topic] = &[
         body: include_str!("guides/toc-markup.md"),
     },
     Topic {
+        name: "structure",
+        summary: "the section tree: codes, the two paths, and adding parallel flows",
+        body: include_str!("guides/structure.md"),
+    },
+    Topic {
         name: "layouts",
         summary: "assigning layouts to a range of pages",
         body: include_str!("guides/layouts.md"),

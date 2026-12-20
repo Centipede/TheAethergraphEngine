@@ -28,6 +28,7 @@ fn project(machine_name: &str, name: &str) -> Project {
         layouts: vec![],
         processing: None,
         editor_palette: EditorPalette::default(),
+        levels: vec![],
     }
 }
 
@@ -1326,6 +1327,7 @@ fn flow(name: &str, description: Option<&str>) -> crate::hocr_parser::FlowSchema
     crate::hocr_parser::FlowSchema {
         name: name.to_string(),
         description: description.map(|d| d.to_string()),
+        is_default: false,
         color: None,
     }
 }

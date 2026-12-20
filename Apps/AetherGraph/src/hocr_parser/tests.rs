@@ -808,7 +808,7 @@ fn test_auto_layout_default_flow() {
         unknowns: vec![],
     };
 
-    let flows = vec![FlowSchema { name: "default".to_string(), description: None, color: Some(ColorSpecification::default()) }];
+    let flows = vec![FlowSchema { name: "default".to_string(), description: None, is_default: false, color: Some(ColorSpecification::default()) }];
     page.auto_flow(flows, vec![], true, None);
 
     assert_eq!(page.careas[0].flow, Some("default".to_string()));
@@ -881,8 +881,8 @@ fn test_auto_layout_merging() {
     };
 
     let flows = vec![
-        FlowSchema { name: "F1".to_string(), description: None, color: Some(ColorSpecification::default()) },
-        FlowSchema { name: "F2".to_string(), description: None, color: Some(ColorSpecification::default()) },
+        FlowSchema { name: "F1".to_string(), description: None, is_default: false, color: Some(ColorSpecification::default()) },
+        FlowSchema { name: "F2".to_string(), description: None, is_default: false, color: Some(ColorSpecification::default()) },
     ];
     page.auto_flow(flows, vec![], true, None);
 
@@ -939,7 +939,7 @@ fn test_auto_layout_consecutive_layout_grouping() {
         unknowns: vec![],
     };
 
-    let flows = vec![FlowSchema { name: "F1".to_string(), description: None, color: Some(ColorSpecification::default()) }];
+    let flows = vec![FlowSchema { name: "F1".to_string(), description: None, is_default: false, color: Some(ColorSpecification::default()) }];
     page.auto_flow(flows, vec![], true, None);
 
     // Result should be 3 careas because L1 is interrupted by L2
@@ -988,8 +988,8 @@ fn test_auto_flow_carea_selection() {
     };
 
     let flows = vec![
-        FlowSchema { name: "F1".to_string(), description: None, color: Some(ColorSpecification::default()) },
-        FlowSchema { name: "F2".to_string(), description: None, color: Some(ColorSpecification::default()) },
+        FlowSchema { name: "F1".to_string(), description: None, is_default: false, color: Some(ColorSpecification::default()) },
+        FlowSchema { name: "F2".to_string(), description: None, is_default: false, color: Some(ColorSpecification::default()) },
     ];
     
     // Only select c1 and c3. c2 should act as a barrier and NOT be merged.

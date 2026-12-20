@@ -86,9 +86,14 @@
             v-for="row in group.rows"
             :key="row.key"
             class="outline-item headline-item"
-            :class="{ 'is-linked': row.is_linked, 'is-unplaced': row.pageIndex === null }"
+            :class="{
+              'is-linked': row.is_linked,
+              'is-unplaced': row.pageIndex === null,
+              'is-selectable': selectable,
+              'is-selected': selected.has(row.id),
+            }"
             :title="rowTooltip(row)"
-            @click="goTo(row)"
+            @click="onRowClick(row, $event)"
         >
           <span class="page-label" v-if="group.showPage">{{ row.page }}</span>
           <span class="kind-label">{{ sectionKindLabel(row.kind) }}</span>
@@ -101,7 +106,9 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import type { Headline, Page, Section, SectionKind, StructureDb } from '../types';
+import type {
+  Headline, HeadlineSelection, Page, Section, SectionKind, StructureDb,
+} from '../types';
 import { buildPageOrder, describeSpan, parsePageRanges } from '../utils/pageRanges';
 import {
   SECTION_KINDS,
@@ -114,6 +121,16 @@ import {
 const props = defineProps<{
   structure: StructureDb;
   pages: Page[];
+  /**
+   * Pick headlines out instead of following them.
+   *
+   * Off by default, so a page workspace keeps the behaviour it has always had:
+   * a row is a way onto its page. The Codex turns it on, because there is
+   * nothing on that screen to navigate *to* — a heading there is a candidate
+   * for becoming a section, and picking a run of them is the gesture the whole
+   * promotion tool is built around.
+   */
+  selectable?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -126,6 +143,15 @@ const emit = defineEmits<{
    * row is a way into that heading, not only onto its page.
    */
   navigate: [pageIndex: number, blockId: string];
+  /**
+   * Which headlines are picked, in book order.
+   *
+   * Book order rather than click order, because the selection is going to
+   * become a run of sections and the book's own order is the one that makes
+   * sense of them. The panel owns the picking; what to do with it is the
+   * workspace's business.
+   */
+  selectionChange: [selection: HeadlineSelection[]];
 }>();
 
 // ── Sections ─────────────────────────────────────────────────────────
@@ -170,6 +196,8 @@ const UNPLACED = Number.MAX_SAFE_INTEGER;
 
 interface HeadlineRow {
   key: string;
+  /** `page/block_id`: the pair a headline is stored under, and picked by. */
+  id: string;
   page: string;
   /** Book position of the page, or null when no page carries that name. */
   pageIndex: number | null;
@@ -313,9 +341,110 @@ watch(() => props.pages, () => {
   if (rangeSpec.value.trim()) applyRange(rangeSpec.value);
 });
 
+// ── Picking headlines ────────────────────────────────────────────────
+//
+// A headline is identified by the pair it is stored under, page and block id.
+// Not by its position in the array: the array is in first-touch order and a
+// reconcile splices pages back into it, so an index would point somewhere else
+// after any edit — and every edit here is followed by a reload.
+
+const selected = ref<Set<string>>(new Set());
+/** Where a shift-click measures from. */
+const anchorId = ref<string | null>(null);
+
+const headlineId = (headline: { page: string; block_id: string }) =>
+    `${headline.page}/${headline.block_id}`;
+
+function emitSelection(): void {
+  // In book order, from the full list rather than the visible one: narrowing
+  // the filter after picking should not silently shorten what the tool is
+  // about to act on.
+  emit(
+      'selectionChange',
+      ordered.value
+          .filter((entry) => selected.value.has(headlineId(entry.headline)))
+          .map((entry) => ({
+            page: entry.headline.page,
+            block_id: entry.headline.block_id,
+            kind: entry.headline.kind ?? null,
+          })),
+  );
+}
+
+function setSelection(ids: string[]): void {
+  selected.value = new Set(ids);
+  emitSelection();
+}
+
+/**
+ * Plain click picks one, cmd/ctrl adds or drops one, shift takes the run from
+ * the anchor.
+ *
+ * The run is measured over the rows *currently visible*, which is the whole
+ * point of having the filters: narrow to the H1s, click the first, shift-click
+ * the last, and you have every chapter in the book without the sections
+ * between them.
+ */
+function onRowClick(row: HeadlineRow, event: MouseEvent): void {
+  if (!props.selectable) {
+    goTo(row);
+    return;
+  }
+
+  if (event.shiftKey && anchorId.value) {
+    const order = visible.value.map((entry) => headlineId(entry.headline));
+    const from = order.indexOf(anchorId.value);
+    const to = order.indexOf(row.id);
+    if (from >= 0 && to >= 0) {
+      const lo = Math.min(from, to);
+      const hi = Math.max(from, to);
+      setSelection(order.slice(lo, hi + 1));
+      return;
+    }
+  }
+
+  if (event.metaKey || event.ctrlKey) {
+    const next = new Set(selected.value);
+    if (next.has(row.id)) next.delete(row.id);
+    else next.add(row.id);
+    anchorId.value = row.id;
+    setSelection([...next]);
+    return;
+  }
+
+  anchorId.value = row.id;
+  // Clicking the one already picked on its own clears it, so there is a way
+  // back to no selection without reaching for a button.
+  const only = selected.value.size === 1 && selected.value.has(row.id);
+  setSelection(only ? [] : [row.id]);
+}
+
+/**
+ * Drop whatever is no longer there.
+ *
+ * Every edit reloads the tree, and a headline can go when its page is rescanned
+ * or its block stops being a heading. Measured against the whole list, never
+ * the filtered one: changing the filter must not quietly shrink a selection.
+ */
+watch(() => props.structure.headlines, () => {
+  if (!selected.value.size) return;
+  const live = new Set(props.structure.headlines.map(headlineId));
+  const kept = [...selected.value].filter((id) => live.has(id));
+  if (kept.length !== selected.value.size) setSelection(kept);
+});
+
+/** Clear the picking, for a workspace that has just acted on it. */
+function clearSelection(): void {
+  anchorId.value = null;
+  setSelection([]);
+}
+
+defineExpose({ clearSelection });
+
 function toRow(entry: PlacedHeadline): HeadlineRow {
   return {
     key: `${entry.origin}:${entry.headline.page}/${entry.headline.block_id}`,
+    id: headlineId(entry.headline),
     page: entry.headline.page,
     // `buildPageOrder` keys on `Page.index`, the authority on book position,
     // so the sort key is also the page the workspace has to go to.
@@ -395,6 +524,15 @@ const headlineGroups = computed<HeadlineGroup[]>(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   cursor: default;
+}
+
+.headline-item.is-selectable {
+  cursor: pointer;
+}
+
+.headline-item.is-selected {
+  background: var(--sl-color-primary-100);
+  box-shadow: inset 2px 0 0 var(--sl-color-primary-600);
 }
 
 .outline-item:hover {

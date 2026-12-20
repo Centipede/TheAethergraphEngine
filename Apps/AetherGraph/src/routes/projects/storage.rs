@@ -34,6 +34,9 @@ pub fn create_project_on_disk(state: &AppState, name: &str, machine_name: &str) 
         layouts: vec![],
         processing: None,
         editor_palette: crate::routes::projects::models::EditorPalette::default(),
+        // Empty, not seeded: every tier falls back on
+        // `LevelScheme::conventional` until the operator writes one down.
+        levels: vec![],
     };
 
     let toml_str = toml::to_string(&project)

@@ -2,9 +2,13 @@ use crate::routes::projects::forms::{
     CreateProject, IngestQuery, RemoveRequest, ScanConflict, ScanPageResult, ScanRequest,
     SettingsUpdate, AutoAssistRequest, AutoBridgeRequest, OcrLocalAvailability,
     ScanJobStatus, JobState, AgentFocusResponse, SyncHeadlinesRequest,
+    SetSectionRequest, FlowsRequest, NumberingRequest, AddSectionsRequest, DeleteSectionsRequest,
 };
-use crate::routes::projects::models::{IMPORT_ORDER_GAP, Page, PageDb, StructureDb};
-use crate::routes::projects::{hint_blocks, images, storage, structure_sync};
+use crate::routes::projects::models::{IMPORT_ORDER_GAP, Page, PageDb, Project, StructureDb};
+use crate::routes::projects::{
+    hint_blocks, images, storage, structure_edit, structure_paths, structure_sync,
+    structure_validate,
+};
 use crate::state::AppState;
 use crate::hocr_parser::ParserConfig;
 use crate::hocr_parser::navigation::{preceding_block, succeeding_block};
@@ -847,16 +851,290 @@ pub async fn get_project_structure(
     }
 }
 
+/// The structure tree flattened into rows, with both derived addresses and
+/// everything validation found.
+///
+/// The Codex's table is a row per section, and a row needs `path_coded` -- so
+/// the composition happens here rather than being reimplemented in the client.
+/// `path_coded` is read-only anyway: it changes when a section is reparented or
+/// renumbered, never by being typed into, so a fresh view after each save is
+/// exactly as live as the field can be.
+pub async fn get_project_structure_view(
+    State(state): State<AppState>,
+    Path(machine_name): Path<String>,
+) -> impl IntoResponse {
+    let project = match storage::read_project(&state.projects_dir, &machine_name) {
+        Ok(project) => project,
+        Err(status) => return status.into_response(),
+    };
+    let path = state.project_structuredb_path(&machine_name);
+    match storage::try_load_structure_db(&path) {
+        Ok(db) => Json(structure_view(&db, &project)).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+    }
+}
+
 pub async fn put_project_structure(
     State(state): State<AppState>,
     Path(machine_name): Path<String>,
     Json(db): Json<StructureDb>,
 ) -> impl IntoResponse {
+    let project = match storage::read_project(&state.projects_dir, &machine_name) {
+        Ok(project) => project,
+        Err(status) => return status.into_response(),
+    };
+
+    // The editor is the only place a tree gets reshaped by hand, so it is where
+    // the invariants are kept. A tree whose addresses would resolve to the
+    // wrong section is refused outright rather than written and left for a
+    // later reader to discover; an incomplete one -- a code a sweep could not
+    // settle -- is saved with the problem reported alongside it. See
+    // `structure_validate::ProblemKind::blocks_save`.
+    let problems = structure_validate::validate(&db, &project);
+    if !structure_validate::may_save(&problems) {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(serde_json::json!({
+                "error": "The structure tree breaks an invariant and was not saved.",
+                "problems": problems,
+            })),
+        )
+            .into_response();
+    }
+
     let path = state.project_structuredb_path(&machine_name);
     match storage::save_structure_db_atomic(&path, &db) {
-        Ok(_) => StatusCode::OK.into_response(),
+        Ok(_) => Json(structure_view(&db, &project)).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
+}
+
+/// Write one section's properties, and switch how its children are organised.
+///
+/// Through `structure_edit`, which is also what the agent's
+/// `set_section_properties` calls: the Codex's editor and the MCP tool have to
+/// mean the same thing by a rename, or a book worked on from both sides ends up
+/// with two conventions in it. `reassign` is the same opt-in here as there --
+/// the editor sends it when the operator is deliberately replacing a value they
+/// can see on screen.
+pub async fn post_structure_section(
+    State(state): State<AppState>,
+    Path(machine_name): Path<String>,
+    Json(req): Json<SetSectionRequest>,
+) -> impl IntoResponse {
+    structure_operation(&state, &machine_name, |db, project| {
+        let mut report = structure_edit::set_properties(
+            db,
+            &req.path_full,
+            &structure_edit::SectionProperties {
+                path_id: req.path_id.clone(),
+                number_code: req.number_code.clone(),
+                title: req.title.clone(),
+                pure_title: req.pure_title.clone(),
+                title_prefix: req.title_prefix.clone(),
+            },
+            req.reassign,
+        )?;
+
+        if let Some(subsection_type) = req.subsection_type {
+            // Against the path the rename may have just moved: a path_id change
+            // makes the path_full in this very request stale.
+            let path_full = match (&req.path_id, req.reassign) {
+                (Some(new_id), true) => match req.path_full.rsplit_once('.') {
+                    Some((prefix, _)) => format!("{prefix}.{new_id}"),
+                    None => new_id.clone(),
+                },
+                _ => req.path_full.clone(),
+            };
+            let switched =
+                structure_edit::set_subsection_type(db, project, &path_full, subsection_type)?;
+            report.changed.extend(switched.changed);
+            report.skipped.extend(switched.skipped);
+        }
+
+        Ok(report)
+    })
+    .await
+}
+
+/// Turn chosen headlines into sections, under a parent or at the root.
+///
+/// The headings' own words come along as starting titles, read from the pages'
+/// hOCR here rather than in `structure_edit`, which stays pure. A page that
+/// cannot be read contributes no title and still contributes its section: an
+/// untitled section the operator names is worth more than a refusal.
+pub async fn post_structure_sections(
+    State(state): State<AppState>,
+    Path(machine_name): Path<String>,
+    Json(req): Json<AddSectionsRequest>,
+) -> impl IntoResponse {
+    let wanted: Vec<(String, String)> = req
+        .headlines
+        .iter()
+        .map(|h| (h.page.clone(), h.block_id.clone()))
+        .collect();
+    let titles = structure_sync::heading_texts(&state.projects_dir, &machine_name, &wanted);
+
+    structure_operation(&state, &machine_name, move |db, project| {
+        let sources: Vec<structure_edit::NewSection> = req
+            .headlines
+            .iter()
+            .map(|h| {
+                // The level is the headline row's, which is a copy of what the
+                // hOCR block says. A row written before `Headline::kind`
+                // existed has none; `section` is the safe floor, and the
+                // operator can raise it in the editor -- refusing the whole
+                // call over it would strand exactly the books that most need
+                // their structure built.
+                let kind = db
+                    .headlines
+                    .iter()
+                    .find(|row| row.page == h.page && row.block_id == h.block_id)
+                    .and_then(|row| row.kind)
+                    .unwrap_or(crate::routes::projects::models::SectionKind::Section);
+                structure_edit::NewSection {
+                    page: h.page.clone(),
+                    block_id: h.block_id.clone(),
+                    kind,
+                    title: titles
+                        .get(&format!("{}/{}", h.page, h.block_id))
+                        .cloned()
+                        .unwrap_or_default(),
+                }
+            })
+            .collect();
+        structure_edit::add_sections(db, project, req.parent.as_deref(), &sources)
+    })
+    .await
+}
+
+/// Delete sections.
+pub async fn delete_structure_sections(
+    State(state): State<AppState>,
+    Path(machine_name): Path<String>,
+    Json(req): Json<DeleteSectionsRequest>,
+) -> impl IntoResponse {
+    structure_operation(&state, &machine_name, move |db, _project| {
+        structure_edit::delete_sections(db, &req.sections, req.with_subsections)
+    })
+    .await
+}
+
+/// Add parallel tracks to sections, or take them off again.
+pub async fn post_structure_flows(
+    State(state): State<AppState>,
+    Path(machine_name): Path<String>,
+    Json(req): Json<FlowsRequest>,
+) -> impl IntoResponse {
+    structure_operation(&state, &machine_name, |db, project| {
+        if req.remove {
+            structure_edit::remove_flows(db, &req.sections, &req.flow_names, req.discard_contents)
+        } else {
+            structure_edit::add_flows(db, project, &req.sections, &req.flow_names)
+        }
+    })
+    .await
+}
+
+/// Sweep one level's `number_code`s from that level's code style.
+pub async fn post_structure_numbering(
+    State(state): State<AppState>,
+    Path(machine_name): Path<String>,
+    Json(req): Json<NumberingRequest>,
+) -> impl IntoResponse {
+    structure_operation(&state, &machine_name, |db, project| {
+        structure_edit::number_level(db, project, req.level, req.under.as_deref(), req.reassign)
+    })
+    .await
+}
+
+/// Load, apply, validate, write, and answer with the fresh view.
+///
+/// The one path every structure edit takes, so there is nowhere a new operation
+/// could forget to validate before writing. An operation that changed nothing
+/// writes nothing: rewriting the file to the bytes it already holds would put a
+/// lie in its mtime.
+async fn structure_operation<F>(
+    state: &AppState,
+    machine_name: &str,
+    operation: F,
+) -> axum::response::Response
+where
+    F: FnOnce(
+        &mut StructureDb,
+        &Project,
+    ) -> Result<structure_edit::EditReport, String>,
+{
+    let project = match storage::read_project(&state.projects_dir, machine_name) {
+        Ok(project) => project,
+        Err(status) => return status.into_response(),
+    };
+    let path = state.project_structuredb_path(machine_name);
+    let mut db = match storage::try_load_structure_db(&path) {
+        Ok(db) => db,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+    };
+
+    let report = match operation(&mut db, &project) {
+        Ok(report) => report,
+        Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
+    };
+
+    let problems = structure_validate::validate(&db, &project);
+    if !structure_validate::may_save(&problems) {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(serde_json::json!({
+                "error": "That edit would leave the structure tree breaking an invariant, \
+                          so nothing was written.",
+                "problems": problems,
+            })),
+        )
+            .into_response();
+    }
+
+    if !report.changed.is_empty() {
+        if let Err(e) = storage::save_structure_db_atomic(&path, &db) {
+            return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+        }
+    }
+
+    let mut view = structure_view(&db, &project);
+    if let Some(object) = view.as_object_mut() {
+        object.insert("changed".to_string(), serde_json::json!(report.changed));
+        object.insert("skipped".to_string(), serde_json::json!(report.skipped));
+    }
+    Json(view).into_response()
+}
+
+/// Compose the rows and the problems the Codex reads, for a tree in hand.
+fn structure_view(db: &StructureDb, project: &Project) -> serde_json::Value {
+    let rows: Vec<serde_json::Value> = structure_paths::walk(db, project)
+        .into_iter()
+        .map(|row| {
+            serde_json::json!({
+                "path_full": row.path_full,
+                "path_coded": row.path_coded,
+                "depth": row.depth,
+                "is_flow": row.is_flow,
+                "is_default_flow": row.is_default_flow,
+                "parent_path_full": row.parent_path_full,
+                "section": row.section,
+            })
+        })
+        .collect();
+
+    serde_json::json!({
+        "rows": rows,
+        // The tree itself as well as the rows: the Codex's left sidebar shows
+        // the headlines, which are not sections and so appear in no row.
+        "structure": db,
+        "problems": structure_validate::validate(db, project),
+        // What the editor offers rather than lets the operator type: the flow
+        // names this book uses, and which of them is the body track.
+        "flow_names": project.flows.iter().map(|f| &f.name).collect::<Vec<_>>(),
+        "default_flow_name": project.default_flow_name(),
+    })
 }
 
 /// Reconcile the structure database against the headings already on the pages.
