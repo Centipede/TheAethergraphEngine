@@ -376,7 +376,7 @@
                       :style="{ backgroundColor: getEffectiveColor(flow.color) }"
                     ></span>
                     {{ flow.name }}
-                    <span v-if="flow.is_default" class="default-badge">body track</span>
+                    <span v-if="flow.is_default" class="default-badge">default</span>
                   </div>
                   <p v-if="flow.description?.trim()" class="schema-item-description">
                     {{ flow.description }}
@@ -486,13 +486,13 @@
                       @sl-input="flow.color.base_color = $event.target.value"
                       label="Choose base color"
                     ></sl-color-picker>
-                    <label class="default-choice" title="The body track: sections organised into flows get this one as their default, and it leaves no segment in the coded path.">
+                    <label class="default-choice" title="The default container: whatever does not specifically belong to another flow goes here, and it leaves no segment in the coded path.">
                       <input
                         type="checkbox"
                         :checked="flow.is_default === true"
                         @change="changeDefaultFlow(index, ($event.target as HTMLInputElement).checked)"
                       />
-                      Body track
+                      Default container
                     </label>
                     <button
                       type="button"
@@ -689,7 +689,7 @@ function removeFlow(index: number): void {
 }
 
 /**
- * Mark one flow as the book's body track, or clear the marking.
+ * Mark one flow as the book's default container, or clear the marking.
  *
  * The server reads the *first* marked flow, so a second marking would be
  * silently ignored rather than refused: the box behaves as a radio that can be
@@ -1066,7 +1066,7 @@ h2 {
   gap: 0.75rem;
 }
 
-/* The body-track marking: a quiet badge where the flows are read, a plain box
+/* The default-container marking: a quiet badge where the flows are read, a plain box
    where they are edited. */
 .default-badge {
   font-size: 0.6rem;

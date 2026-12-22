@@ -22,9 +22,10 @@ export interface FlowSchema {
     description?: string | null;
     /**
      * Marks the one flow a parent organised into flows is given as its
-     * `subsection_default_flow`: the body track, invisible in the coded path and in
-     * the breadcrumb. The marking is what counts and not the name, and a book is
-     * free to mark none -- which only means the Codex cannot assign a default for
+     * `subsection_default_flow`: the default container, which holds whatever does
+     * not specifically belong to another flow and leaves no segment in the coded
+     * path or the breadcrumb. The marking is what counts and not the name -- it says
+     * nothing about what sort of content the flow carries. A book is free to mark none -- which only means the Codex cannot assign a default for
      * the operator and has to say so.
      */
     is_default?: boolean;
