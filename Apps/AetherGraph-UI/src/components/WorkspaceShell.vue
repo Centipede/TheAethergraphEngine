@@ -149,11 +149,29 @@ const isRightSidebarVisible = computed(() => props.rightPanels.some(isPanelVisib
 }
 
 /* Folded shut: a pane keeps its place in the flex row at zero width, so the
-   transition has something to animate and the content does not reflow twice. */
-.workspace-pane-hidden {
+   transition has something to animate and the content does not reflow twice.
+
+   Written at two-class specificity, with the sidebars' containers spelled out,
+   so it beats the pane classes a workspace adds for itself. Those land on one
+   class too, and which of the two stylesheets the bundler emits last would
+   otherwise decide the fold -- which is exactly what silenced the workarea
+   toggles when this rule moved out of PageWorkspace. */
+.workspace-pane.workspace-pane-hidden {
   flex: 0 0 0;
   width: 0;
   min-width: 0;
+  border-color: transparent;
+  overflow: hidden;
+}
+
+/* A sidebar stacks its panes, so one folded there has to give up its height
+   instead: left on its own `flex`, it would keep its share of the column and
+   squeeze whatever panel is still open into what was left over. */
+.workspace-left-sidebar .workspace-pane-hidden,
+.workspace-right-sidebar .workspace-pane-hidden {
+  flex: 0 0 0;
+  height: 0;
+  min-height: 0;
   border-color: transparent;
   overflow: hidden;
 }

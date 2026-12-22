@@ -143,8 +143,6 @@
             :extend-selection="extendSelection"
             :thumb-base-url="thumbBaseUrl"
             :scan-base-url="scanBaseUrl"
-            :show-page-strips="!isPanelVisible('page-strips')"
-            :show-page-canvas="!isPanelVisible('page-canvas')"
             :hocr-page="hocrContext.hocrPage.value"
             :palette="effectivePalette"
         >
@@ -191,8 +189,6 @@
           :extend-selection="extendSelection"
           :thumb-base-url="thumbBaseUrl"
           :scan-base-url="scanBaseUrl"
-          :show-page-strips="!isPanelVisible('page-strips')"
-          :show-page-canvas="!isPanelVisible('page-canvas')"
           :palette="effectivePalette"
           :pointer-settings="pointerSettings"
           :dim-layers="dimLayers"
