@@ -60,7 +60,7 @@ pub async fn settings_post(
 }
 
 pub async fn list_projects(State(state): State<AppState>) -> impl IntoResponse {
-    Json(storage::read_projects(&state))
+    Json(storage::read_project_entries(&state))
 }
 
 pub async fn create_project(

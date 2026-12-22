@@ -54,6 +54,23 @@ export interface Project {
     editor_palette: EditorPalette;
 }
 
+/**
+ * A project as the start screen lists it.
+ *
+ * `GET /api/projects` serves these rather than whole projects: the list needs
+ * the identity and the two counts, not the palette and the flow schemas.
+ */
+export interface ProjectListEntry {
+    name: string;
+    machine_name: string;
+    abbrev: string | null;
+    description: string | null;
+    /** Pages ingested. Null when the page database will not parse. */
+    page_count: number | null;
+    /** Work items still open. Null when the work-item file will not parse. */
+    open_work_items: number | null;
+}
+
 export interface ProjectCreateForm {
     name: string;
     machine_name: string;

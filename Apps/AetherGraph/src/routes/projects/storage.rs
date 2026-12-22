@@ -9,7 +9,9 @@ use crate::ocr_poll::OcrServerStatus;
 use crate::routes::projects::forms::{
     OcrServerData, PdfImportJobStatus, ScanJobStatus, SettingsResponse, SettingsUpdate,
 };
-use crate::routes::projects::models::{Page, PageDb, Project, StructureDb};
+use crate::routes::projects::models::{
+    Page, PageDb, Project, ProjectListEntry, StructureDb, WorkStatus,
+};
 use crate::state::AppState;
 
 pub fn is_valid_machine_name(s: &str) -> bool {
@@ -234,6 +236,69 @@ pub fn read_projects(state: &AppState) -> Vec<Project> {
             toml::from_str(&contents).ok()
         })
         .collect()
+}
+
+/// Every project, as the start screen lists them.
+///
+/// Sorted by name, case-folded, with the machine name breaking a tie:
+/// `read_projects` yields `fs::read_dir` order, which is arbitrary and shuffles
+/// between runs, so an unsorted list reorders itself under the user for no
+/// reason they can see. The UI can sort it another way, but the order it
+/// arrives in is already an order.
+pub fn read_project_entries(state: &AppState) -> Vec<ProjectListEntry> {
+    let mut entries: Vec<ProjectListEntry> = read_projects(state)
+        .into_iter()
+        .map(|project| ProjectListEntry {
+            page_count: count_pages(&state.projects_dir, &project.machine_name),
+            open_work_items: count_open_work_items(&state.projects_dir, &project.machine_name),
+            name: project.name,
+            machine_name: project.machine_name,
+            abbrev: project.abbrev,
+            description: project.description,
+        })
+        .collect();
+
+    entries.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.machine_name.cmp(&b.machine_name))
+    });
+    entries
+}
+
+/// Pages in a project, without keeping its page database around.
+///
+/// A missing file means a book nobody has ingested yet: zero pages. A file that
+/// will not parse means the count is unknown -- see
+/// [`ProjectListEntry::page_count`]. This is why it does not go through
+/// [`load_page_db`], which folds both cases into an empty database.
+fn count_pages(projects_dir: &PathBuf, machine_name: &str) -> Option<usize> {
+    let path = pagedb_path(projects_dir, machine_name);
+    match fs::read_to_string(&path) {
+        Ok(raw) => serde_json::from_str::<PageDb>(&raw)
+            .ok()
+            .map(|db| db.pages.len()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(0),
+        Err(_) => None,
+    }
+}
+
+/// Work items still open on a project.
+///
+/// No lock: a save is a rename, so a reader sees one whole file or the other,
+/// and a count that is a moment stale is harmless on a list page.
+fn count_open_work_items(projects_dir: &Path, machine_name: &str) -> Option<usize> {
+    let path = crate::routes::projects::worknotes::worknotes_path(projects_dir, machine_name);
+    crate::routes::projects::worknotes::try_load(&path)
+        .ok()
+        .map(|notes| {
+            notes
+                .items
+                .iter()
+                .filter(|item| item.status == WorkStatus::Open)
+                .count()
+        })
 }
 
 pub fn read_project(projects_dir: &PathBuf, machine_name: &str) -> Result<Project, StatusCode> {
@@ -465,3 +530,6 @@ pub fn existing_scan_stems(projects_dir: &Path, machine_name: &str, db: &PageDb)
 
     out
 }
+
+#[cfg(test)]
+mod tests;
