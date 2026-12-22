@@ -376,6 +376,7 @@
                       :style="{ backgroundColor: getEffectiveColor(flow.color) }"
                     ></span>
                     {{ flow.name }}
+                    <span v-if="flow.is_default" class="default-badge">body track</span>
                   </div>
                   <p v-if="flow.description?.trim()" class="schema-item-description">
                     {{ flow.description }}
@@ -485,6 +486,14 @@
                       @sl-input="flow.color.base_color = $event.target.value"
                       label="Choose base color"
                     ></sl-color-picker>
+                    <label class="default-choice" title="The body track: sections organised into flows get this one as their default, and it leaves no segment in the coded path.">
+                      <input
+                        type="checkbox"
+                        :checked="flow.is_default === true"
+                        @change="changeDefaultFlow(index, ($event.target as HTMLInputElement).checked)"
+                      />
+                      Body track
+                    </label>
                     <button
                       type="button"
                       class="remove-btn"
@@ -662,6 +671,7 @@ function addFlow(): void {
   draft.value.flows.push({
     name: '',
     description: '',
+    is_default: false,
     color: {
       base_color: base,
       hue_shift: 0,
@@ -676,6 +686,23 @@ function removeFlow(index: number): void {
     return;
   }
   draft.value.flows.splice(index, 1);
+}
+
+/**
+ * Mark one flow as the book's body track, or clear the marking.
+ *
+ * The server reads the *first* marked flow, so a second marking would be
+ * silently ignored rather than refused: the box behaves as a radio that can be
+ * turned off, and unmarking the last one is allowed, since a book is free to
+ * name no default.
+ */
+function changeDefaultFlow(index: number, marked: boolean): void {
+  if (!draft.value) {
+    return;
+  }
+  draft.value.flows.forEach((flow, at) => {
+    flow.is_default = marked && at === index;
+  });
 }
 
 function copyProject(source: Project): Project {
@@ -711,6 +738,7 @@ function copyProject(source: Project): Project {
     flows: source.flows.map(flow => ({
       ...flow,
       description: flow.description ?? '',
+      is_default: flow.is_default === true,
       color: flow.color ? {
         base_color: flow.color.base_color || undefined,
         hue_shift: flow.color.hue_shift || 0,
@@ -1036,6 +1064,29 @@ h2 {
   display: flex;
   align-items: center;
   gap: 0.75rem;
+}
+
+/* The body-track marking: a quiet badge where the flows are read, a plain box
+   where they are edited. */
+.default-badge {
+  font-size: 0.6rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 0 0.25rem;
+  border-radius: 0.2rem;
+  background: var(--color-bg-muted, #f1f3f5);
+  color: var(--color-text-muted, #6c757d);
+  flex-shrink: 0;
+}
+
+.default-choice {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: 0.8rem;
+  color: var(--color-text-muted, #6c757d);
+  white-space: nowrap;
+  cursor: pointer;
 }
 
 .schema-item-description {

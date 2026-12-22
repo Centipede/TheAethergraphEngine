@@ -20,6 +20,14 @@ export interface FlowSchema {
      * flow a CAREA belongs to, so it is free text rather than a rule.
      */
     description?: string | null;
+    /**
+     * Marks the one flow a parent organised into flows is given as its
+     * `subsection_default_flow`: the body track, invisible in the coded path and in
+     * the breadcrumb. The marking is what counts and not the name, and a book is
+     * free to mark none -- which only means the Codex cannot assign a default for
+     * the operator and has to say so.
+     */
+    is_default?: boolean;
     color?: ColorSpecification;
 }
 
