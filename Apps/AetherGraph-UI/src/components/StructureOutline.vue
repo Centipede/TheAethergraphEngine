@@ -539,9 +539,19 @@ const headlineGroups = computed<HeadlineGroup[]>(() => {
   background-color: var(--color-bg-muted, #f1f3f5);
 }
 
-.is-linked {
-  color: var(--color-text-muted, #6c757d);
-  font-style: italic;
+/*
+ * Anchored to a section of the tree.
+ *
+ * Marked on the level column, in weight and colour, rather than by italicising
+ * the row: at this size italics against a muted grey is a difference nobody
+ * sees, and whether a heading has been filed yet is the one thing a reader
+ * scans this list for. The level chip is where the eye already goes, so that is
+ * where the signal belongs -- and the row's own text stays legible, which an
+ * italic muted row was not.
+ */
+.is-linked .kind-label {
+  font-weight: 800;
+  color: var(--sl-color-primary-700);
 }
 
 .kind-label {

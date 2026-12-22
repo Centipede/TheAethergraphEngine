@@ -3,6 +3,7 @@ use crate::routes::projects::forms::{
     SettingsUpdate, AutoAssistRequest, AutoBridgeRequest, OcrLocalAvailability,
     ScanJobStatus, JobState, AgentFocusResponse, SyncHeadlinesRequest,
     SetSectionRequest, FlowsRequest, NumberingRequest, AddSectionsRequest, DeleteSectionsRequest,
+    OrganiseSectionsRequest,
 };
 use crate::routes::projects::models::{IMPORT_ORDER_GAP, Page, PageDb, Project, StructureDb};
 use crate::routes::projects::{
@@ -1008,6 +1009,73 @@ pub async fn post_structure_sections(
     .await
 }
 
+/// File chosen headlines under the sections they belong to.
+///
+/// The bulk counterpart of `post_structure_sections`: no parent comes in, since
+/// working out where each heading hangs is the job. The reading order and the
+/// headings' tracks are gathered here and handed to
+/// [`structure_edit::organise_sections`], which stays pure -- the page database
+/// knows the page order and the pages' hOCR knows which flow a block sits in,
+/// and neither belongs in a function a unit test drives.
+///
+/// `preview` answers with the placement list and writes nothing, against a copy
+/// of the tree: bulk nesting has no undo, so the operator can read what it
+/// would do first.
+pub async fn post_structure_organise(
+    State(state): State<AppState>,
+    Path(machine_name): Path<String>,
+    Json(req): Json<OrganiseSectionsRequest>,
+) -> impl IntoResponse {
+    let wanted: Vec<(String, String)> = req
+        .headlines
+        .iter()
+        .map(|h| (h.page.clone(), h.block_id.clone()))
+        .collect();
+    let facts = structure_sync::heading_facts(&state.projects_dir, &machine_name, &wanted);
+    let context = structure_edit::PlacementContext {
+        page_order: structure_sync::page_order(&state.projects_dir, &machine_name),
+        block_flows: wanted
+            .iter()
+            .filter_map(|(page, block_id)| {
+                facts
+                    .get(&format!("{page}/{block_id}"))
+                    .and_then(|fact| fact.flow.clone())
+                    .map(|flow| ((page.clone(), block_id.clone()), flow))
+            })
+            .collect(),
+    };
+
+    structure_edit_request(&state, &machine_name, !req.preview, move |db, project| {
+        let sources: Vec<structure_edit::NewSection> = req
+            .headlines
+            .iter()
+            .map(|h| {
+                // The level is the headline row's, exactly as in
+                // `post_structure_sections`, and for the same reason: a row
+                // written before `Headline::kind` existed has none, and
+                // `section` is the safe floor.
+                let kind = db
+                    .headlines
+                    .iter()
+                    .find(|row| row.page == h.page && row.block_id == h.block_id)
+                    .and_then(|row| row.kind)
+                    .unwrap_or(crate::routes::projects::models::SectionKind::Section);
+                structure_edit::NewSection {
+                    page: h.page.clone(),
+                    block_id: h.block_id.clone(),
+                    kind,
+                    title: facts
+                        .get(&format!("{}/{}", h.page, h.block_id))
+                        .map(|fact| fact.text.clone())
+                        .unwrap_or_default(),
+                }
+            })
+            .collect();
+        structure_edit::organise_sections(db, project, &sources, &context)
+    })
+    .await
+}
+
 /// Delete sections.
 pub async fn delete_structure_sections(
     State(state): State<AppState>,
@@ -1065,15 +1133,38 @@ where
         &Project,
     ) -> Result<structure_edit::EditReport, String>,
 {
+    structure_edit_request(state, machine_name, true, operation).await
+}
+
+/// The same path, with the write made optional.
+///
+/// A preview runs the operation against a copy and answers with the report
+/// beside the tree as it still stands -- not the tree the operation made, which
+/// would show the Codex a structure that is not in the file and quietly revert
+/// at the next reload. Validation runs either way, so a preview reports an edit
+/// that could not be saved rather than promising one.
+async fn structure_edit_request<F>(
+    state: &AppState,
+    machine_name: &str,
+    write: bool,
+    operation: F,
+) -> axum::response::Response
+where
+    F: FnOnce(
+        &mut StructureDb,
+        &Project,
+    ) -> Result<structure_edit::EditReport, String>,
+{
     let project = match storage::read_project(&state.projects_dir, machine_name) {
         Ok(project) => project,
         Err(status) => return status.into_response(),
     };
     let path = state.project_structuredb_path(machine_name);
-    let mut db = match storage::try_load_structure_db(&path) {
+    let stored = match storage::try_load_structure_db(&path) {
         Ok(db) => db,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
     };
+    let mut db = stored.clone();
 
     let report = match operation(&mut db, &project) {
         Ok(report) => report,
@@ -1093,13 +1184,13 @@ where
             .into_response();
     }
 
-    if !report.changed.is_empty() {
+    if write && !report.changed.is_empty() {
         if let Err(e) = storage::save_structure_db_atomic(&path, &db) {
             return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
         }
     }
 
-    let mut view = structure_view(&db, &project);
+    let mut view = structure_view(if write { &db } else { &stored }, &project);
     if let Some(object) = view.as_object_mut() {
         object.insert("changed".to_string(), serde_json::json!(report.changed));
         object.insert("skipped".to_string(), serde_json::json!(report.skipped));

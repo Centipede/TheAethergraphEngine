@@ -3,6 +3,7 @@
     <div class="section-table-head">
       <span class="col-code">Code</span>
       <span class="col-title">Section</span>
+      <span class="col-anchor">Anchor</span>
       <span class="col-path">Coded path</span>
     </div>
 
@@ -36,6 +37,12 @@
         <span v-if="row.section.is_orphaned" class="row-badge row-badge-warn">orphaned</span>
       </span>
 
+      <!-- The heading this section is anchored to, which is the one fact that
+           says whether a headline was filed where the operator meant it. It is
+           not editable here -- the anchor comes from the page, not from the
+           tree -- so it reads as the plain pair it is. -->
+      <span class="col-anchor">{{ anchorOf(row) }}</span>
+
       <span class="col-path">
         <span class="row-coded">{{ row.path_coded || '—' }}</span>
         <sl-icon
@@ -65,6 +72,20 @@ defineEmits<{
 }>();
 
 /**
+ * `page · block_id` of the heading this section was made from.
+ *
+ * An em dash for a node that has none: a flow is a logical container with no
+ * heading on any page, and a section somebody made by hand has none either. The
+ * blank is therefore information rather than a gap -- nothing in the book
+ * anchors that row.
+ */
+function anchorOf(row: SectionRow): string {
+  const headline = row.section.headline;
+  if (!headline) return '—';
+  return `${headline.page} · ${headline.block_id}`;
+}
+
+/**
  * The machine path, and whatever is wrong with the row.
  *
  * `path_full` is in the tooltip rather than in a column of its own because it
@@ -89,7 +110,7 @@ function rowTooltip(row: SectionRow): string {
 .section-table-head,
 .section-row {
   display: grid;
-  grid-template-columns: 4.5rem 1fr 9rem;
+  grid-template-columns: 4.5rem 1fr 9rem 9rem;
   gap: 0.5rem;
   align-items: baseline;
   padding: 0.2rem 0.6rem;
@@ -182,6 +203,18 @@ function rowTooltip(row: SectionRow): string {
 .row-badge-warn {
   background: var(--sl-color-warning-100);
   color: var(--sl-color-warning-700);
+}
+
+/* The anchor is an address, so it is set like one: monospaced digits, quiet,
+   and clipped rather than wrapped -- a long block id must not push the coded
+   path out of line. */
+.col-anchor {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-text-muted, #6c757d);
+  font-variant-numeric: tabular-nums;
 }
 
 .col-path {

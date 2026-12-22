@@ -112,10 +112,37 @@
                 </div>
               </div>
 
+              <!-- The bulk path first: it is what a book of four hundred
+                   headings needs, and placing them by hand is the exception
+                   rather than the other way round. -->
               <div class="tool-actions">
                 <sl-button
                     size="small"
                     variant="primary"
+                    :disabled="structure.loading.value"
+                    @click="organisePicked(false)"
+                >Organise under the proper sections
+                </sl-button>
+                <sl-button
+                    size="small"
+                    :disabled="structure.loading.value"
+                    @click="organisePicked(true)"
+                >Preview placement
+                </sl-button>
+              </div>
+              <p class="tool-note">
+                Each heading is filed under the last heading above it that
+                stands at a shallower level, by where it sits in the book — so a
+                book that skips levels comes out nested the way it reads. Under
+                a section organised into tracks, a heading goes into the track
+                its own block sits in. Nothing already a section is touched.
+                Preview reports the placement and writes nothing.
+              </p>
+
+              <div class="tool-subtitle">Or place them by hand</div>
+              <div class="tool-actions">
+                <sl-button
+                    size="small"
                     :disabled="!currentRow || structure.loading.value"
                     @click="addPickedUnder(currentPath)"
                 >Add under this section
@@ -231,12 +258,19 @@
           </div>
 
           <div v-if="structure.lastReport.value" class="tool-block">
-            <div class="tool-title">Last operation</div>
+            <div class="tool-title">
+              {{ structure.lastWasPreview.value ? 'Placement preview' : 'Last operation' }}
+            </div>
+            <p v-if="structure.lastWasPreview.value" class="tool-note">
+              Nothing was written. This is what pressing <em>Organise</em> would do.
+            </p>
             <div v-if="structure.lastReport.value.changed.length" class="report-list">
               <div v-for="line in structure.lastReport.value.changed" :key="line">{{ line }}</div>
             </div>
             <template v-if="structure.lastReport.value.skipped.length">
-              <div class="tool-subtitle">Left as it was</div>
+              <div class="tool-subtitle">
+                {{ structure.lastWasPreview.value ? 'Would be left alone' : 'Left as it was' }}
+              </div>
               <div class="report-list report-skipped">
                 <div v-for="line in structure.lastReport.value.skipped" :key="line">{{ line }}</div>
               </div>
@@ -443,6 +477,25 @@ async function addPickedUnder(parent: string | null) {
   if (await structure.addSections({ parent, headlines })) {
     // The run has been dealt with; leaving it picked invites a second press
     // that would only report everything as already a section.
+    outlineRef.value?.clearSelection();
+  }
+}
+
+/**
+ * File the picked headings where they belong, or report where that would be.
+ *
+ * The selection is kept after a preview -- the operator is meant to read the
+ * list and then press the other button -- and cleared after a real pass, for
+ * the same reason `addPickedUnder` clears it: a second press could only report
+ * everything as already a section.
+ */
+async function organisePicked(preview: boolean) {
+  const headlines = selectedHeadlines.value.map(h => ({
+    page: h.page,
+    block_id: h.block_id,
+  }));
+  if (!headlines.length) return;
+  if (await structure.organise({ headlines, preview }) && !preview) {
     outlineRef.value?.clearSelection();
   }
 }

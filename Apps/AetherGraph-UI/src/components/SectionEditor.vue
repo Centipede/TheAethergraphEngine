@@ -21,9 +21,22 @@
         <span class="info-label">path_coded</span>
         <span class="info-value">{{ row.path_coded || '—' }}</span>
       </div>
+      <!-- The anchor: which heading on which page this section was made from.
+           Derived in the other direction from the paths -- it comes from the
+           page rather than from the tree -- but just as much not typed here,
+           and the one fact that says whether a headline was filed where it was
+           meant to be. -->
+      <div class="info-row">
+        <span class="info-label">page</span>
+        <span class="info-value">{{ row.section.headline?.page ?? '—' }}</span>
+      </div>
+      <div class="info-row">
+        <span class="info-label">block_id</span>
+        <span class="info-value">{{ row.section.headline?.block_id ?? '—' }}</span>
+      </div>
       <div class="info-row">
         <span class="info-label">read-only</span>
-        <span class="info-value">Both are walked from the tree, never typed.</span>
+        <span class="info-value">Walked from the tree and the page, never typed.</span>
       </div>
     </div>
 
@@ -34,61 +47,91 @@
       </div>
     </div>
 
-    <sl-input
-        label="path_id"
-        size="small"
-        :value="draft.path_id"
-        help-text="The machine name, unique among its siblings. Renaming it moves this section's address and every descendant's."
-        @sl-input="draft.path_id = inputValue($event)"
-    ></sl-input>
+    <!-- Names down the left, fields down the right. Shoelace's own label sits
+         above its field, which in a narrow pane stacks ten rows of label and
+         box into one column nobody can scan; the names are the index into this
+         form, so they get a column of their own. -->
+    <div class="field-grid">
+      <label class="field-label" for="section-path-id">path_id</label>
+      <div class="field-control">
+        <sl-input
+            id="section-path-id"
+            size="small"
+            :value="draft.path_id"
+            @sl-input="draft.path_id = inputValue($event)"
+        ></sl-input>
+        <div class="field-help">
+          The machine name, unique among its siblings. Renaming it moves this
+          section's address and every descendant's.
+        </div>
+      </div>
 
-    <sl-input
-        label="number_code"
-        size="small"
-        :value="draft.number_code"
-        :disabled="row.is_default_flow"
-        :help-text="codeHelp"
-        @sl-input="draft.number_code = inputValue($event)"
-    ></sl-input>
+      <label class="field-label" for="section-number-code">number_code</label>
+      <div class="field-control">
+        <sl-input
+            id="section-number-code"
+            size="small"
+            :value="draft.number_code"
+            :disabled="row.is_default_flow"
+            @sl-input="draft.number_code = inputValue($event)"
+        ></sl-input>
+        <div class="field-help">{{ codeHelp }}</div>
+      </div>
 
-    <sl-input
-        label="title"
-        size="small"
-        :value="draft.title"
-        help-text="The whole headline as the book prints it."
-        @sl-input="draft.title = inputValue($event)"
-    ></sl-input>
+      <label class="field-label" for="section-title">title</label>
+      <div class="field-control">
+        <sl-input
+            id="section-title"
+            size="small"
+            :value="draft.title"
+            @sl-input="draft.title = inputValue($event)"
+        ></sl-input>
+        <div class="field-help">The whole headline as the book prints it.</div>
+      </div>
 
-    <sl-input
-        label="pure_title"
-        size="small"
-        :value="draft.pure_title"
-        help-text="The name alone. Leave empty where the book numbers a section without naming it."
-        @sl-input="draft.pure_title = inputValue($event)"
-    ></sl-input>
+      <label class="field-label" for="section-pure-title">pure_title</label>
+      <div class="field-control">
+        <sl-input
+            id="section-pure-title"
+            size="small"
+            :value="draft.pure_title"
+            @sl-input="draft.pure_title = inputValue($event)"
+        ></sl-input>
+        <div class="field-help">
+          The name alone. Leave empty where the book numbers a section without
+          naming it.
+        </div>
+      </div>
 
-    <sl-input
-        label="title_prefix"
-        size="small"
-        :value="draft.title_prefix"
-        help-text="The printed designation. Normally composed from the level's word and the code — fill it in only where the book breaks its own pattern."
-        @sl-input="draft.title_prefix = inputValue($event)"
-    ></sl-input>
+      <label class="field-label" for="section-title-prefix">title_prefix</label>
+      <div class="field-control">
+        <sl-input
+            id="section-title-prefix"
+            size="small"
+            :value="draft.title_prefix"
+            @sl-input="draft.title_prefix = inputValue($event)"
+        ></sl-input>
+        <div class="field-help">
+          The printed designation. Normally composed from the level's word and
+          the code — fill it in only where the book breaks its own pattern.
+        </div>
+      </div>
 
-    <div class="editor-field">
-      <label class="editor-field-label">subsections</label>
-      <sl-radio-group
-          size="small"
-          :value="draft.subsection_type"
-          @sl-change="draft.subsection_type = inputValue($event) as SubsectionType"
-      >
-        <sl-radio-button value="sections">Sections</sl-radio-button>
-        <sl-radio-button value="flows">Flows</sl-radio-button>
-      </sl-radio-group>
-      <div class="editor-field-help">
-        Switching to flows is not a relabelling: it creates this book's default
-        track and moves the existing children down into it, which changes their
-        path_full and no coded path.
+      <span class="field-label">subsections</span>
+      <div class="field-control">
+        <sl-radio-group
+            size="small"
+            :value="draft.subsection_type"
+            @sl-change="draft.subsection_type = inputValue($event) as SubsectionType"
+        >
+          <sl-radio-button value="sections">Sections</sl-radio-button>
+          <sl-radio-button value="flows">Flows</sl-radio-button>
+        </sl-radio-group>
+        <div class="field-help">
+          Switching to flows is not a relabelling: it creates this book's
+          default track and moves the existing children down into it, which
+          changes their path_full and no coded path.
+        </div>
       </div>
     </div>
 
@@ -244,16 +287,42 @@ function save() {
   color: var(--sl-color-warning-800);
 }
 
-.editor-field-label {
-  display: block;
-  font-size: 0.8rem;
-  margin-bottom: 0.25rem;
+.field-grid {
+  display: grid;
+  grid-template-columns: 7.5rem 1fr;
+  gap: 0.6rem;
+  align-items: baseline;
 }
 
-.editor-field-help {
-  font-size: 0.72rem;
+.field-label {
+  font-size: 0.8rem;
+  font-weight: 600;
   color: var(--color-text-muted, #6c757d);
-  margin-top: 0.3rem;
+  overflow-wrap: anywhere;
+}
+
+.field-control {
+  min-width: 0;
+}
+
+.field-help {
+  font-size: 0.72rem;
+  line-height: 1.35;
+  color: var(--color-text-muted, #6c757d);
+  margin-top: 0.25rem;
+}
+
+/* A pane too narrow for two columns: the label goes back above its own field,
+   which still reads in the right order. */
+@media (max-width: 30rem) {
+  .field-grid {
+    grid-template-columns: 1fr;
+    gap: 0.2rem;
+  }
+
+  .field-control {
+    margin-bottom: 0.4rem;
+  }
 }
 
 .editor-actions {

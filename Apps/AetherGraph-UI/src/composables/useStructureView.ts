@@ -23,6 +23,14 @@ export function useStructureView(machineName: () => string) {
     const error = ref<string | null>(null);
     /** The last operation's report, for the tools panel to show. */
     const lastReport = ref<{ changed: string[]; skipped: string[] } | null>(null);
+    /**
+     * Whether that report is a preview rather than a record.
+     *
+     * The two read identically -- a list of placements -- and mean opposite
+     * things, so the panel has to be able to say which it is showing. Cleared
+     * by every request, so it cannot outlive the report it describes.
+     */
+    const lastWasPreview = ref(false);
 
     const rows = computed<SectionRow[]>(() => view.value?.rows ?? []);
     const problems = computed<StructureProblem[]>(() => view.value?.problems ?? []);
@@ -73,6 +81,7 @@ export function useStructureView(machineName: () => string) {
     async function request(path: string, init?: RequestInit): Promise<boolean> {
         loading.value = true;
         error.value = null;
+        lastWasPreview.value = false;
         try {
             const resp = await fetch(`/api/projects/${machineName()}${path}`, init);
             if (!resp.ok) {
@@ -143,6 +152,28 @@ export function useStructureView(machineName: () => string) {
         headlines: { page: string; block_id: string }[];
     }) => post('/structure/sections', body);
 
+    /**
+     * File picked headlines under the sections they belong to.
+     *
+     * No parent comes from the screen: working out where each heading hangs is
+     * the operation. The server has the page order and the headings' tracks, so
+     * the rule -- a heading belongs to the last heading above it that stands at
+     * a shallower level -- lives there beside the tree it reshapes, and the
+     * batch is one request so that the whole book is nested or none of it is.
+     *
+     * `preview` reports the placement and writes nothing, answering with the
+     * tree as it still stands: bulk nesting has no undo, so the operator reads
+     * the list before the press that keeps it.
+     */
+    const organise = async (body: {
+        headlines: { page: string; block_id: string }[];
+        preview?: boolean;
+    }) => {
+        const ok = await post('/structure/organise', body);
+        if (ok) lastWasPreview.value = body.preview === true;
+        return ok;
+    };
+
     /** Delete sections. `with_subsections` takes the subtree with them. */
     const deleteSections = (body: {
         sections: string[];
@@ -170,9 +201,11 @@ export function useStructureView(machineName: () => string) {
         loading,
         error,
         lastReport,
+        lastWasPreview,
         load,
         setSection,
         addSections,
+        organise,
         deleteSections,
         changeFlows,
         numberLevel,

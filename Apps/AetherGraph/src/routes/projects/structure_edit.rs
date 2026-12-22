@@ -16,12 +16,14 @@
 //! gates the overwrite behind `reassign`, and reports what it skipped along
 //! with the value it kept.
 
+use std::collections::HashMap;
+
 use crate::routes::projects::models::{
     Project, Section, SectionHeadline, SectionKind, StructureDb, SubsectionType,
 };
 use crate::routes::projects::structure_paths;
 
-/// What an operation changed, and what it deliberately did not.
+/// EditReport describes what an operation changed, and what it deliberately did not.
 ///
 /// `skipped` is not an error list: it is the record of work the operator had
 /// already done, which the agent is expected to read back to them rather than
@@ -44,6 +46,8 @@ impl EditReport {
     }
 }
 
+/// SectionProperties contain details used to update editable fields of a StructureDb Section.
+///
 /// The properties `set_properties` can write. `None` means "say nothing about
 /// this field", which is different from clearing it -- clearing is not offered,
 /// since every one of these is either required or an optional override whose
@@ -138,7 +142,7 @@ pub fn set_properties(
     Ok(report)
 }
 
-/// A headline being turned into a section.
+/// NewSection contains necessary details for turning a headline into a section.
 #[derive(Debug, Clone)]
 pub struct NewSection {
     /// The printed page name the heading sits on, as `Headline::page` holds it.
@@ -309,6 +313,399 @@ fn next_path_id(siblings: &[Section], prefix: &str) -> String {
         .map(|n| format!("{prefix}{n}"))
         .find(|candidate| !taken.contains(&candidate.as_str()))
         .expect("an unused path_id exists for any finite sibling set")
+}
+
+// ── Organising headings into the tree ────────────────────────────────
+
+/// BookPosition orders one heading block against every other in the book: the Page's
+/// index first, then the block's row among that page's StructureDb headlines.
+///
+/// Both come from data that is already kept: `Page::index` orders the pages,
+/// and `StructureDb::headlines` holds each page's heading blocks in document
+/// order, because `reconcile_one_page` rebuilds them from the page's block list
+/// rather than appending. So reading order costs no hOCR parse -- which is the
+/// only reason placing a whole book's headings in one press is affordable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct BookPosition {
+    page: usize,
+    row: usize,
+}
+
+/// PlacementContext carries the page order and the block flows that
+/// [`organise_sections`] cannot read out of the StructureDb itself.
+///
+/// Gathered by the caller so this module stays pure: the page order comes from
+/// the page database and the flows from the pages' hOCR, neither of which
+/// belongs in a function that is also driven from a unit test.
+#[derive(Debug, Default, Clone)]
+pub struct PlacementContext {
+    /// Book position of each page, by the printed name the structure database
+    /// is keyed by. See [`structure_sync::page_order`](super::structure_sync::page_order).
+    pub page_order: HashMap<String, usize>,
+    /// The flow each block sits in, by `(page, block_id)`. Absent where the
+    /// carea carries none, or where the page could not be read -- both mean
+    /// "not known", and the body track is what that resolves to.
+    pub block_flows: HashMap<(String, String), String>,
+}
+
+impl PlacementContext {
+    /// Where a heading block sits, or `None` when it cannot be placed: no page
+    /// of the book carries that name, or no headline row points at that block.
+    fn position(&self, db: &StructureDb, page: &str, block_id: &str) -> Option<BookPosition> {
+        let row = db
+            .headlines
+            .iter()
+            .position(|h| h.page == page && h.block_id == block_id)?;
+        Some(BookPosition {
+            page: *self.page_order.get(page)?,
+            row,
+        })
+    }
+
+    fn flow(&self, page: &str, block_id: &str) -> Option<&str> {
+        self.block_flows
+            .get(&(page.to_string(), block_id.to_string()))
+            .map(String::as_str)
+    }
+}
+
+/// How deep a level is, counting from the top of a book.
+fn level_rank(kind: SectionKind) -> usize {
+    SectionKind::ALL.iter().position(|k| *k == kind).unwrap_or(0)
+}
+
+/// Candidate is a Section the tree already holds, at a known BookPosition, that a
+/// heading could be filed under.
+struct Candidate {
+    path_full: String,
+    at: BookPosition,
+    rank: usize,
+}
+
+/// File headings under the sections they belong to, by where they sit in the
+/// book.
+///
+/// The bulk form of [`add_sections`], and the reason the Codex can build a
+/// book's tree at all: picking the parent by hand for four hundred headings is
+/// not work anybody finishes. The rule is the one a reader applies without
+/// thinking -- a heading belongs to the last heading *above* it that stands at
+/// a shallower level -- and it is applied to one ordered list, so a book that
+/// skips levels as it pleases comes out nested the way it reads rather than
+/// refused. A stray H3 printed before the book's first Part has no shallower
+/// heading above it and lands at the root, reported, which is the honest answer:
+/// inserting the levels print left out is a separate job.
+///
+/// Three things make this more than a sort:
+///
+/// - **The batch nests into itself.** A Part and the H3s following it are placed
+///   in one press, so each heading joins the candidate list as it is filed and
+///   the ones after it can hang beneath it.
+/// - **Siblings are inserted in reading order, not appended.** `number_level`
+///   renders a section's code from its position among its siblings, so a
+///   heading added to the end of a tier it belongs in the middle of would come
+///   out numbered wrong -- and `add_sections`, which appends, is fine only
+///   because the operator there is placing a handful by hand.
+/// - **Flows are honoured.** Under a parent organised into parallel tracks a
+///   section cannot hang directly, so the heading is filed in the track its own
+///   carea is assigned to. A track the parent does not carry is reported rather
+///   than created: the flow vocabulary is the project's, and `add_flows` is
+///   where tracks come from.
+///
+/// Like `add_sections` this leaves `number_code` unset -- codes come from a
+/// sweep over a tier, not from the order headings were placed in -- and skips a
+/// heading that is already a section rather than adding it twice. Re-homing a
+/// section that is already in the tree is not this operation: nothing here
+/// moves an existing section.
+pub fn organise_sections(
+    db: &mut StructureDb,
+    project: &Project,
+    sources: &[NewSection],
+    context: &PlacementContext,
+) -> Result<EditReport, String> {
+    if sources.is_empty() {
+        return Err("No headings given. Pick them in the outline first.".to_string());
+    }
+
+    let mut report = EditReport::default();
+
+    // The batch in reading order, whatever order it was picked in. A selection
+    // dragged up the outline arrives reversed, and placing it in that order
+    // would file each heading under the one printed after it.
+    let mut queue: Vec<(&NewSection, BookPosition)> = Vec::new();
+    for source in sources {
+        match context.position(db, &source.page, &source.block_id) {
+            Some(at) => queue.push((source, at)),
+            None => report.skipped(format!(
+                "{} \u{b7} {}: not placed -- no page of the book carries that name, or no \
+                 headline row points at that block",
+                source.page, source.block_id
+            )),
+        }
+    }
+    queue.sort_by_key(|(_, at)| *at);
+
+    let mut candidates = Vec::new();
+    let mut unplaceable = Vec::new();
+    collect_candidates(
+        &db.sections,
+        false,
+        "",
+        db,
+        context,
+        &mut candidates,
+        &mut unplaceable,
+    );
+    for line in unplaceable {
+        report.skipped(line);
+    }
+    candidates.sort_by_key(|candidate| candidate.at);
+
+    let mut added: Vec<(String, String)> = Vec::new();
+
+    for (source, at) in queue {
+        if let Some(existing) = section_for_headline(&db.sections, "", source) {
+            report.skipped(format!(
+                "{} \u{b7} {}: already a section, at {existing}",
+                source.page, source.block_id
+            ));
+            continue;
+        }
+
+        let rank = level_rank(source.kind);
+        // The last heading above this one that stands at a shallower level.
+        // `last` over a list sorted by position, so what comes out is the
+        // nearest enclosing heading and not merely some earlier one.
+        let parent = candidates
+            .iter()
+            .filter(|candidate| candidate.at < at && candidate.rank < rank)
+            .next_back()
+            .map(|candidate| candidate.path_full.clone());
+
+        let container = match &parent {
+            None => None,
+            Some(parent) => match flow_container(db, parent, source, context) {
+                Ok(container) => Some(container),
+                Err(line) => {
+                    report.skipped(line);
+                    continue;
+                }
+            },
+        };
+
+        // Worked out before the tree is borrowed mutably, since both readings
+        // need the whole database: a sibling's position is looked up in the
+        // headline rows.
+        let (path_id, insert_at) = {
+            let siblings: &[Section] = match &container {
+                None => &db.sections,
+                Some(path) => match structure_paths::find(db, path) {
+                    Some(section) => &section.subsections,
+                    None => return Err(format!("No section at '{path}'.")),
+                },
+            };
+            (
+                next_path_id(siblings, &project.level_scheme(source.kind).path_prefix),
+                sibling_index(siblings, db, context, at),
+            )
+        };
+
+        let siblings: &mut Vec<Section> = match &container {
+            None => &mut db.sections,
+            Some(path) => {
+                &mut structure_paths::find_mut(db, path)
+                    .ok_or_else(|| format!("No section at '{path}'."))?
+                    .subsections
+            }
+        };
+        siblings.insert(
+            insert_at,
+            Section {
+                path_id: path_id.clone(),
+                kind: source.kind,
+                title: source.title.trim().to_string(),
+                number_code: None,
+                pure_title: None,
+                title_prefix: None,
+                subsection_default_flow: None,
+                is_linked: true,
+                is_orphaned: false,
+                is_suggested: false,
+                headline: Some(SectionHeadline {
+                    page: source.page.clone(),
+                    block_id: source.block_id.clone(),
+                }),
+                subsection_type: SubsectionType::Sections,
+                subsections: vec![],
+            },
+        );
+
+        let path_full = match &container {
+            None => path_id,
+            Some(prefix) => format!("{prefix}.{path_id}"),
+        };
+        report.changed(format!(
+            "{path_full}: added from the heading on page {} ({}), {}",
+            source.page,
+            source.block_id,
+            match &container {
+                None => "at the root of the book -- no shallower heading stands above it"
+                    .to_string(),
+                Some(container) => format!("under {container}"),
+            }
+        ));
+        added.push((source.page.clone(), source.block_id.clone()));
+
+        // Into the candidate list at its own position, so the headings after it
+        // in this very batch can hang beneath it.
+        let index = candidates.partition_point(|candidate| candidate.at < at);
+        candidates.insert(
+            index,
+            Candidate {
+                path_full,
+                at,
+                rank,
+            },
+        );
+    }
+
+    // The same bookkeeping `add_sections` does, and for the same reason: these
+    // headline rows are linked now, and that is what the next reconcile would
+    // work out anyway.
+    for headline in &mut db.headlines {
+        if added
+            .iter()
+            .any(|(page, block_id)| &headline.page == page && &headline.block_id == block_id)
+        {
+            headline.is_linked = true;
+        }
+    }
+
+    Ok(report)
+}
+
+/// Every section a heading could be filed under, with where it sits and how
+/// deep its level is.
+///
+/// A flow is not a candidate: it is a track inside a section rather than a
+/// position in the book, and it carries no headline to be placed by. A section
+/// whose heading cannot be placed -- an orphan whose block is gone, or one on a
+/// page the book no longer names -- is not silently dropped: nothing can be
+/// filed under it, and that is worth a line, since it is the one case where the
+/// tree looks right on screen and this operation cannot use it.
+fn collect_candidates(
+    sections: &[Section],
+    parent_is_flows: bool,
+    prefix: &str,
+    db: &StructureDb,
+    context: &PlacementContext,
+    out: &mut Vec<Candidate>,
+    unplaceable: &mut Vec<String>,
+) {
+    for section in sections {
+        let path_full = if prefix.is_empty() {
+            section.path_id.clone()
+        } else {
+            format!("{prefix}.{}", section.path_id)
+        };
+
+        if !parent_is_flows {
+            if let Some(headline) = &section.headline {
+                match context.position(db, &headline.page, &headline.block_id) {
+                    Some(at) => out.push(Candidate {
+                        path_full: path_full.clone(),
+                        at,
+                        rank: level_rank(section.kind),
+                    }),
+                    None => unplaceable.push(format!(
+                        "{path_full}: its heading on page {} ({}) cannot be placed in the \
+                         book, so nothing was filed under it",
+                        headline.page, headline.block_id
+                    )),
+                }
+            }
+        }
+
+        collect_candidates(
+            &section.subsections,
+            section.subsection_type == SubsectionType::Flows,
+            &path_full,
+            db,
+            context,
+            out,
+            unplaceable,
+        );
+    }
+}
+
+/// The path a new section actually hangs from, once the parent's tracks are
+/// taken into account.
+///
+/// A parent organised into flows holds no sections directly, so the heading
+/// goes into the track its own carea is assigned to. A heading with no flow --
+/// or on a page that could not be read -- goes into the body track, which is
+/// what the default flow is for. `Err` carries the line to report.
+fn flow_container(
+    db: &StructureDb,
+    parent: &str,
+    source: &NewSection,
+    context: &PlacementContext,
+) -> Result<String, String> {
+    let section = structure_paths::find(db, parent)
+        .ok_or_else(|| format!("No section at '{parent}'."))?;
+    if section.subsection_type != SubsectionType::Flows {
+        return Ok(parent.to_string());
+    }
+
+    let track = match context.flow(&source.page, &source.block_id) {
+        Some(name) if section.subsections.iter().any(|s| s.path_id == name) => name.to_string(),
+        Some(name) => {
+            return Err(format!(
+                "{} \u{b7} {}: belongs under {parent}, which is organised into tracks but \
+                 carries no '{name}' -- add that flow to it first, since flow names are the \
+                 project's and are not invented here",
+                source.page, source.block_id
+            ));
+        }
+        None => match &section.subsection_default_flow {
+            Some(default) => default.clone(),
+            None => {
+                return Err(format!(
+                    "{} \u{b7} {}: belongs under {parent}, which is organised into tracks and \
+                     names no default, so there is no body track to file it in",
+                    source.page, source.block_id
+                ));
+            }
+        },
+    };
+
+    Ok(format!("{parent}.{track}"))
+}
+
+/// Where among `siblings` a heading at `at` belongs: before the first sibling
+/// printed after it.
+///
+/// A sibling with no placeable heading -- a flow, or a section somebody made by
+/// hand -- has no opinion and is scanned past rather than treated as a wall. It
+/// keeps its index, so a tier that is half hand-built does not get reshuffled
+/// by a heading landing in it.
+fn sibling_index(
+    siblings: &[Section],
+    db: &StructureDb,
+    context: &PlacementContext,
+    at: BookPosition,
+) -> usize {
+    for (index, sibling) in siblings.iter().enumerate() {
+        let Some(headline) = &sibling.headline else {
+            continue;
+        };
+        let Some(sibling_at) = context.position(db, &headline.page, &headline.block_id) else {
+            continue;
+        };
+        if sibling_at > at {
+            return index;
+        }
+    }
+    siblings.len()
 }
 
 /// Delete a section, and everything under it.

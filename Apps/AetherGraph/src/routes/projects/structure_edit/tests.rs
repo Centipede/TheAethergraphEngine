@@ -526,6 +526,413 @@ fn adding_under_a_parent_organised_into_flows_is_refused_and_names_the_tracks() 
     assert!(structure_paths::find(&tree, "ch4.infoboxes.sec1").is_some());
 }
 
+// ── ORGANISING HEADINGS ──────────────────────────────────────────────
+
+fn row(page: &str, block_id: &str, kind: SectionKind) -> Headline {
+    Headline {
+        page: page.to_string(),
+        block_id: block_id.to_string(),
+        is_linked: false,
+        kind: Some(kind),
+    }
+}
+
+/// A placement context over the pages named, in that order, with no flow
+/// assignments: a book whose careas nobody has sorted into tracks yet, which is
+/// the ordinary case.
+fn placement(pages: &[&str]) -> PlacementContext {
+    PlacementContext {
+        page_order: pages
+            .iter()
+            .enumerate()
+            .map(|(index, page)| ((*page).to_string(), index))
+            .collect(),
+        block_flows: HashMap::new(),
+    }
+}
+
+/// Every headline of `db`, as the batch the operator picks when they select the
+/// whole outline.
+fn whole_outline(db: &StructureDb) -> Vec<NewSection> {
+    db.headlines
+        .iter()
+        .map(|row| {
+            heading(
+                &row.page,
+                &row.block_id,
+                row.kind.unwrap(),
+                &format!("{} {}", row.page, row.block_id),
+            )
+        })
+        .collect()
+}
+
+fn paths(db: &StructureDb, project: &Project) -> Vec<String> {
+    walk(db, project)
+        .into_iter()
+        .map(|row| row.path_full)
+        .collect()
+}
+
+/// The job in one press, on the book the note describes: an H3 printed on page
+/// 3 before the book's first Part, then a Part, then levels the book skips as it
+/// pleases. Nothing is refused for the skips -- the rule is "the last heading
+/// above it that stands shallower", and a heading with none lands at the root.
+#[test]
+fn organising_files_each_heading_under_the_nearest_shallower_heading_above_it() {
+    let project = project();
+    let mut tree = StructureDb {
+        sections: vec![],
+        headlines: vec![
+            row("3", "par_1_1", SectionKind::Subsection),
+            row("10", "par_1_1", SectionKind::Part),
+            row("10", "par_2_1", SectionKind::Subsection),
+            row("11", "par_1_1", SectionKind::Chapter),
+            row("12", "par_1_1", SectionKind::Section),
+        ],
+    };
+    let sources = whole_outline(&tree);
+
+    let report = organise_sections(
+        &mut tree,
+        &project,
+        &sources,
+        &placement(&["3", "10", "11", "12"]),
+    )
+    .unwrap();
+
+    assert_eq!(
+        paths(&tree, &project),
+        vec![
+            // Before any Part, so it has nothing to hang from.
+            "subsec1",
+            "part1",
+            "part1.subsec1",
+            "part1.ch1",
+            "part1.ch1.sec1",
+        ]
+    );
+    assert_eq!(report.changed.len(), 5);
+    assert!(
+        report.changed[0].contains("at the root of the book"),
+        "{:?}",
+        report.changed
+    );
+    assert!(
+        report.changed[4].contains("under part1.ch1"),
+        "{:?}",
+        report.changed
+    );
+    assert!(tree.headlines.iter().all(|h| h.is_linked));
+}
+
+/// Picked bottom-up, which is what dragging up the outline gives you. The batch
+/// is sorted into reading order before anything is placed, or each heading
+/// would be filed under the one printed after it.
+#[test]
+fn the_batch_is_placed_in_reading_order_however_it_was_picked() {
+    let project = project();
+    let mut tree = StructureDb {
+        sections: vec![],
+        headlines: vec![
+            row("10", "par_1_1", SectionKind::Chapter),
+            row("11", "par_1_1", SectionKind::Section),
+        ],
+    };
+    let mut sources = whole_outline(&tree);
+    sources.reverse();
+
+    organise_sections(&mut tree, &project, &sources, &placement(&["10", "11"])).unwrap();
+
+    assert_eq!(paths(&tree, &project), vec!["ch1", "ch1.sec1"]);
+}
+
+/// Headings of one level become siblings of each other, under the heading that
+/// encloses them all.
+#[test]
+fn headings_of_the_same_level_become_siblings() {
+    let project = project();
+    let mut tree = StructureDb {
+        sections: vec![],
+        headlines: vec![
+            row("10", "par_1_1", SectionKind::Chapter),
+            row("11", "par_1_1", SectionKind::Section),
+            row("12", "par_1_1", SectionKind::Section),
+            row("13", "par_1_1", SectionKind::Chapter),
+            row("14", "par_1_1", SectionKind::Section),
+        ],
+    };
+    let sources = whole_outline(&tree);
+
+    organise_sections(
+        &mut tree,
+        &project,
+        &sources,
+        &placement(&["10", "11", "12", "13", "14"]),
+    )
+    .unwrap();
+
+    assert_eq!(
+        paths(&tree, &project),
+        vec!["ch1", "ch1.sec1", "ch1.sec2", "ch2", "ch2.sec1"]
+    );
+}
+
+/// A heading printed between two sections already in the tree is inserted
+/// between them, not appended. `number_level` renders a code from a section's
+/// position among its siblings, so an appended middle section would come out
+/// numbered wrong -- and the sweep is what settles codes.
+#[test]
+fn a_heading_is_inserted_in_reading_order_among_the_siblings_it_joins() {
+    let project = project();
+    let mut tree = StructureDb {
+        sections: vec![with_sections(
+            {
+                let mut chapter = sec("ch1", SectionKind::Chapter, Some("1"));
+                chapter.headline = Some(SectionHeadline {
+                    page: "10".to_string(),
+                    block_id: "par_1_1".to_string(),
+                });
+                chapter
+            },
+            vec![
+                {
+                    let mut first = sec("sec1", SectionKind::Section, Some("1"));
+                    first.headline = Some(SectionHeadline {
+                        page: "11".to_string(),
+                        block_id: "par_1_1".to_string(),
+                    });
+                    first
+                },
+                {
+                    let mut third = sec("sec2", SectionKind::Section, Some("2"));
+                    third.headline = Some(SectionHeadline {
+                        page: "13".to_string(),
+                        block_id: "par_1_1".to_string(),
+                    });
+                    third
+                },
+            ],
+        )],
+        headlines: vec![
+            row("10", "par_1_1", SectionKind::Chapter),
+            row("11", "par_1_1", SectionKind::Section),
+            row("12", "par_1_1", SectionKind::Section),
+            row("13", "par_1_1", SectionKind::Section),
+        ],
+    };
+
+    organise_sections(
+        &mut tree,
+        &project,
+        &[heading("12", "par_1_1", SectionKind::Section, "The Middle")],
+        &placement(&["10", "11", "12", "13"]),
+    )
+    .unwrap();
+
+    let chapter = structure_paths::find(&tree, "ch1").unwrap();
+    let order: Vec<&str> = chapter
+        .subsections
+        .iter()
+        .map(|s| s.path_id.as_str())
+        .collect();
+    assert_eq!(order, vec!["sec1", "sec3", "sec2"], "between them, not after");
+
+    // And a sweep now numbers them by that order, which is the whole point.
+    number_level(&mut tree, &project, SectionKind::Section, Some("ch1"), true).unwrap();
+    let chapter = structure_paths::find(&tree, "ch1").unwrap();
+    let codes: Vec<Option<&str>> = chapter
+        .subsections
+        .iter()
+        .map(|s| s.number_code.as_deref())
+        .collect();
+    assert_eq!(codes, vec![Some("1"), Some("2"), Some("3")]);
+}
+
+/// A heading already anchored to a section is left alone, as `add_sections`
+/// leaves it: selecting the whole outline a second time is a rough gesture and
+/// must not double the tree.
+#[test]
+fn organising_twice_changes_nothing_the_second_time() {
+    let project = project();
+    let mut tree = StructureDb {
+        sections: vec![],
+        headlines: vec![
+            row("10", "par_1_1", SectionKind::Chapter),
+            row("11", "par_1_1", SectionKind::Section),
+        ],
+    };
+    let sources = whole_outline(&tree);
+    let context = placement(&["10", "11"]);
+
+    organise_sections(&mut tree, &project, &sources, &context).unwrap();
+    let report = organise_sections(&mut tree, &project, &sources, &context).unwrap();
+
+    assert!(report.changed.is_empty());
+    assert_eq!(report.skipped.len(), 2);
+    assert!(
+        report.skipped[0].contains("already a section, at ch1"),
+        "{:?}",
+        report.skipped
+    );
+    assert_eq!(paths(&tree, &project), vec!["ch1", "ch1.sec1"]);
+}
+
+/// Note 1: under a parent organised into tracks, the heading's own flow decides
+/// which track it is filed in. A heading with no flow goes into the body track,
+/// which is what the default is for.
+#[test]
+fn a_heading_is_filed_in_the_track_its_block_sits_in() {
+    let project = project_with_flows();
+    let mut tree = StructureDb {
+        sections: vec![with_flows(
+            {
+                let mut chapter = sec("ch1", SectionKind::Chapter, Some("1"));
+                chapter.headline = Some(SectionHeadline {
+                    page: "10".to_string(),
+                    block_id: "par_1_1".to_string(),
+                });
+                chapter
+            },
+            "main",
+            vec![
+                sec("main", SectionKind::Section, None),
+                sec("infoboxes", SectionKind::Section, Some("infoboxes")),
+            ],
+        )],
+        headlines: vec![
+            row("10", "par_1_1", SectionKind::Chapter),
+            row("11", "par_1_1", SectionKind::Section),
+            row("12", "par_1_1", SectionKind::Section),
+        ],
+    };
+    let mut context = placement(&["10", "11", "12"]);
+    context.block_flows.insert(
+        ("12".to_string(), "par_1_1".to_string()),
+        "infoboxes".to_string(),
+    );
+
+    organise_sections(
+        &mut tree,
+        &project,
+        &[
+            heading("11", "par_1_1", SectionKind::Section, "In the body"),
+            heading("12", "par_1_1", SectionKind::Section, "In a box"),
+        ],
+        &context,
+    )
+    .unwrap();
+
+    assert!(structure_paths::find(&tree, "ch1.main.sec1").is_some());
+    assert!(structure_paths::find(&tree, "ch1.infoboxes.sec1").is_some());
+}
+
+/// A track the parent does not carry is reported rather than created: flow
+/// names are the project's vocabulary, and `add_flows` is where tracks come
+/// from.
+#[test]
+fn a_flow_the_parent_does_not_carry_is_reported_rather_than_added() {
+    let project = project_with_flows();
+    let mut tree = StructureDb {
+        sections: vec![with_flows(
+            {
+                let mut chapter = sec("ch1", SectionKind::Chapter, Some("1"));
+                chapter.headline = Some(SectionHeadline {
+                    page: "10".to_string(),
+                    block_id: "par_1_1".to_string(),
+                });
+                chapter
+            },
+            "main",
+            vec![sec("main", SectionKind::Section, None)],
+        )],
+        headlines: vec![
+            row("10", "par_1_1", SectionKind::Chapter),
+            row("11", "par_1_1", SectionKind::Section),
+        ],
+    };
+    let mut context = placement(&["10", "11"]);
+    context.block_flows.insert(
+        ("11".to_string(), "par_1_1".to_string()),
+        "infoboxes".to_string(),
+    );
+
+    let report = organise_sections(
+        &mut tree,
+        &project,
+        &[heading("11", "par_1_1", SectionKind::Section, "In a box")],
+        &context,
+    )
+    .unwrap();
+
+    assert!(report.changed.is_empty());
+    assert!(
+        report.skipped[0].contains("carries no 'infoboxes'"),
+        "{:?}",
+        report.skipped
+    );
+}
+
+/// A heading on a page the book does not name cannot be placed, and a section
+/// whose own heading cannot be placed is no use as a parent. Both are reported:
+/// a silent skip here reads as "it did nothing", which is the one answer that
+/// would send somebody looking in the wrong place.
+#[test]
+fn what_cannot_be_placed_is_reported() {
+    let project = project();
+    let mut tree = StructureDb {
+        sections: vec![{
+            let mut orphan = sec("ch1", SectionKind::Chapter, Some("1"));
+            orphan.headline = Some(SectionHeadline {
+                page: "gone".to_string(),
+                block_id: "par_1_1".to_string(),
+            });
+            orphan
+        }],
+        headlines: vec![row("11", "par_1_1", SectionKind::Section)],
+    };
+
+    let report = organise_sections(
+        &mut tree,
+        &project,
+        &[
+            heading("11", "par_1_1", SectionKind::Section, "A Section"),
+            heading("404", "par_1_1", SectionKind::Section, "Nowhere"),
+        ],
+        &placement(&["11"]),
+    )
+    .unwrap();
+
+    assert!(
+        report.skipped.iter().any(|line| line.starts_with("404 ")),
+        "{:?}",
+        report.skipped
+    );
+    assert!(
+        report
+            .skipped
+            .iter()
+            .any(|line| line.starts_with("ch1:") && line.contains("cannot be placed")),
+        "{:?}",
+        report.skipped
+    );
+    // The placeable one still landed, at the root: the unplaceable chapter
+    // could not stand above it.
+    assert_eq!(paths(&tree, &project), vec!["ch1", "sec1"]);
+}
+
+/// Nothing picked is a mistake worth naming, not an empty success.
+#[test]
+fn organising_nothing_is_an_error() {
+    let project = project();
+    let mut tree = StructureDb {
+        sections: vec![],
+        headlines: vec![],
+    };
+    let error = organise_sections(&mut tree, &project, &[], &placement(&[])).unwrap_err();
+    assert!(error.contains("Pick them in the outline"), "{error}");
+}
+
 // ── DELETING ─────────────────────────────────────────────────────────
 
 #[test]

@@ -479,6 +479,23 @@ pub struct AddSectionsRequest {
     pub headlines: Vec<HeadlineRef>,
 }
 
+/// OrganiseSectionsRequest names the StructureDb headlines the Codex is to file
+/// under the Sections they belong to.
+///
+/// No parent: that is the whole point. Where each heading hangs is worked out
+/// from where it sits in the book, which is the one thing the operator cannot
+/// do in bulk by hand.
+#[derive(Deserialize, Serialize)]
+pub struct OrganiseSectionsRequest {
+    /// The headings, in any order -- they are sorted into reading order before
+    /// anything is placed.
+    pub headlines: Vec<HeadlineRef>,
+    /// Report what would happen and write nothing. Bulk nesting has no undo, so
+    /// the Codex offers the placement list before the press that keeps it.
+    #[serde(default)]
+    pub preview: bool,
+}
+
 #[derive(Deserialize, Serialize)]
 pub struct HeadlineRef {
     /// The printed page name, as the headline row holds it.
