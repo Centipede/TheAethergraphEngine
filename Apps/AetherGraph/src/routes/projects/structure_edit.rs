@@ -344,7 +344,7 @@ pub struct PlacementContext {
     pub page_order: HashMap<String, usize>,
     /// The flow each block sits in, by `(page, block_id)`. Absent where the
     /// carea carries none, or where the page could not be read -- both mean
-    /// "not known", and the body track is what that resolves to.
+    /// "not known", and the default flow is what that resolves to.
     pub block_flows: HashMap<(String, String), String>,
 }
 
@@ -642,8 +642,8 @@ fn collect_candidates(
 ///
 /// A parent organised into flows holds no sections directly, so the heading
 /// goes into the track its own carea is assigned to. A heading with no flow --
-/// or on a page that could not be read -- goes into the body track, which is
-/// what the default flow is for. `Err` carries the line to report.
+/// or on a page that could not be read -- goes into the default flow, which is
+/// exactly what it is there for. `Err` carries the line to report.
 fn flow_container(
     db: &StructureDb,
     parent: &str,
@@ -671,7 +671,7 @@ fn flow_container(
             None => {
                 return Err(format!(
                     "{} \u{b7} {}: belongs under {parent}, which is organised into tracks and \
-                     names no default, so there is no body track to file it in",
+                     names no default, so there is no default container to file it in",
                     source.page, source.block_id
                 ));
             }
@@ -941,7 +941,7 @@ pub fn add_flows(
 
     let default_name = project.default_flow_name().ok_or_else(|| {
         "This book marks none of its flow names as the default, so there is nothing valid \
-         to assign: a parent organised into flows must name one. Mark the body track in \
+         to assign: a parent organised into flows must name one. Mark the default container in \
          the project overview first."
             .to_string()
     })?
@@ -1099,7 +1099,7 @@ pub fn remove_flows(
 
         // The default track goes last, whatever order the caller listed the
         // names in. It is kept while other tracks remain -- a parent organised
-        // into flows must have a body track -- so taking it first would skip
+        // into flows must have a default flow -- so taking it first would skip
         // it, remove the parallel tracks, and leave the operator pressing the
         // same button twice to get the one result they asked for.
         let mut ordered: Vec<&String> = flow_names.iter().collect();
@@ -1135,7 +1135,7 @@ pub fn remove_flows(
                     section.subsections.insert(index, flow);
                     report.skipped(format!(
                         "{target}.{name}: is the default flow and other tracks remain, so \
-                         removing it would leave the parent with no body track. Remove \
+                         removing it would leave the parent with no default container. Remove \
                          the other tracks first, or name a different default."
                     ));
                 }

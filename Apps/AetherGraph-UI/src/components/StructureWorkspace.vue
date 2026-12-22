@@ -188,8 +188,8 @@
               </div>
 
               <p v-if="!structure.defaultFlowName.value" class="tool-note">
-                None of them is marked as the default, so there is no body track
-                to assign. Mark one in the project overview first.
+                None of them is marked as the default, so there is no default
+                container to assign. Mark one in the project overview first.
               </p>
 
               <div class="tool-actions">

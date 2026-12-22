@@ -196,7 +196,7 @@ fn check_level(
                         path_full: parent_path,
                         kind: ProblemKind::NoDefaultFlow,
                         message: "is organised into flows but names no default flow. \
-                                  Exactly one of its flows has to be the body track: it is \
+                                  Exactly one of its flows has to be the default container: it is \
                                   the one a bare coded path resolves to, and the one the \
                                   breadcrumb leaves out."
                             .to_string(),

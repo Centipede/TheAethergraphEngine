@@ -3014,7 +3014,7 @@ impl AetherGraphMcp {
                        removing it takes them with it and there is no undo -- ask the user \
                        before passing discard_contents. The default track is also kept \
                        while other tracks remain, since a parent organised into flows must \
-                       have a body track: remove the parallel ones first."
+                       have a default flow: remove the parallel ones first."
     )]
     async fn remove_flows(
         &self,

@@ -244,11 +244,17 @@ pub struct ColorSpecification {
 /// a carea's blocks and their text are the evidence for it, not its bbox.
 ///
 /// `is_default` marks the one flow name a parent organised into flows is given as its
-/// `subsection_default_flow` -- the body track, invisible in the coded path and in the
-/// breadcrumb. It is the *marking* that counts and not the name, so a book whose body
-/// track is called `body` behaves exactly like one that calls it `main`; `main` is a
+/// `subsection_default_flow` -- the default flow, invisible in the coded path and in the
+/// breadcrumb. It is the *marking* that counts and not the name, so a book whose default
+/// flow is called `body` behaves exactly like one that calls it `main`; `main` is a
 /// convention, not a reserved word. The project is free to mark none, which only means
 /// the Codex cannot assign a default for the operator and has to say so.
+///
+/// Code and comments call it the *default flow*, which is what it technically is and
+/// what `subsection_default_flow` is named after. The UI calls it the *default
+/// container*, because "default flow" reads as a claim about the content and the
+/// marking makes none: the flow holds whatever does not specifically belong to another
+/// one, of whatever sort. The two names are the same thing, deliberately.
 ///
 /// `description` and `is_default` are declared before `color` on purpose. `color`
 /// serialises as a sub-table inside `[[flows]]`, and TOML rejects a plain value written

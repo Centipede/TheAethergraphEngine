@@ -39,7 +39,7 @@ pub fn with_sections(mut parent: Section, children: Vec<Section>) -> Section {
 }
 
 /// `parent` with `children` under it as parallel flows, `default` of them being
-/// the body track.
+/// the default flow.
 pub fn with_flows(mut parent: Section, default: &str, children: Vec<Section>) -> Section {
     parent.subsection_type = SubsectionType::Flows;
     parent.subsection_default_flow = Some(default.to_string());

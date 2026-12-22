@@ -32,7 +32,7 @@ export interface Section {
      *
      * Required of every node but one, and unique among its siblings. The
      * exception is a parent's default flow, which carries none: that is what
-     * makes the body track transparent. Null is therefore either a default flow
+     * makes the default flow transparent. Null is therefore either a default flow
      * or a fault to report, never a cue to fall back on `path_id`.
      */
     number_code: string | null;
@@ -96,7 +96,7 @@ export interface SectionRow {
     depth: number;
     /** Whether this is a parallel track. Derived from the parent, never stored. */
     is_flow: boolean;
-    /** Whether this is the parent's transparent body track. */
+    /** Whether this is the parent's transparent default flow. */
     is_default_flow: boolean;
     parent_path_full: string | null;
 }
@@ -123,7 +123,7 @@ export interface StructureProblem {
  * `flow_names` and `default_flow_name` come from the project overview: the
  * *Add flows* tool offers that list and nothing else, so that a flow means the
  * same thing in every chapter of the book. A null `default_flow_name` means the
- * book marks no body track, which the tool has to report rather than work
+ * book marks no default flow, which the tool has to report rather than work
  * around.
  */
 export interface StructureView {

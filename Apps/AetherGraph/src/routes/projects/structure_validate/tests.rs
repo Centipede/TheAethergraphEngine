@@ -207,7 +207,7 @@ fn omitting_a_tier_numbered_straight_through_is_fine() {
 }
 
 /// A default flow shares its parent's coded path by design. Counting that as a
-/// collision would make every book with a body track unsaveable.
+/// collision would make every book with a default flow unsaveable.
 #[test]
 fn a_default_flow_sharing_its_parents_coded_path_is_not_a_collision() {
     let tree = db(vec![with_flows(

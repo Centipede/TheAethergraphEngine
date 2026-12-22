@@ -1222,7 +1222,7 @@ fn structure_view(db: &StructureDb, project: &Project) -> serde_json::Value {
         "structure": db,
         "problems": structure_validate::validate(db, project),
         // What the editor offers rather than lets the operator type: the flow
-        // names this book uses, and which of them is the body track.
+        // names this book uses, and which of them is the default flow.
         "flow_names": project.flows.iter().map(|f| &f.name).collect::<Vec<_>>(),
         "default_flow_name": project.default_flow_name(),
     })

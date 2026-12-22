@@ -639,7 +639,7 @@ pub struct Section {
     ///
     /// Required of every node but one, and unique among its siblings. The
     /// exception is a parent's default flow, which carries none: that is what
-    /// makes the body track transparent. `None` here is therefore either a
+    /// makes the default flow transparent. `None` here is therefore either a
     /// default flow or a validation error, never a cue to fall back on
     /// `path_id` -- see `structure_validate`.
     #[serde(default)]

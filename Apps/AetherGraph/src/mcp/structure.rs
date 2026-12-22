@@ -134,7 +134,7 @@ pub struct SectionEntry {
     /// True for a parallel track rather than a numbered section. Derived from
     /// the parent, never stored.
     pub is_flow: bool,
-    /// True for the parent's body track: the one that contributes no segment to
+    /// True for the parent's default flow: the one that contributes no segment to
     /// the coded path and that the breadcrumb leaves out.
     pub is_default_flow: bool,
     pub number_code: Option<String>,
@@ -205,7 +205,7 @@ pub struct SectionList {
     /// What the tree currently breaks, if anything. Worth reading before
     /// editing: a sweep's job is to settle what these name.
     pub problems: Vec<ProblemEntry>,
-    /// The flow names this book allows, and which of them is the body track --
+    /// The flow names this book allows, and which of them is the default flow --
     /// the only names `add_flows` accepts.
     pub flow_names: Vec<String>,
     pub default_flow_name: Option<String>,

@@ -140,7 +140,7 @@ fn a_book_marking_no_default_flow_is_told_to_mark_one() {
     assert!(error.contains("default"), "{error}");
 }
 
-/// A book whose body track is called `body` has to behave exactly like one that
+/// A book whose default flow is called `body` has to behave exactly like one that
 /// calls it `main`: the marking is what counts, not the name.
 #[test]
 fn the_marking_rather_than_the_name_makes_a_flow_the_default() {
@@ -168,7 +168,7 @@ fn the_marking_rather_than_the_name_makes_a_flow_the_default() {
             .find(|(full, _)| full == "ch4.body.sec2")
             .map(|(_, c)| c),
         Some("4.2".to_string()),
-        "the body track is transparent, exactly as main would be"
+        "the default flow is transparent, exactly as main would be"
     );
 }
 
@@ -203,8 +203,8 @@ fn a_selection_spanning_a_parent_and_its_children_reorganises_both() {
     )
     .unwrap();
 
-    // The part holds a body track; the chapters are inside it, each with a body
-    // track of its own.
+    // The part holds a default flow; the chapters are inside it, each with a
+    // default flow of its own.
     assert!(structure_paths::find(&tree, "part2.main.ch1.main.sec1").is_some());
     assert!(structure_paths::find(&tree, "part2.main.ch2.main").is_some());
     assert_eq!(validate(&tree, &project), vec![]);
@@ -298,7 +298,7 @@ fn a_flow_that_still_holds_sections_is_not_removed_by_default() {
     assert!(structure_paths::find(&tree, "ch4.infoboxes").is_none());
 }
 
-/// Removing the body track while other tracks remain would leave the parent
+/// Removing the default flow while other tracks remain would leave the parent
 /// with no default, which is a tree that cannot be saved. Refused rather than
 /// saved and reported.
 #[test]
@@ -779,8 +779,8 @@ fn organising_twice_changes_nothing_the_second_time() {
 }
 
 /// Note 1: under a parent organised into tracks, the heading's own flow decides
-/// which track it is filed in. A heading with no flow goes into the body track,
-/// which is what the default is for.
+/// which track it is filed in. A heading with no flow goes into the default
+/// flow, which is exactly what it is there for.
 #[test]
 fn a_heading_is_filed_in_the_track_its_block_sits_in() {
     let project = project_with_flows();
@@ -956,7 +956,7 @@ fn a_section_holding_subsections_is_not_deleted_by_default() {
 }
 
 /// Deleting a default flow outright would leave its parent organised into flows
-/// with no body track -- a tree that cannot be saved. Sent to the tool that
+/// with no default flow -- a tree that cannot be saved. Sent to the tool that
 /// does it properly instead.
 #[test]
 fn a_default_flow_is_not_deleted_through_the_delete_button() {

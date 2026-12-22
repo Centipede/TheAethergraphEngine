@@ -60,7 +60,7 @@ fn the_default_flow_contributes_nothing_and_the_others_contribute_their_code() {
 
     let found = paths(&tree, &project());
 
-    // The body track is transparent; the parallel one is not.
+    // The default flow is transparent; the parallel one is not.
     assert!(found.contains(&("ch4.main.sec2.point5".to_string(), "4.2.5".to_string())));
     assert!(found.contains(&(
         "ch4.infoboxes.sec2.point5".to_string(),
