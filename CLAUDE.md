@@ -62,6 +62,14 @@ npm test        # vitest, for the plain TypeScript under src/utils/
 
 **Production build order:** `npm run build` → `cargo build --release`
 
+## When to commit
+
+- Don't commit until I say the work is ready. Finish the change, tell me what
+  you did, and leave the working tree for me to look at.
+- The exception is a big change where you would genuinely rather land it in
+  steps -- a refactor with a safe point halfway, say. Commit along the way
+  there without asking; just say that you did.
+
 ## PR procedure
 
 - Each week (Monday-Friday) the planners and testers branch off from 'main' into a planning branch. This is the "planning branch". Some coding will also take place, but mostly research and adjustments. Unit testing as well. Comments are added to a planning github issue that goes with the branch.

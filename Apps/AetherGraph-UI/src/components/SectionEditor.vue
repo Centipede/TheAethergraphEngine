@@ -51,7 +51,10 @@
          above its field, which in a narrow pane stacks ten rows of label and
          box into one column nobody can scan; the names are the index into this
          form, so they get a column of their own. -->
-    <div class="field-grid">
+    <!-- Enter saves, because Tab now hands the keyboard back to the table
+         rather than walking on to the Save button: without this the form
+         could be typed into but not committed without the pointer. -->
+    <div class="field-grid" @keydown.enter.prevent="saveIfDirty">
       <label class="field-label" for="section-path-id">path_id</label>
       <div class="field-control">
         <sl-input
@@ -220,6 +223,11 @@ function inputValue(event: Event): string {
   return (event.target as HTMLInputElement).value;
 }
 
+/** What Enter in a field does: Save, when there is anything to save. */
+function saveIfDirty() {
+  if (isDirty.value && !props.saving) save();
+}
+
 function save() {
   const current = stored();
   const patch: Record<string, unknown> = { reassign: true };
@@ -234,7 +242,12 @@ function save() {
 </script>
 
 <style scoped>
+/* Scrolls here rather than in the pane: the pane is `overflow: hidden`, and at
+   40% of the workarea this column is the one that runs long. */
 .section-editor {
+  height: 100%;
+  overflow-y: auto;
+  box-sizing: border-box;
   padding: 0.75rem;
   display: flex;
   flex-direction: column;

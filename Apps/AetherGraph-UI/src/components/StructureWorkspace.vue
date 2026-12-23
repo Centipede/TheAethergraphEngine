@@ -4,6 +4,8 @@
       :panes="PANES"
       :left-panels="LEFT_PANELS"
       :right-panels="RIGHT_PANELS"
+      split-key="split.codex-structure"
+      :split-default="60"
   >
 
     <template #left>
@@ -51,21 +53,28 @@
 
     <template #section-table>
       <SectionTable
-          :rows="structure.rows.value"
+          :rows="visibleRows"
           :selected="selectedPaths"
           :current-path="currentPath"
+          :collapsed="collapsed"
           :problems-for="structure.problemsFor.value"
           @row-click="handleRowClick"
+          @toggle-fold="toggleFold"
       />
     </template>
 
     <template #section-editor>
-      <SectionEditor
-          :row="currentRow"
-          :problems="currentProblems"
-          :saving="structure.loading.value"
-          @save="saveSection"
-      />
+      <!-- Wrapped so that the Tab key can tell where the keyboard is: a
+           keydown from inside a Shoelace field reports the field's host
+           element, which this div contains. -->
+      <div ref="editorPaneRef" class="section-editor-host">
+        <SectionEditor
+            :row="currentRow"
+            :problems="currentProblems"
+            :saving="structure.loading.value"
+            @save="saveSection"
+        />
+      </div>
     </template>
 
     <template #right>
@@ -290,7 +299,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, inject, onMounted, ref, watch } from 'vue';
+import { computed, inject, onMounted, onUnmounted, ref, watch } from 'vue';
 import WorkspaceShell from './WorkspaceShell.vue';
 import SectionTable from './SectionTable.vue';
 import SectionEditor from './SectionEditor.vue';
@@ -298,6 +307,13 @@ import StructureOutline from './StructureOutline.vue';
 import WorkItemsPanel from './WorkItemsPanel.vue';
 import { useStructureView } from '../composables/useStructureView';
 import { SECTION_KINDS } from '../utils/sectionKinds';
+import { isTypingTarget } from '../utils/dom';
+import {
+  firstChildOf,
+  hasSubsections,
+  isDescendantOf,
+  visibleRows as foldRows,
+} from '../utils/sectionTree';
 import type {
   HeadlineSelection, Page, PageDb, PanelId, PanelVisibility, SectionRow, StructureDb,
   WorkspacePane,
@@ -346,6 +362,45 @@ const structure = useStructureView(() => props.machineName);
 const pages = ref<Page[]>([]);
 const workItemsPanelRef = ref<InstanceType<typeof WorkItemsPanel> | null>(null);
 
+// ── Folding ──────────────────────────────────────────────────────────
+// Which parents are folded shut, by `path_full`. Deliberately not persisted:
+// an organise or a renumber moves paths under it, so a fold restored from a
+// previous session would hide a part of the book that nobody folded.
+
+const collapsed = ref<Set<string>>(new Set());
+
+/**
+ * The rows on screen: everything a fold hides is gone from this list, and it
+ * is the list the table renders, the ranges run over and the arrows walk. One
+ * list for all three is what keeps a folded subsection out of a selection the
+ * operator cannot see.
+ */
+const visibleRows = computed(() => foldRows(structure.rows.value, collapsed.value));
+
+/**
+ * Fold a parent, or unfold it.
+ *
+ * Folding over the cursor would leave the editor showing a row that is no
+ * longer on screen, so the cursor comes up to the parent -- which is also where
+ * the operator is now looking.
+ */
+function toggleFold(row: SectionRow) {
+  const next = new Set(collapsed.value);
+  if (next.has(row.path_full)) {
+    next.delete(row.path_full);
+  } else {
+    next.add(row.path_full);
+    const rows = structure.rows.value;
+    if (currentPath.value && isDescendantOf(rows, currentPath.value, row.path_full)) {
+      currentPath.value = row.path_full;
+    }
+    if (anchorPath.value && isDescendantOf(rows, anchorPath.value, row.path_full)) {
+      anchorPath.value = row.path_full;
+    }
+  }
+  collapsed.value = next;
+}
+
 // ── Selection ────────────────────────────────────────────────────────
 // A range, anchored, the same gesture the page list uses: plain click sets the
 // anchor, shift-click extends. The point of a range here is *Add flows* over
@@ -354,8 +409,17 @@ const workItemsPanelRef = ref<InstanceType<typeof WorkItemsPanel> | null>(null);
 const anchorPath = ref<string | null>(null);
 const currentPath = ref<string | null>(null);
 
+/**
+ * The range, over the rows that are showing.
+ *
+ * A folded parent's subsections are therefore *not* in it. That is the honest
+ * reading of the gesture -- a range covers what it was dragged across -- and it
+ * keeps *Add flows* from reaching sections nobody can see. Deleting still takes
+ * a subtree with its parent, because that is the server's rule about a section
+ * and not about this selection.
+ */
 const selectedPaths = computed(() => {
-  const rows = structure.rows.value;
+  const rows = visibleRows.value;
   const anchor = rows.findIndex(r => r.path_full === anchorPath.value);
   const current = rows.findIndex(r => r.path_full === currentPath.value);
   if (anchor < 0 && current < 0) return new Set<string>();
@@ -390,12 +454,171 @@ function handleRowClick(row: SectionRow, event: MouseEvent) {
   }
 }
 
+// ── The keyboard ─────────────────────────────────────────────────────
+// The table is the screen's object, so the arrows belong to it without anyone
+// having to click into it first -- the same document-level handling
+// `PageWorkspace` gives the page keys, and with the same guard, so that typing
+// a title in the editor never moves the cursor out from under it.
+
+/** Move the cursor `delta` rows. Shift keeps the anchor, so it grows a range. */
+function moveCursor(delta: number, extend: boolean) {
+  const rows = visibleRows.value;
+  if (!rows.length) return;
+
+  const at = rows.findIndex(r => r.path_full === currentPath.value);
+  // From nowhere, a press lands on the end it came from rather than being
+  // ignored: pressing Down on a fresh screen should start at the top.
+  const next = at < 0
+      ? (delta > 0 ? 0 : rows.length - 1)
+      : Math.min(rows.length - 1, Math.max(0, at + delta));
+
+  currentPath.value = rows[next].path_full;
+  if (!extend || anchorPath.value === null) anchorPath.value = currentPath.value;
+}
+
+function moveCursorTo(index: number, extend: boolean) {
+  const rows = visibleRows.value;
+  if (!rows.length) return;
+  currentPath.value = rows[index].path_full;
+  if (!extend || anchorPath.value === null) anchorPath.value = currentPath.value;
+}
+
+/** Left: shut this row, or leave it for its parent once it is already shut. */
+function collapseOrParent() {
+  const row = currentRow.value;
+  if (!row) return;
+  if (hasSubsections(row) && !collapsed.value.has(row.path_full)) {
+    toggleFold(row);
+    return;
+  }
+  if (row.parent_path_full) {
+    currentPath.value = row.parent_path_full;
+    anchorPath.value = row.parent_path_full;
+  }
+}
+
+/** Right: open this row, or step into it once it is already open. */
+function expandOrChild() {
+  const row = currentRow.value;
+  if (!row || !hasSubsections(row)) return;
+  if (collapsed.value.has(row.path_full)) {
+    toggleFold(row);
+    return;
+  }
+  const child = firstChildOf(structure.rows.value, row.path_full);
+  if (child) {
+    currentPath.value = child.path_full;
+    anchorPath.value = child.path_full;
+  }
+}
+
+// ── Tab: table navigation, or the properties ─────────────────────────
+// Two keyboards on one screen -- the arrows walk the tree, the fields take
+// typing -- so Tab says which has it. Each tells the operator where it is by
+// the focus ring: ringed field, the form has it; nothing ringed, the table.
+
+const editorPaneRef = ref<HTMLElement | null>(null);
+
+const isInEditor = (target: EventTarget | null) =>
+    target instanceof Node && !!editorPaneRef.value?.contains(target);
+
+function enterEditor(): boolean {
+  // Nothing to type into: no row picked, or the pane folded away.
+  if (!currentRow.value || !isPanelVisible('section-editor')) return false;
+  const field = editorPaneRef.value
+      ?.querySelector('sl-input:not([disabled])') as HTMLElement | null;
+  if (!field) return false;
+  field.focus();
+  return true;
+}
+
+function leaveEditor() {
+  (document.activeElement as HTMLElement | null)?.blur();
+}
+
+/**
+ * Hand the keyboard to the other side. Answers whether it took it, so that a
+ * Tab this screen has no use for -- in the tools panel, say, or with no row
+ * picked -- still moves the focus the way the browser would.
+ */
+function toggleKeyboardHome(target: EventTarget | null): boolean {
+  if (isInEditor(target)) {
+    leaveEditor();
+    return true;
+  }
+  // Only from the table's own keyboard: a Tab inside the outline or the tools
+  // panel is somebody walking those controls, and theirs to keep.
+  if (isTypingTarget(target) || (target instanceof Element && target !== document.body)) {
+    return false;
+  }
+  return enterEditor();
+}
+
+function onKeyDown(event: KeyboardEvent) {
+  // Ctrl/Cmd/Alt belong to the browser and the window manager.
+  if (event.ctrlKey || event.metaKey || event.altKey) return;
+
+  // Tab is read before the typing guard, because half of its job is to get the
+  // keyboard back *out* of a field.
+  if (event.key === 'Tab' && !event.shiftKey && toggleKeyboardHome(event.target)) {
+    event.preventDefault();
+    return;
+  }
+
+  if (isTypingTarget(event.target)) {
+    // The way out that does not need the pointer, for anyone who reaches for
+    // Escape before Tab.
+    if (event.key === 'Escape' && isInEditor(event.target)) leaveEditor();
+    return;
+  }
+
+  switch (event.key) {
+    case 'ArrowDown':
+      event.preventDefault();
+      moveCursor(1, event.shiftKey);
+      return;
+    case 'ArrowUp':
+      event.preventDefault();
+      moveCursor(-1, event.shiftKey);
+      return;
+    case 'PageDown':
+      event.preventDefault();
+      moveCursor(10, event.shiftKey);
+      return;
+    case 'PageUp':
+      event.preventDefault();
+      moveCursor(-10, event.shiftKey);
+      return;
+    case 'Home':
+      event.preventDefault();
+      moveCursorTo(0, event.shiftKey);
+      return;
+    case 'End':
+      event.preventDefault();
+      moveCursorTo(visibleRows.value.length - 1, event.shiftKey);
+      return;
+    case 'ArrowLeft':
+      event.preventDefault();
+      collapseOrParent();
+      return;
+    case 'ArrowRight':
+      event.preventDefault();
+      expandOrChild();
+      return;
+  }
+}
+
 // A reorganisation moves path_fulls, so a selection held across one can point
 // at sections that no longer exist under those names. Drop whatever went.
 watch(() => structure.rows.value, (rows) => {
   const live = new Set(rows.map(r => r.path_full));
   if (anchorPath.value && !live.has(anchorPath.value)) anchorPath.value = null;
   if (currentPath.value && !live.has(currentPath.value)) currentPath.value = null;
+  // A fold left pointing at a path that went would be invisible and permanent:
+  // there is no row left to click to undo it.
+  if ([...collapsed.value].some(path => !live.has(path))) {
+    collapsed.value = new Set([...collapsed.value].filter(path => live.has(path)));
+  }
 });
 
 watch(() => structure.error.value, (message) => {
@@ -545,8 +768,13 @@ async function loadPages() {
 }
 
 onMounted(() => {
+  document.addEventListener('keydown', onKeyDown);
   void structure.load();
   void loadPages();
+});
+
+onUnmounted(() => {
+  document.removeEventListener('keydown', onKeyDown);
 });
 
 defineExpose({ reload: structure.load });
@@ -555,6 +783,13 @@ defineExpose({ reload: structure.load });
 <style scoped>
 .structure-outline-pane {
   flex: 3 1 0;
+}
+
+/* Only there to be a boundary for the Tab key, so it must not come between the
+   pane and the editor's own full-height scroll. */
+.section-editor-host {
+  height: 100%;
+  min-height: 0;
 }
 
 .workspace-tools-pane {
