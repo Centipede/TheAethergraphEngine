@@ -68,3 +68,29 @@ export function isDescendantOf(
 export function firstChildOf(rows: SectionRow[], path: string): SectionRow | null {
     return rows.find((row) => row.parent_path_full === path) ?? null;
 }
+
+/**
+ * Which of `paths` a fold key would actually change, in the order `rows` has
+ * them -- so a parent always comes before a parent of its own below it.
+ *
+ * A key pressed over a scattered pick asks the same thing of every row in it,
+ * and most of them have nothing to answer: a leaf has nothing to fold, and a
+ * chapter already shut has nothing to shut. Those drop out here, which leaves
+ * the caller two questions it can answer from the result alone -- whether the
+ * press did anything at all, and which of the rows it shut is the outermost one
+ * a cursor underneath should rise to.
+ */
+export function foldablePaths(
+    rows: SectionRow[],
+    paths: Iterable<string>,
+    collapsed: ReadonlySet<string>,
+    fold: boolean,
+): string[] {
+    const wanted = new Set(paths);
+    if (!wanted.size) return [];
+    return rows
+        .filter((row) => wanted.has(row.path_full)
+            && hasSubsections(row)
+            && collapsed.has(row.path_full) !== fold)
+        .map((row) => row.path_full);
+}

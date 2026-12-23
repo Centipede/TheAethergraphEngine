@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { Section, SectionRow } from '../types';
-import { firstChildOf, hasSubsections, isDescendantOf, visibleRows } from './sectionTree';
+import {
+    firstChildOf,
+    foldablePaths,
+    hasSubsections,
+    isDescendantOf,
+    visibleRows,
+} from './sectionTree';
 
 /**
  * A book of three chapters, the first with two sections and a subsection under
@@ -101,5 +107,28 @@ describe('firstChildOf', () => {
 
     it('is null for a leaf', () => {
         expect(firstChildOf(BOOK, 'II')).toBeNull();
+    });
+});
+
+describe('foldablePaths', () => {
+    it('keeps only the rows the press changes, in book order', () => {
+        expect(foldablePaths(BOOK, ['I.2', 'I', 'II'], new Set(), true))
+            .toEqual(['I', 'I.2']);
+    });
+
+    it('drops the rows already in the state asked for', () => {
+        expect(foldablePaths(BOOK, ['I', 'I.2'], new Set(['I']), true))
+            .toEqual(['I.2']);
+        expect(foldablePaths(BOOK, ['I', 'I.2'], new Set(['I']), false))
+            .toEqual(['I']);
+    });
+
+    it('is empty when there is nothing to fold', () => {
+        expect(foldablePaths(BOOK, ['I.1', 'II', 'III'], new Set(), true)).toEqual([]);
+        expect(foldablePaths(BOOK, [], new Set(['I']), false)).toEqual([]);
+    });
+
+    it('ignores paths the view no longer holds', () => {
+        expect(foldablePaths(BOOK, ['IV'], new Set(), true)).toEqual([]);
     });
 });

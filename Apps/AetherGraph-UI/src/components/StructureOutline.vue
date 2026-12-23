@@ -343,6 +343,15 @@ watch(() => props.pages, () => {
 
 // ── Picking headlines ────────────────────────────────────────────────
 //
+// TODO: move this onto `utils/rowSelection.ts`, which the section table now
+// uses. The gestures are the same three, so what the swap has to preserve is
+// this panel's own two habits: a plain click on the one picked row clears it
+// (`clearWhenOnly`), and a run is measured over the rows the level chips leave
+// showing, never the whole list. The helper takes both. What would change for
+// the operator is shift after a cmd-click, which there keeps the scatter and
+// adds the run rather than replacing everything -- the Finder behaviour the
+// table was moved to, and the reason to do this at all.
+//
 // A headline is identified by the pair it is stored under, page and block id.
 // Not by its position in the array: the array is in first-touch order and a
 // reconcile splices pages back into it, so an index would point somewhere else

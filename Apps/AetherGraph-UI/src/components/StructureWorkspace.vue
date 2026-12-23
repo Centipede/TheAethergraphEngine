@@ -310,10 +310,19 @@ import { SECTION_KINDS } from '../utils/sectionKinds';
 import { isTypingTarget } from '../utils/dom';
 import {
   firstChildOf,
-  hasSubsections,
+  foldablePaths,
   isDescendantOf,
   visibleRows as foldRows,
 } from '../utils/sectionTree';
+import {
+  EMPTY_SELECTION,
+  applyGesture,
+  gestureOf,
+  pruneSelection,
+  selectedInOrder,
+  type RowSelection,
+  type SelectionGesture,
+} from '../utils/rowSelection';
 import type {
   HeadlineSelection, Page, PageDb, PanelId, PanelVisibility, SectionRow, StructureDb,
   WorkspacePane,
@@ -378,56 +387,77 @@ const collapsed = ref<Set<string>>(new Set());
 const visibleRows = computed(() => foldRows(structure.rows.value, collapsed.value));
 
 /**
- * Fold a parent, or unfold it.
+ * Fold the given rows, or unfold them, in one pass.
  *
- * Folding over the cursor would leave the editor showing a row that is no
- * longer on screen, so the cursor comes up to the parent -- which is also where
- * the operator is now looking.
+ * Answers whether it did anything: nothing to fold is what lets the arrow keys
+ * fall through to walking the tree instead.
  */
-function toggleFold(row: SectionRow) {
+function applyFold(paths: Iterable<string>, fold: boolean): boolean {
+  const rows = structure.rows.value;
+  const folds = foldablePaths(rows, paths, collapsed.value, fold);
+  if (!folds.length) return false;
+
   const next = new Set(collapsed.value);
-  if (next.has(row.path_full)) {
-    next.delete(row.path_full);
-  } else {
-    next.add(row.path_full);
-    const rows = structure.rows.value;
-    if (currentPath.value && isDescendantOf(rows, currentPath.value, row.path_full)) {
-      currentPath.value = row.path_full;
-    }
-    if (anchorPath.value && isDescendantOf(rows, anchorPath.value, row.path_full)) {
-      anchorPath.value = row.path_full;
-    }
+  for (const path of folds) {
+    if (fold) next.add(path);
+    else next.delete(path);
   }
+
+  // Folding over the cursor would leave the editor showing a row that is no
+  // longer on screen, so the cursor comes up to the outermost row that closed
+  // over it -- which is also where the operator is now looking. `folds` is in
+  // book order, so the outermost of them is the first that answers to it.
+  if (fold && currentPath.value) {
+    const cursor = currentPath.value;
+    const over = folds.find(path => isDescendantOf(rows, cursor, path));
+    if (over) currentPath.value = over;
+  }
+
   collapsed.value = next;
+  return true;
 }
 
-// ── Selection ────────────────────────────────────────────────────────
-// A range, anchored, the same gesture the page list uses: plain click sets the
-// anchor, shift-click extends. The point of a range here is *Add flows* over
-// all ten chapters at once, which is the tool's reason for existing.
+/** The twisty: one row, whichever way round it is. */
+function toggleFold(row: SectionRow) {
+  applyFold([row.path_full], !collapsed.value.has(row.path_full));
+}
 
-const anchorPath = ref<string | null>(null);
+
+// ── Selection ────────────────────────────────────────────────────────
+// Finder's gestures, over `rowSelection`: plain click takes one, cmd/ctrl adds
+// or drops one, shift takes the run from the anchor and keeps whatever was
+// picked before it. A selection may therefore have holes in it, which is what
+// *Add flows* over chapters I, IV and IX asks for.
+//
+// The selection only ever holds rows that are showing: a fold takes its
+// subsections out of it, and a run measured across folded chapters takes those
+// chapters and nothing underneath. Wanting the tree between them is a reason
+// to unfold first, not something this screen guesses at.
+
+const selection = ref<RowSelection>(EMPTY_SELECTION);
+/** The cursor, and the row the properties pane shows. May sit outside the
+ *  selection, after a cmd-click that dropped it -- as it does in Finder. */
 const currentPath = ref<string | null>(null);
 
-/**
- * The range, over the rows that are showing.
- *
- * A folded parent's subsections are therefore *not* in it. That is the honest
- * reading of the gesture -- a range covers what it was dragged across -- and it
- * keeps *Add flows* from reaching sections nobody can see. Deleting still takes
- * a subtree with its parent, because that is the server's rule about a section
- * and not about this selection.
- */
-const selectedPaths = computed(() => {
-  const rows = visibleRows.value;
-  const anchor = rows.findIndex(r => r.path_full === anchorPath.value);
-  const current = rows.findIndex(r => r.path_full === currentPath.value);
-  if (anchor < 0 && current < 0) return new Set<string>();
-  if (anchor < 0) return new Set([rows[current].path_full]);
-  if (current < 0) return new Set([rows[anchor].path_full]);
-  const lo = Math.min(anchor, current);
-  const hi = Math.max(anchor, current);
-  return new Set(rows.slice(lo, hi + 1).map(r => r.path_full));
+/** The displayed rows' ids, which is what a run is measured over. */
+const visiblePaths = computed(() => visibleRows.value.map(r => r.path_full));
+
+const selectedPaths = computed(() => selection.value.selected);
+
+/** The picked sections in book order, which is how an operation is sent. */
+const selectedSections = computed(
+    () => selectedInOrder(selection.value, visiblePaths.value),
+);
+
+function pickRow(path: string, gesture: SelectionGesture) {
+  selection.value = applyGesture(selection.value, visiblePaths.value, path, gesture);
+  currentPath.value = path;
+}
+
+// Whatever a fold hides leaves the selection with it. The tools act on what is
+// picked, and a section nobody can see is a section nobody can unpick.
+watch(visiblePaths, (paths) => {
+  selection.value = pruneSelection(selection.value, new Set(paths));
 });
 
 const currentRow = computed<SectionRow | null>(
@@ -439,19 +469,14 @@ const currentProblems = computed(
 );
 
 const selectionSummary = computed(() => {
-  const count = selectedPaths.value.size;
-  if (!count) return 'nothing';
-  if (count === 1) return currentRow.value?.path_full ?? '1 section';
-  return `${count} sections`;
+  const sections = selectedSections.value;
+  if (!sections.length) return 'nothing';
+  if (sections.length === 1) return sections[0];
+  return `${sections.length} sections`;
 });
 
 function handleRowClick(row: SectionRow, event: MouseEvent) {
-  if (event.shiftKey) {
-    currentPath.value = row.path_full;
-  } else {
-    anchorPath.value = row.path_full;
-    currentPath.value = row.path_full;
-  }
+  pickRow(row.path_full, gestureOf(event));
 }
 
 // ── The keyboard ─────────────────────────────────────────────────────
@@ -460,56 +485,71 @@ function handleRowClick(row: SectionRow, event: MouseEvent) {
 // `PageWorkspace` gives the page keys, and with the same guard, so that typing
 // a title in the editor never moves the cursor out from under it.
 
-/** Move the cursor `delta` rows. Shift keeps the anchor, so it grows a range. */
-function moveCursor(delta: number, extend: boolean) {
+/**
+ * How a press moves the selection along with the cursor.
+ *
+ * `cursor` is cmd/ctrl: the one way to walk a scattered pick without disturbing
+ * it, which is the whole reason the desktops have it.
+ */
+type CursorMove = 'replace' | 'extend' | 'cursor';
+
+function moveTo(index: number, move: CursorMove) {
   const rows = visibleRows.value;
   if (!rows.length) return;
+  const path = rows[Math.min(rows.length - 1, Math.max(0, index))].path_full;
+  if (move === 'cursor') currentPath.value = path;
+  else pickRow(path, move);
+}
 
+/** Move the cursor `delta` rows. */
+function moveCursor(delta: number, move: CursorMove) {
+  const rows = visibleRows.value;
+  if (!rows.length) return;
   const at = rows.findIndex(r => r.path_full === currentPath.value);
   // From nowhere, a press lands on the end it came from rather than being
   // ignored: pressing Down on a fresh screen should start at the top.
-  const next = at < 0
-      ? (delta > 0 ? 0 : rows.length - 1)
-      : Math.min(rows.length - 1, Math.max(0, at + delta));
-
-  currentPath.value = rows[next].path_full;
-  if (!extend || anchorPath.value === null) anchorPath.value = currentPath.value;
+  moveTo(at < 0 ? (delta > 0 ? 0 : rows.length - 1) : at + delta, move);
 }
 
-function moveCursorTo(index: number, extend: boolean) {
-  const rows = visibleRows.value;
-  if (!rows.length) return;
-  currentPath.value = rows[index].path_full;
-  if (!extend || anchorPath.value === null) anchorPath.value = currentPath.value;
+/** Space: add the cursor row to the pick, or take it out, as cmd-click does. */
+function toggleCursorRow() {
+  if (currentPath.value) pickRow(currentPath.value, 'toggle');
 }
 
-/** Left: shut this row, or leave it for its parent once it is already shut. */
+/**
+ * The rows the fold keys act on: everything picked, or the cursor row when
+ * nothing is.
+ *
+ * Fold is an operation like the rest of them, so it takes the whole pick --
+ * shutting ten chapters is one press, not ten. After a plain click or a plain
+ * arrow the pick is the cursor row alone, which is the single-row behaviour
+ * unchanged.
+ */
+function foldKeyTargets(): string[] {
+  if (selectedPaths.value.size) return [...selectedPaths.value];
+  return currentPath.value ? [currentPath.value] : [];
+}
+
+/** Left: shut the picked rows, or leave them for the parent once they are
+ *  already shut. */
 function collapseOrParent() {
+  if (applyFold(foldKeyTargets(), true)) return;
+  // Nothing left to shut. One row in hand steps out to its parent; a scatter
+  // would have to be thrown away to do the same, so it stays as it is.
+  if (selectedPaths.value.size > 1) return;
+  const row = currentRow.value;
+  if (row?.parent_path_full) pickRow(row.parent_path_full, 'replace');
+}
+
+/** Right: open the picked rows, or step into the cursor row once they are
+ *  already open. */
+function expandOrChild() {
+  if (applyFold(foldKeyTargets(), false)) return;
+  if (selectedPaths.value.size > 1) return;
   const row = currentRow.value;
   if (!row) return;
-  if (hasSubsections(row) && !collapsed.value.has(row.path_full)) {
-    toggleFold(row);
-    return;
-  }
-  if (row.parent_path_full) {
-    currentPath.value = row.parent_path_full;
-    anchorPath.value = row.parent_path_full;
-  }
-}
-
-/** Right: open this row, or step into it once it is already open. */
-function expandOrChild() {
-  const row = currentRow.value;
-  if (!row || !hasSubsections(row)) return;
-  if (collapsed.value.has(row.path_full)) {
-    toggleFold(row);
-    return;
-  }
   const child = firstChildOf(structure.rows.value, row.path_full);
-  if (child) {
-    currentPath.value = child.path_full;
-    anchorPath.value = child.path_full;
-  }
+  if (child) pickRow(child.path_full, 'replace');
 }
 
 // ── Tab: table navigation, or the properties ─────────────────────────
@@ -555,8 +595,15 @@ function toggleKeyboardHome(target: EventTarget | null): boolean {
 }
 
 function onKeyDown(event: KeyboardEvent) {
-  // Ctrl/Cmd/Alt belong to the browser and the window manager.
-  if (event.ctrlKey || event.metaKey || event.altKey) return;
+  // Alt belongs to the window manager, and so does cmd/ctrl except on the two
+  // presses the desktops give it here: walking the cursor through a scattered
+  // pick, and Space to toggle a row into one.
+  if (event.altKey) return;
+  const held = event.ctrlKey || event.metaKey;
+  if (held && !['ArrowUp', 'ArrowDown', ' ', 'Spacebar'].includes(event.key)) return;
+
+  // Shift wins over cmd when both are down, as it does in a file list.
+  const move: CursorMove = event.shiftKey ? 'extend' : held ? 'cursor' : 'replace';
 
   // Tab is read before the typing guard, because half of its job is to get the
   // keyboard back *out* of a field.
@@ -575,27 +622,33 @@ function onKeyDown(event: KeyboardEvent) {
   switch (event.key) {
     case 'ArrowDown':
       event.preventDefault();
-      moveCursor(1, event.shiftKey);
+      moveCursor(1, move);
       return;
     case 'ArrowUp':
       event.preventDefault();
-      moveCursor(-1, event.shiftKey);
+      moveCursor(-1, move);
       return;
     case 'PageDown':
       event.preventDefault();
-      moveCursor(10, event.shiftKey);
+      moveCursor(10, move);
       return;
     case 'PageUp':
       event.preventDefault();
-      moveCursor(-10, event.shiftKey);
+      moveCursor(-10, move);
       return;
     case 'Home':
       event.preventDefault();
-      moveCursorTo(0, event.shiftKey);
+      moveTo(0, move);
       return;
     case 'End':
       event.preventDefault();
-      moveCursorTo(visibleRows.value.length - 1, event.shiftKey);
+      moveTo(visibleRows.value.length - 1, move);
+      return;
+    case ' ':
+    case 'Spacebar':
+      // Would scroll the pane otherwise, and the pick is the point here.
+      event.preventDefault();
+      toggleCursorRow();
       return;
     case 'ArrowLeft':
       event.preventDefault();
@@ -612,7 +665,7 @@ function onKeyDown(event: KeyboardEvent) {
 // at sections that no longer exist under those names. Drop whatever went.
 watch(() => structure.rows.value, (rows) => {
   const live = new Set(rows.map(r => r.path_full));
-  if (anchorPath.value && !live.has(anchorPath.value)) anchorPath.value = null;
+  selection.value = pruneSelection(selection.value, live);
   if (currentPath.value && !live.has(currentPath.value)) currentPath.value = null;
   // A fold left pointing at a path that went would be invisible and permanent:
   // there is no row left to click to undo it.
@@ -653,7 +706,9 @@ const canChangeFlows = computed(() =>
 );
 
 async function applyFlows(remove: boolean) {
-  const sections = [...selectedPaths.value];
+  // In book order, not the order they were clicked in: the server reports back
+  // per section, and a report that runs down the book is the one that reads.
+  const sections = selectedSections.value;
   const flowNames = [...chosenFlows.value];
 
   // Removing a track that still holds sections takes them with it and there is
@@ -724,7 +779,7 @@ async function organisePicked(preview: boolean) {
 }
 
 async function deletePicked() {
-  const sections = [...selectedPaths.value];
+  const sections = selectedSections.value;
   if (!sections.length) return;
 
   // Deleting a section takes its whole subtree and there is no undo, so the

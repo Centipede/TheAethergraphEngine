@@ -90,8 +90,9 @@ const props = defineProps<{
    * keyboard and the selection ranges walk the same list.
    */
   rows: SectionRow[];
-  /** Every section in the current selection, by `path_full`. */
-  selected: Set<string>;
+  /** Every section in the current selection, by `path_full`. Read only: the
+   *  workspace owns the picking, the table only draws it. */
+  selected: ReadonlySet<string>;
   /** The one whose properties the editor is showing. */
   currentPath: string | null;
   /** The folded parents, by `path_full`, for the twisties. */
