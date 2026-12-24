@@ -51,7 +51,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/projects/{machine_name}",                                              get(handlers_api::get_project_metadata).put(handlers_api::put_project_metadata))
         .route("/projects/{machine_name}/structure",                                    get(handlers_api::get_project_structure).put(handlers_api::put_project_structure))
         .route("/projects/{machine_name}/structure/view",                               get(handlers_api::get_project_structure_view))
-        .route("/projects/{machine_name}/structure/section",                            post(handlers_api::post_structure_section))
+        .route("/projects/{machine_name}/structure/section",                            post(handlers_api::post_structure_section_properties))
         .route("/projects/{machine_name}/structure/sections",                           post(handlers_api::post_structure_sections).delete(handlers_api::delete_structure_sections))
         .route("/projects/{machine_name}/structure/organise",                           post(handlers_api::post_structure_organise))
         .route("/projects/{machine_name}/structure/flows",                              post(handlers_api::post_structure_flows))

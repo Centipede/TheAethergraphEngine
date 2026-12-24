@@ -2,7 +2,7 @@ use crate::routes::projects::forms::{
     CreateProject, IngestQuery, RemoveRequest, ScanConflict, ScanPageResult, ScanRequest,
     SettingsUpdate, AutoAssistRequest, AutoBridgeRequest, OcrLocalAvailability,
     ScanJobStatus, JobState, AgentFocusResponse, SyncHeadlinesRequest,
-    SetSectionRequest, FlowsRequest, NumberingRequest, AddSectionsRequest, DeleteSectionsRequest,
+    SectionPropertiesRequest, FlowsRequest, NumberingRequest, AddSectionsRequest, DeleteSectionsRequest,
     OrganiseSectionsRequest,
 };
 use crate::routes::projects::models::{IMPORT_ORDER_GAP, Page, PageDb, Project, StructureDb};
@@ -910,23 +910,31 @@ pub async fn put_project_structure(
     }
 }
 
-/// Write one section's properties, and switch how its children are organised.
+/// Write the picked sections' properties, and switch how their children are
+/// organised.
 ///
 /// Through `structure_edit`, which is also what the agent's
 /// `set_section_properties` calls: the Codex's editor and the MCP tool have to
 /// mean the same thing by a rename, or a book worked on from both sides ends up
 /// with two conventions in it. `reassign` is the same opt-in here as there --
-/// the editor sends it when the operator is deliberately replacing a value they
-/// can see on screen.
-pub async fn post_structure_section(
+/// the editor sends it for each field the operator deliberately typed into,
+/// which over a pick of thirty sections is the only way a value they can all
+/// see gets replaced at all.
+///
+/// The whole pick in one request, as the flows operation takes one: the tree is
+/// validated before it is written, so a pick where one shared `path_id` would
+/// collide between siblings is refused entire rather than applied to the rows
+/// that happened to come first.
+pub async fn post_structure_section_properties(
     State(state): State<AppState>,
     Path(machine_name): Path<String>,
-    Json(req): Json<SetSectionRequest>,
+    Json(req): Json<SectionPropertiesRequest>,
 ) -> impl IntoResponse {
     structure_operation(&state, &machine_name, |db, project| {
-        let mut report = structure_edit::set_properties(
+        structure_edit::change_properties(
             db,
-            &req.path_full,
+            project,
+            &req.sections,
             &structure_edit::SectionProperties {
                 path_id: req.path_id.clone(),
                 number_code: req.number_code.clone(),
@@ -934,26 +942,9 @@ pub async fn post_structure_section(
                 pure_title: req.pure_title.clone(),
                 title_prefix: req.title_prefix.clone(),
             },
+            req.subsection_type,
             req.reassign,
-        )?;
-
-        if let Some(subsection_type) = req.subsection_type {
-            // Against the path the rename may have just moved: a path_id change
-            // makes the path_full in this very request stale.
-            let path_full = match (&req.path_id, req.reassign) {
-                (Some(new_id), true) => match req.path_full.rsplit_once('.') {
-                    Some((prefix, _)) => format!("{prefix}.{new_id}"),
-                    None => new_id.clone(),
-                },
-                _ => req.path_full.clone(),
-            };
-            let switched =
-                structure_edit::set_subsection_type(db, project, &path_full, subsection_type)?;
-            report.changed.extend(switched.changed);
-            report.skipped.extend(switched.skipped);
-        }
-
-        Ok(report)
+        )
     })
     .await
 }

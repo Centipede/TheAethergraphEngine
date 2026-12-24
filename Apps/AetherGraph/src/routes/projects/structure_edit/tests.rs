@@ -3,7 +3,7 @@ use crate::hocr_parser::FlowSchema;
 use crate::routes::projects::models::{CodeStyle, Headline, LevelScheme};
 use crate::routes::projects::structure_fixtures::*;
 use crate::routes::projects::structure_paths::walk;
-use crate::routes::projects::structure_validate::validate;
+use crate::routes::projects::structure_validate::{ProblemKind, may_save, validate};
 
 /// A project whose vocabulary is `main` (the default) and `infoboxes`.
 fn project_with_flows() -> Project {
@@ -977,11 +977,29 @@ fn a_default_flow_is_not_deleted_through_the_delete_button() {
 
 // ── PROPERTIES ───────────────────────────────────────────────────────
 
+/// `change_properties` over a single section, which is what most of these ask
+/// about. The batch has tests of its own below.
+fn change_one_section(
+    db: &mut StructureDb,
+    path_full: &str,
+    props: &SectionProperties,
+    reassign: bool,
+) -> Result<EditReport, String> {
+    change_properties(
+        db,
+        &project(),
+        &[path_full.to_string()],
+        props,
+        None,
+        reassign,
+    )
+}
+
 #[test]
 fn properties_are_written_where_they_are_unset_and_skipped_where_they_are_not() {
     let mut tree = chapter();
 
-    let report = set_properties(
+    let report = change_one_section(
         &mut tree,
         "ch4.sec1",
         &SectionProperties {
@@ -1001,7 +1019,7 @@ fn properties_are_written_where_they_are_unset_and_skipped_where_they_are_not() 
 
     // Opted into, the set value is replaced and the change is reported both
     // ways round, so the old value is still on the record.
-    let report = set_properties(
+    let report = change_one_section(
         &mut tree,
         "ch4.sec1",
         &SectionProperties {
@@ -1025,7 +1043,7 @@ fn properties_are_written_where_they_are_unset_and_skipped_where_they_are_not() 
 fn a_path_id_rename_needs_reassign_and_says_what_it_moves() {
     let mut tree = chapter();
 
-    let report = set_properties(
+    let report = change_one_section(
         &mut tree,
         "ch4.sec1",
         &SectionProperties {
@@ -1038,7 +1056,7 @@ fn a_path_id_rename_needs_reassign_and_says_what_it_moves() {
     assert!(report.changed.is_empty());
     assert!(structure_paths::find(&tree, "ch4.sec1").is_some());
 
-    let report = set_properties(
+    let report = change_one_section(
         &mut tree,
         "ch4.sec1",
         &SectionProperties {
@@ -1056,10 +1074,105 @@ fn a_path_id_rename_needs_reassign_and_says_what_it_moves() {
 fn an_unknown_path_is_an_error_rather_than_a_silent_no_op() {
     let mut tree = chapter();
     assert!(
-        set_properties(&mut tree, "ch9", &SectionProperties::default(), false)
+        change_one_section(&mut tree, "ch9", &SectionProperties::default(), false)
             .unwrap_err()
             .contains("ch9")
     );
+}
+
+/// The case the properties pane's multiple selection exists for: the same
+/// machine name under each of several chapters. Nothing about it is a
+/// collision -- `path_id` is unique among siblings, and these are not siblings.
+#[test]
+fn one_path_id_over_a_pick_in_different_parents_is_the_ordinary_case() {
+    let project = project();
+    let mut tree = db(vec![
+        with_sections(
+            sec("ch1", SectionKind::Chapter, Some("1")),
+            vec![sec("endnotes", SectionKind::Section, Some("9"))],
+        ),
+        with_sections(
+            sec("ch2", SectionKind::Chapter, Some("2")),
+            vec![sec("back", SectionKind::Section, Some("9"))],
+        ),
+    ]);
+
+    change_properties(
+        &mut tree,
+        &project,
+        &["ch1.endnotes".to_string(), "ch2.back".to_string()],
+        &SectionProperties {
+            path_id: Some("notes".to_string()),
+            ..Default::default()
+        },
+        None,
+        true,
+    )
+    .unwrap();
+
+    assert!(structure_paths::find(&tree, "ch1.notes").is_some());
+    assert!(structure_paths::find(&tree, "ch2.notes").is_some());
+    assert_eq!(validate(&tree, &project), vec![]);
+}
+
+/// A pick holding a section and one of its own descendants. Renaming the parent
+/// moves the child's address, so the child is written first -- shallowest-first
+/// would send the batch looking for a path that no longer names anything.
+#[test]
+fn a_pick_holding_a_parent_and_its_child_is_written_deepest_first() {
+    let project = project();
+    let mut tree = chapter();
+
+    let report = change_properties(
+        &mut tree,
+        &project,
+        &["ch4".to_string(), "ch4.sec1".to_string()],
+        &SectionProperties {
+            title: Some("Appendix".to_string()),
+            path_id: Some("app".to_string()),
+            ..Default::default()
+        },
+        None,
+        true,
+    )
+    .unwrap();
+
+    assert!(structure_paths::find(&tree, "app.app").is_some(), "{:?}", report.changed);
+    assert!(structure_paths::find(&tree, "app.sec2").is_some(), "the untouched sibling");
+    assert_eq!(
+        structure_paths::find(&tree, "app").unwrap().title,
+        "Appendix"
+    );
+}
+
+/// The pick that cannot be served: one `path_id` across two actual siblings.
+/// The operation itself writes it -- validating is the caller's job, and the
+/// caller works on a clone -- so what this pins is that the tree it produces is
+/// refused, which is how the request comes to change nothing at all.
+#[test]
+fn one_path_id_over_a_pick_of_siblings_leaves_a_tree_that_cannot_be_saved() {
+    let project = project();
+    let mut tree = chapter();
+
+    change_properties(
+        &mut tree,
+        &project,
+        &["ch4.sec1".to_string(), "ch4.sec2".to_string()],
+        &SectionProperties {
+            path_id: Some("notes".to_string()),
+            ..Default::default()
+        },
+        None,
+        true,
+    )
+    .unwrap();
+
+    let problems = validate(&tree, &project);
+    assert!(
+        problems.iter().any(|p| p.kind == ProblemKind::DuplicateSiblingPathId),
+        "{problems:?}"
+    );
+    assert!(!may_save(&problems));
 }
 
 // ── NUMBERING ────────────────────────────────────────────────────────

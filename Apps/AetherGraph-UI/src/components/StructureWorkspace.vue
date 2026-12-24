@@ -69,10 +69,10 @@
            element, which this div contains. -->
       <div ref="editorPaneRef" class="section-editor-host">
         <SectionEditor
-            :row="currentRow"
-            :problems="currentProblems"
+            :rows="editedRows"
+            :problems="editedProblems"
             :saving="structure.loading.value"
-            @save="saveSection"
+            @save="saveSections"
         />
       </div>
     </template>
@@ -464,8 +464,25 @@ const currentRow = computed<SectionRow | null>(
     () => structure.rows.value.find(r => r.path_full === currentPath.value) ?? null,
 );
 
-const currentProblems = computed(
-    () => currentPath.value ? structure.problemsFor.value.get(currentPath.value) ?? [] : [],
+/**
+ * What the properties pane edits: the pick itself, in book order.
+ *
+ * The pick and not the cursor, so a ⌘-click that drops the cursor's row drops
+ * it from the pane too -- the row is no longer picked, and the pane says what a
+ * Save would write. The cursor stands in only when nothing is picked at all,
+ * which is how the pane has something to show before the first click.
+ */
+const editedRows = computed<SectionRow[]>(() => {
+  const picked = selectedPaths.value;
+  if (picked.size) return structure.rows.value.filter(r => picked.has(r.path_full));
+  return currentRow.value ? [currentRow.value] : [];
+});
+
+/** Every problem on every row the pane is editing, in the pick's own order. */
+const editedProblems = computed(
+    () => editedRows.value.flatMap(
+        row => structure.problemsFor.value.get(row.path_full) ?? [],
+    ),
 );
 
 const selectionSummary = computed(() => {
@@ -804,9 +821,17 @@ async function applyNumbering() {
   });
 }
 
-async function saveSection(patch: Record<string, unknown>) {
-  if (!currentPath.value) return;
-  await structure.setSection({ path_full: currentPath.value, ...patch } as never);
+/**
+ * Write the pane's typed-in fields to every row it is editing.
+ *
+ * One request for the whole pick: the tree is validated before it is written,
+ * so a shared `path_id` that would collide between siblings is refused entire
+ * rather than landing on the rows that came first in the list.
+ */
+async function saveSections(patch: Record<string, unknown>) {
+  const sections = editedRows.value.map(row => row.path_full);
+  if (!sections.length) return;
+  await structure.changeSections({ sections, ...patch } as never);
 }
 
 // ── Loading ──────────────────────────────────────────────────────────

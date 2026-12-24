@@ -48,7 +48,7 @@ impl EditReport {
 
 /// SectionProperties contain details used to update editable fields of a StructureDb Section.
 ///
-/// The properties `set_properties` can write. `None` means "say nothing about
+/// The properties `change_properties` can write. `None` means "say nothing about
 /// this field", which is different from clearing it -- clearing is not offered,
 /// since every one of these is either required or an optional override whose
 /// absence is expressed by never having set it.
@@ -61,12 +61,66 @@ pub struct SectionProperties {
     pub title_prefix: Option<String>,
 }
 
-/// Write properties onto one section, named by `path_full`.
+/// Write the same properties onto every named section, and optionally change
+/// how their children are organised.
+///
+/// One section or a whole pick. The Codex's properties pane edits whatever its
+/// table has selected, which is often a run of subsections that all want the
+/// same `path_id` -- `ch1.notes`, `ch2.notes`, `ch3.notes` -- so the batch is
+/// the operation rather than a loop in the handler. The caller validates the
+/// tree before writing it, which is what lets a pick that would collide be
+/// refused whole instead of half-applied.
+///
+/// The sections are written deepest first. Renaming `path_id`, and switching a
+/// parent to flows, both move the `path_full` of everything underneath, so a
+/// pick holding a section and one of its own descendants would otherwise go
+/// looking for the descendant at an address the parent had just invalidated.
 ///
 /// Renaming `path_id` moves the section's whole machine address, and every
 /// descendant's with it. The coded paths are untouched, which is the point of
 /// keeping the two apart.
-pub fn set_properties(
+pub fn change_properties(
+    db: &mut StructureDb,
+    project: &Project,
+    sections: &[String],
+    props: &SectionProperties,
+    subsection_type: Option<SubsectionType>,
+    reassign: bool,
+) -> Result<EditReport, String> {
+    let mut order: Vec<&String> = sections.iter().collect();
+    order.sort_by_key(|path_full| std::cmp::Reverse(path_full.matches('.').count()));
+
+    let mut report = EditReport::default();
+    for path_full in order {
+        let written = change_one(db, path_full, props, reassign)?;
+        report.changed.extend(written.changed);
+        report.skipped.extend(written.skipped);
+
+        let Some(subsection_type) = subsection_type else { continue };
+        // Against the path the rename may have just moved: a path_id change
+        // makes the path_full this very call named the section by stale.
+        let moved = match (&props.path_id, reassign) {
+            (Some(new_id), true) => replace_last_segment(path_full, new_id),
+            _ => path_full.clone(),
+        };
+        let switched = set_subsection_type(db, project, &moved, subsection_type)?;
+        report.changed.extend(switched.changed);
+        report.skipped.extend(switched.skipped);
+    }
+
+    Ok(report)
+}
+
+/// A `path_full` with its last segment replaced: where a renamed section now sits.
+fn replace_last_segment(path_full: &str, path_id: &str) -> String {
+    match path_full.rsplit_once('.') {
+        Some((prefix, _)) => format!("{prefix}.{path_id}"),
+        None => path_id.to_string(),
+    }
+}
+
+/// Write properties onto one section, named by `path_full`.
+fn change_one(
     db: &mut StructureDb,
     path_full: &str,
     props: &SectionProperties,

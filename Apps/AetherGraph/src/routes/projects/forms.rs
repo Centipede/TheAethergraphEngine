@@ -405,17 +405,19 @@ pub struct PdfImportConflict {
 // through `structure_edit`, the same functions the MCP tools call, so that the
 // screen and the agent cannot drift into two conventions for the same job.
 
-/// One section's properties, and optionally a change to how its children are
-/// organised.
+/// Properties for a set of sections, and optionally a change to how their
+/// children are organised.
 ///
 /// A field left out is not touched; a field already set is left alone and
 /// reported unless `reassign` says otherwise. There is no way to clear a field
 /// here, because every one of these is either required or an optional override
 /// whose absence is expressed by never having set it.
 #[derive(Deserialize, Serialize)]
-pub struct SetSectionRequest {
-    /// Which section, by `path_full`.
-    pub path_full: String,
+pub struct SectionPropertiesRequest {
+    /// The sections to write, by `path_full`. The properties pane edits the
+    /// table's whole pick, and the same names across different parents --
+    /// `ch1.notes`, `ch2.notes` -- are the ordinary case rather than a mistake.
+    pub sections: Vec<String>,
     #[serde(default)]
     pub path_id: Option<String>,
     #[serde(default)]

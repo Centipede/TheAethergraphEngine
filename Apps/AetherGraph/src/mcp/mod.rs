@@ -2896,9 +2896,14 @@ impl AetherGraphMcp {
             }
         };
 
-        let mut report = structure_edit::set_properties(
+        // One section here, where the Codex's pane sends its whole pick: the
+        // batch, the deepest-first order and the stale-path handling a rename
+        // forces all live in `change_properties`, so this tool and that screen
+        // cannot drift apart over what a rename does.
+        let report = structure_edit::change_properties(
             &mut db,
-            &args.path_full,
+            &project,
+            std::slice::from_ref(&args.path_full),
             &structure_edit::SectionProperties {
                 path_id: args.path_id.clone(),
                 number_code: args.number_code.clone(),
@@ -2906,24 +2911,10 @@ impl AetherGraphMcp {
                 pure_title: args.pure_title.clone(),
                 title_prefix: args.title_prefix.clone(),
             },
+            subsection_type,
             args.reassign,
         )
         .map_err(|e| McpError::invalid_params(e, None))?;
-
-        if let Some(subsection_type) = subsection_type {
-            // After the property write, and against the path the rename may
-            // have moved: a path_id change makes the old path_full stale within
-            // this very call.
-            let path_full = match (&args.path_id, args.reassign) {
-                (Some(new_id), true) => replace_last_segment(&args.path_full, new_id),
-                _ => args.path_full.clone(),
-            };
-            let switched =
-                structure_edit::set_subsection_type(&mut db, &project, &path_full, subsection_type)
-                    .map_err(|e| McpError::invalid_params(e, None))?;
-            report.changed.extend(switched.changed);
-            report.skipped.extend(switched.skipped);
-        }
 
         self.save_structure(&args.machine_name, db, &project, report)
     }
@@ -3032,15 +3023,6 @@ impl AetherGraphMcp {
         .map_err(|e| McpError::invalid_params(e, None))?;
 
         self.save_structure(&args.machine_name, db, &project, report)
-    }
-}
-
-/// Swap the last segment of a `path_full`, for a section whose `path_id` has
-/// just been renamed inside the same call.
-fn replace_last_segment(path_full: &str, path_id: &str) -> String {
-    match path_full.rsplit_once('.') {
-        Some((prefix, _)) => format!("{prefix}.{path_id}"),
-        None => path_id.to_string(),
     }
 }
 

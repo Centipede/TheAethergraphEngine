@@ -108,15 +108,20 @@ export function useStructureView(machineName: () => string) {
     const load = () => request('/structure/view');
 
     /**
-     * Write one section's properties.
+     * Write the same properties to every named section.
+     *
+     * The pane edits the table's whole pick, so this takes a list as the flows
+     * operation does, and for the same reason: the tree is written once, and a
+     * pick whose shared `path_id` would collide between siblings is refused
+     * entire rather than applied to the rows that came first.
      *
      * `reassign` is what lets a value already on screen be replaced. The editor
-     * sends it for a field the operator has deliberately retyped, and leaves it
-     * off for a sweep: the same opt-in the agent's tools are held to, for the
+     * sends it for a field the operator has deliberately typed into, and leaves
+     * it off for a sweep: the same opt-in the agent's tools are held to, for the
      * same reason.
      */
-    const setSection = (body: {
-        path_full: string;
+    const changeSections = (body: {
+        sections: string[];
         path_id?: string;
         number_code?: string;
         title?: string;
@@ -203,7 +208,7 @@ export function useStructureView(machineName: () => string) {
         lastReport,
         lastWasPreview,
         load,
-        setSection,
+        changeSections,
         addSections,
         organise,
         deleteSections,
