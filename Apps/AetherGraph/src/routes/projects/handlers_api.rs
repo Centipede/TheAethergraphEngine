@@ -914,7 +914,7 @@ pub async fn put_project_structure(
 /// organised.
 ///
 /// Through `structure_edit`, which is also what the agent's
-/// `set_section_properties` calls: the Codex's editor and the MCP tool have to
+/// `change_section_properties` calls: the Codex's editor and the MCP tool have to
 /// mean the same thing by a rename, or a book worked on from both sides ends up
 /// with two conventions in it. `reassign` is the same opt-in here as there --
 /// the editor sends it for each field the operator deliberately typed into,

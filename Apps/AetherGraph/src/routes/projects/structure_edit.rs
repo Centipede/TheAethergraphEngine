@@ -16,7 +16,7 @@
 //! gates the overwrite behind `reassign`, and reports what it skipped along
 //! with the value it kept.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::routes::projects::models::{
     Project, Section, SectionHeadline, SectionKind, StructureDb, SubsectionType,
@@ -48,10 +48,10 @@ impl EditReport {
 
 /// SectionProperties contain details used to update editable fields of a StructureDb Section.
 ///
-/// The properties `change_properties` can write. `None` means "say nothing about
-/// this field", which is different from clearing it -- clearing is not offered,
-/// since every one of these is either required or an optional override whose
-/// absence is expressed by never having set it.
+/// The properties [`change_many`] can write, and what a [`SectionEdit`] carries.
+/// `None` means "say nothing about this field", which is different from clearing
+/// it -- clearing is not offered, since every one of these is either required or
+/// an optional override whose absence is expressed by never having set it.
 #[derive(Debug, Default, Clone)]
 pub struct SectionProperties {
     pub path_id: Option<String>,
@@ -61,24 +61,94 @@ pub struct SectionProperties {
     pub title_prefix: Option<String>,
 }
 
-/// Write the same properties onto every named section, and optionally change
-/// how their children are organised.
+/// SectionEdit names one section and the properties to write onto it.
 ///
-/// One section or a whole pick. The Codex's properties pane edits whatever its
-/// table has selected, which is often a run of subsections that all want the
-/// same `path_id` -- `ch1.notes`, `ch2.notes`, `ch3.notes` -- so the batch is
-/// the operation rather than a loop in the handler. The caller validates the
-/// tree before writing it, which is what lets a pick that would collide be
-/// refused whole instead of half-applied.
+/// One entry per section, each carrying its own values: the shape the agent
+/// edits a book in, where the Codex's pane carries one set of values for a whole
+/// pick. Both reach the tree through [`change_many`].
+#[derive(Debug, Default, Clone)]
+pub struct SectionEdit {
+    /// Which section, by its machine path.
+    pub path_full: String,
+    /// What to write onto it. `None` fields say nothing about their field.
+    pub props: SectionProperties,
+    /// How its children are organised, if that is to change too.
+    pub subsection_type: Option<SubsectionType>,
+}
+
+/// Write each edit onto the section it names, and optionally change how that
+/// section's children are organised.
 ///
-/// The sections are written deepest first. Renaming `path_id`, and switching a
+/// The batch is the operation rather than a loop in the caller, because the
+/// order and the addressing are not a caller's business to get right. The
+/// sections are written deepest first: renaming a `path_id`, and switching a
 /// parent to flows, both move the `path_full` of everything underneath, so a
-/// pick holding a section and one of its own descendants would otherwise go
+/// batch holding a section and one of its own descendants would otherwise go
 /// looking for the descendant at an address the parent had just invalidated.
+///
+/// Every path is resolved against the tree as it stood before the call, and a
+/// path the tree does not hold, or one named twice, refuses the whole batch
+/// before anything is written. An entry therefore cannot address a section by
+/// an address another entry in the same call creates: that is a second call.
 ///
 /// Renaming `path_id` moves the section's whole machine address, and every
 /// descendant's with it. The coded paths are untouched, which is the point of
 /// keeping the two apart.
+///
+/// The caller validates the tree before writing it, which is what lets a batch
+/// whose `path_id`s would collide between siblings be refused entire instead of
+/// half-applied.
+pub fn change_many(
+    db: &mut StructureDb,
+    project: &Project,
+    edits: &[SectionEdit],
+    reassign: bool,
+) -> Result<EditReport, String> {
+    let mut seen: HashSet<&str> = HashSet::new();
+    for edit in edits {
+        if !seen.insert(edit.path_full.as_str()) {
+            return Err(format!(
+                "'{}' is named twice. One entry per section: put everything that section \
+                 is to get into the one entry.",
+                edit.path_full
+            ));
+        }
+        if structure_paths::find(db, &edit.path_full).is_none() {
+            return Err(format!("No section at '{}'.", edit.path_full));
+        }
+    }
+
+    let mut order: Vec<&SectionEdit> = edits.iter().collect();
+    order.sort_by_key(|edit| std::cmp::Reverse(edit.path_full.matches('.').count()));
+
+    let mut report = EditReport::default();
+    for edit in order {
+        let written = change_one(db, &edit.path_full, &edit.props, reassign)?;
+        report.changed.extend(written.changed);
+        report.skipped.extend(written.skipped);
+
+        let Some(subsection_type) = edit.subsection_type else { continue };
+        // Against the path the rename may have just moved: a path_id change
+        // makes the path_full this very entry named the section by stale.
+        let moved = match (&edit.props.path_id, reassign) {
+            (Some(new_id), true) => replace_last_segment(&edit.path_full, new_id),
+            _ => edit.path_full.clone(),
+        };
+        let switched = set_subsection_type(db, project, &moved, subsection_type)?;
+        report.changed.extend(switched.changed);
+        report.skipped.extend(switched.skipped);
+    }
+
+    Ok(report)
+}
+
+/// Write the same properties onto every named section.
+///
+/// The Codex's properties pane edits whatever its table has picked, which is
+/// often a run of subsections that all want the same `path_id` -- `ch1.notes`,
+/// `ch2.notes`, `ch3.notes` -- so one set of values fans out over the pick.
+/// [`change_many`] does the work; this is the shape the screen and its REST
+/// endpoint speak in.
 pub fn change_properties(
     db: &mut StructureDb,
     project: &Project,
@@ -87,28 +157,16 @@ pub fn change_properties(
     subsection_type: Option<SubsectionType>,
     reassign: bool,
 ) -> Result<EditReport, String> {
-    let mut order: Vec<&String> = sections.iter().collect();
-    order.sort_by_key(|path_full| std::cmp::Reverse(path_full.matches('.').count()));
+    let edits: Vec<SectionEdit> = sections
+        .iter()
+        .map(|path_full| SectionEdit {
+            path_full: path_full.clone(),
+            props: props.clone(),
+            subsection_type,
+        })
+        .collect();
 
-    let mut report = EditReport::default();
-    for path_full in order {
-        let written = change_one(db, path_full, props, reassign)?;
-        report.changed.extend(written.changed);
-        report.skipped.extend(written.skipped);
-
-        let Some(subsection_type) = subsection_type else { continue };
-        // Against the path the rename may have just moved: a path_id change
-        // makes the path_full this very call named the section by stale.
-        let moved = match (&props.path_id, reassign) {
-            (Some(new_id), true) => replace_last_segment(path_full, new_id),
-            _ => path_full.clone(),
-        };
-        let switched = set_subsection_type(db, project, &moved, subsection_type)?;
-        report.changed.extend(switched.changed);
-        report.skipped.extend(switched.skipped);
-    }
-
-    Ok(report)
+    change_many(db, project, &edits, reassign)
 }
 
 /// A `path_full` with its last segment replaced: where a renamed section now sits.

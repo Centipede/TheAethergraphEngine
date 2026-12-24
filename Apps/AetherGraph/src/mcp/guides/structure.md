@@ -13,6 +13,25 @@ Two addresses, and the difference matters:
 
 Tell the user the coded path; pass `path_full` to tools.
 
+## Names and codes, a list at a time
+
+`change_section_properties` takes a list, one entry per section, each entry carrying its
+own values. Work the titles out first -- read the pages, settle the wording with the user --
+and then write the lot in one call rather than one call per chapter: the book is written
+once, and a problem in the batch is reported against the whole of it.
+
+Every `path_full` is read against the book as it stood before the call. A section named
+twice, or an address the book does not hold, refuses the whole call and writes nothing, so
+an entry cannot address a section by an address another entry in the same call creates --
+renaming `ch4.sec1` to `ch4.intro` and then titling `ch4.intro` is two calls.
+
+`reassign` is one flag for the whole call. Where some sections are to be overwritten and
+others must keep what they have, that is two calls, not one with the flag on.
+
+The report names every field it wrote and every one it left alone, so a call over forty
+sections comes back long. That is a reason to size the batch to what you can read back to
+the user, not a reason to split a settled list into forty calls.
+
 ## Codes
 
 `number_sections` sweeps one level, rendering each section's position in that level's own

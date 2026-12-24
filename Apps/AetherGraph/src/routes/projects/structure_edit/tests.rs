@@ -1175,6 +1175,213 @@ fn one_path_id_over_a_pick_of_siblings_leaves_a_tree_that_cannot_be_saved() {
     assert!(!may_save(&problems));
 }
 
+/// What the agent's tool sends: a list where every entry carries its own
+/// values. One book, one write, forty different titles.
+#[test]
+fn a_batch_writes_each_section_its_own_values() {
+    let project = project();
+    let mut tree = chapter();
+
+    let report = change_many(
+        &mut tree,
+        &project,
+        &[
+            SectionEdit {
+                path_full: "ch4.sec1".to_string(),
+                props: SectionProperties {
+                    pure_title: Some("The Steppe".to_string()),
+                    ..Default::default()
+                },
+                subsection_type: None,
+            },
+            SectionEdit {
+                path_full: "ch4.sec2".to_string(),
+                props: SectionProperties {
+                    pure_title: Some("The Siege".to_string()),
+                    ..Default::default()
+                },
+                subsection_type: None,
+            },
+        ],
+        false,
+    )
+    .unwrap();
+
+    assert_eq!(
+        structure_paths::find(&tree, "ch4.sec1")
+            .unwrap()
+            .pure_title
+            .as_deref(),
+        Some("The Steppe")
+    );
+    assert_eq!(
+        structure_paths::find(&tree, "ch4.sec2")
+            .unwrap()
+            .pure_title
+            .as_deref(),
+        Some("The Siege")
+    );
+    assert_eq!(report.changed.len(), 2);
+    assert_eq!(validate(&tree, &project), vec![]);
+}
+
+/// A batch holding a section and one of its own descendants, each with its own
+/// values. The child is written first, against the address it still has.
+#[test]
+fn a_batch_holding_a_parent_and_its_child_is_written_deepest_first() {
+    let project = project();
+    let mut tree = chapter();
+
+    change_many(
+        &mut tree,
+        &project,
+        &[
+            SectionEdit {
+                path_full: "ch4".to_string(),
+                props: SectionProperties {
+                    path_id: Some("app".to_string()),
+                    title: Some("Appendix".to_string()),
+                    ..Default::default()
+                },
+                subsection_type: None,
+            },
+            SectionEdit {
+                path_full: "ch4.sec1".to_string(),
+                props: SectionProperties {
+                    title: Some("Sources".to_string()),
+                    ..Default::default()
+                },
+                subsection_type: None,
+            },
+        ],
+        true,
+    )
+    .unwrap();
+
+    assert_eq!(structure_paths::find(&tree, "app").unwrap().title, "Appendix");
+    assert_eq!(
+        structure_paths::find(&tree, "app.sec1").unwrap().title,
+        "Sources"
+    );
+}
+
+/// Two entries for one section: a request with no single answer -- which of the
+/// two titles did they mean? -- so it is refused before anything is written.
+#[test]
+fn a_section_named_twice_refuses_the_whole_batch() {
+    let project = project();
+    let mut tree = chapter();
+
+    let error = change_many(
+        &mut tree,
+        &project,
+        &[
+            SectionEdit {
+                path_full: "ch4.sec1".to_string(),
+                props: SectionProperties {
+                    title: Some("One".to_string()),
+                    ..Default::default()
+                },
+                subsection_type: None,
+            },
+            SectionEdit {
+                path_full: "ch4.sec1".to_string(),
+                props: SectionProperties {
+                    title: Some("Two".to_string()),
+                    ..Default::default()
+                },
+                subsection_type: None,
+            },
+        ],
+        true,
+    )
+    .unwrap_err();
+
+    assert!(error.contains("ch4.sec1"), "{error}");
+    assert!(error.contains("twice"), "{error}");
+    assert!(
+        structure_paths::find(&tree, "ch4.sec1")
+            .unwrap()
+            .title
+            .is_empty(),
+        "nothing was written"
+    );
+}
+
+/// One bad address and none of the batch lands, including the entries that came
+/// before it in the list: a half-applied rename is worse than a refusal.
+#[test]
+fn an_unknown_path_anywhere_in_a_batch_leaves_the_tree_untouched() {
+    let project = project();
+    let mut tree = chapter();
+
+    let error = change_many(
+        &mut tree,
+        &project,
+        &[
+            SectionEdit {
+                path_full: "ch4.sec1".to_string(),
+                props: SectionProperties {
+                    pure_title: Some("The Steppe".to_string()),
+                    ..Default::default()
+                },
+                subsection_type: None,
+            },
+            SectionEdit {
+                path_full: "ch9".to_string(),
+                props: SectionProperties::default(),
+                subsection_type: None,
+            },
+        ],
+        true,
+    )
+    .unwrap_err();
+
+    assert!(error.contains("ch9"), "{error}");
+    assert!(
+        structure_paths::find(&tree, "ch4.sec1")
+            .unwrap()
+            .pure_title
+            .is_none(),
+        "the entry before the bad one did not land either"
+    );
+}
+
+/// An entry cannot address a section by an address another entry in the same
+/// call creates: every path is read against the book as it stood.
+#[test]
+fn a_batch_cannot_address_a_section_by_an_address_it_is_about_to_create() {
+    let project = project();
+    let mut tree = chapter();
+
+    let error = change_many(
+        &mut tree,
+        &project,
+        &[
+            SectionEdit {
+                path_full: "ch4.sec1".to_string(),
+                props: SectionProperties {
+                    path_id: Some("intro".to_string()),
+                    ..Default::default()
+                },
+                subsection_type: None,
+            },
+            SectionEdit {
+                path_full: "ch4.intro".to_string(),
+                props: SectionProperties {
+                    title: Some("Opening".to_string()),
+                    ..Default::default()
+                },
+                subsection_type: None,
+            },
+        ],
+        true,
+    )
+    .unwrap_err();
+
+    assert!(error.contains("ch4.intro"), "{error}");
+}
+
 // ── NUMBERING ────────────────────────────────────────────────────────
 
 #[test]

@@ -5,7 +5,7 @@ use crate::hocr_parser::{
     HocrBbox, HocrBlock, HocrBlockKind, HocrCarea, HocrLine, HocrPage, HocrWord,
 };
 use crate::routes::projects::models::{
-    Author, CropEdges, EditorPalette, Hint, HintType, Page, PageDb, PixelRect, Project,
+    Author, CropEdges, EditorPalette, Hint, HintType, Page, PageDb, PixelRect, Project, Section,
     SectionKind,
 };
 use crate::routes::projects::storage;
@@ -4213,4 +4213,162 @@ async fn guide_refuses_an_unknown_topic_and_names_the_real_ones() {
 
     assert!(err.message.contains("merging"), "{}", err.message);
     assert!(err.message.contains("careas"), "{}", err.message);
+}
+
+// ── STRUCTURE ────────────────────────────────────────────────────────────────
+
+/// A section with a code and a machine name, and nothing else decided.
+///
+/// `Section` derives no `Default` -- a tree read off disk has to be read, not
+/// assumed -- so the structure tests spell one out here.
+fn section(path_id: &str, number_code: &str, subsections: Vec<Section>) -> Section {
+    Section {
+        path_id: path_id.to_string(),
+        kind: SectionKind::Chapter,
+        title: String::new(),
+        number_code: Some(number_code.to_string()),
+        pure_title: None,
+        title_prefix: None,
+        subsection_default_flow: None,
+        is_linked: false,
+        is_orphaned: false,
+        is_suggested: false,
+        headline: None,
+        subsection_type: super::SubsectionType::Sections,
+        subsections,
+    }
+}
+
+/// A scratch project holding two chapters and no pages, for the tools that edit
+/// the structure tree and nothing else.
+fn scratch_book(scratch: &Scratch, sections: Vec<Section>) -> crate::state::AppState {
+    let projects_dir = scratch.0.clone();
+    storage::write_project(&projects_dir, "book", &project("book", "A Book")).unwrap();
+
+    let path = projects_dir.join("book").join("sections").join("sectiondata.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    storage::save_structure_db_atomic(
+        &path,
+        &super::StructureDb {
+            sections,
+            headlines: vec![],
+        },
+    )
+    .unwrap();
+
+    crate::state::AppState::for_tests(projects_dir)
+}
+
+/// The tree as it stands on disk, flattened to `path_id` and title.
+fn titles_on_disk(state: &crate::state::AppState) -> Vec<(String, String)> {
+    let db = storage::try_load_structure_db(&state.project_structuredb_path("book")).unwrap();
+    db.sections
+        .iter()
+        .map(|s| (s.path_id.clone(), s.title.clone()))
+        .collect()
+}
+
+fn properties_args(
+    sections: Vec<super::structure::SectionPropertiesEdit>,
+    reassign: bool,
+) -> super::structure::ChangeSectionPropertiesArgs {
+    super::structure::ChangeSectionPropertiesArgs {
+        machine_name: "book".to_string(),
+        sections,
+        reassign,
+    }
+}
+
+/// One entry: a section and the title it is to get.
+fn titled(path_full: &str, title: &str) -> super::structure::SectionPropertiesEdit {
+    super::structure::SectionPropertiesEdit {
+        path_full: path_full.to_string(),
+        number_code: None,
+        title: Some(title.to_string()),
+        pure_title: None,
+        title_prefix: None,
+        path_id: None,
+        subsection_type: None,
+    }
+}
+
+/// The bulk case the tool exists for: several sections, each with its own
+/// values, written in one call.
+#[tokio::test]
+async fn changing_properties_writes_each_section_its_own_values() {
+    let scratch = Scratch::new("properties-bulk");
+    let state = scratch_book(
+        &scratch,
+        vec![section("ch1", "1", vec![]), section("ch2", "2", vec![])],
+    );
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let result = mcp
+        .change_section_properties(Parameters(properties_args(
+            vec![titled("ch1", "The Steppe"), titled("ch2", "The Siege")],
+            false,
+        )))
+        .await
+        .unwrap();
+
+    assert!(result.0.saved);
+    assert_eq!(
+        titles_on_disk(&state),
+        vec![
+            ("ch1".to_string(), "The Steppe".to_string()),
+            ("ch2".to_string(), "The Siege".to_string()),
+        ]
+    );
+}
+
+/// A bad address anywhere in the list and the book is not written at all, so a
+/// miscounted batch cannot land half a chapter list.
+#[tokio::test]
+async fn one_unknown_path_refuses_the_whole_call() {
+    let scratch = Scratch::new("properties-unknown");
+    let state = scratch_book(
+        &scratch,
+        vec![section("ch1", "1", vec![]), section("ch2", "2", vec![])],
+    );
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let err = mcp
+        .change_section_properties(Parameters(properties_args(
+            vec![titled("ch1", "The Steppe"), titled("ch9", "Nowhere")],
+            false,
+        )))
+        .await
+        .map(|_| ())
+        .expect_err("no section at ch9");
+
+    assert!(err.message.contains("ch9"), "{}", err.message);
+    assert_eq!(
+        titles_on_disk(&state),
+        vec![
+            ("ch1".to_string(), String::new()),
+            ("ch2".to_string(), String::new()),
+        ],
+        "nothing was written"
+    );
+}
+
+/// `subsection_type` takes two words and refuses anything else by name, rather
+/// than falling back on a default the agent did not ask for.
+#[tokio::test]
+async fn an_unknown_subsection_type_is_refused_by_name() {
+    let scratch = Scratch::new("properties-subsection-type");
+    let state = scratch_book(&scratch, vec![section("ch1", "1", vec![])]);
+    let mcp = super::AetherGraphMcp::new(state);
+
+    let mut entry = titled("ch1", "The Steppe");
+    entry.subsection_type = Some("tracks".to_string());
+
+    let err = mcp
+        .change_section_properties(Parameters(properties_args(vec![entry], false)))
+        .await
+        .map(|_| ())
+        .expect_err("no such organisation");
+
+    assert!(err.message.contains("tracks"), "{}", err.message);
+    assert!(err.message.contains("flows"), "{}", err.message);
 }

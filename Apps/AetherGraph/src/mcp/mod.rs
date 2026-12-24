@@ -2859,62 +2859,53 @@ impl AetherGraphMcp {
     }
 
     #[tool(
-        description = "Set one section's names and codes. Takes path_full from \
-                       list_sections, not a coded path. number_code is the bare code the \
-                       section contributes -- 'IV', never 'Chapter IV', since codes are \
-                       joined with dots. Fields you leave out are not touched, and a field \
-                       that already has a value is left alone and reported under 'skipped' \
-                       unless you pass reassign: the user corrects by hand what a sweep \
-                       could not place, so say back which reading of their wording you \
-                       chose before running a range. Renaming path_id moves this section's \
-                       machine address and every descendant's, so it always needs \
-                       reassign; the coded paths are untouched by it. Setting \
+        description = "Write sections' names and codes: one entry per section, each with \
+                       its own values, all in one call. Takes path_full from \
+                       list_sections, not a coded path; a section named twice, or one the \
+                       book does not hold, refuses the whole call. number_code is the bare \
+                       code the section contributes -- 'IV', never 'Chapter IV', since \
+                       codes are joined with dots. Fields you leave out are not touched, \
+                       and a field that already has a value is left alone and reported \
+                       under 'skipped' unless you pass reassign: the user corrects by hand \
+                       what a sweep could not place, so say back which reading of their \
+                       wording you chose before running a range. Renaming path_id moves \
+                       that section's machine address and every descendant's, so it always \
+                       needs reassign; the coded paths are untouched by it. Setting \
                        subsection_type to 'flows' is not a relabelling -- it creates the \
                        book's default track and moves the existing children down into it, \
                        which changes their path_full and no coded path. For codes across a \
-                       whole level use number_sections instead of calling this per section."
+                       whole level use number_sections instead of listing every section \
+                       here. The guide topic 'structure' covers how to work a book over \
+                       several calls."
     )]
-    async fn set_section_properties(
+    async fn change_section_properties(
         &self,
-        Parameters(args): Parameters<structure::SetSectionPropertiesArgs>,
+        Parameters(args): Parameters<structure::ChangeSectionPropertiesArgs>,
     ) -> Result<Json<structure::StructureEditResult>, McpError> {
         let project = self.project(&args.machine_name)?;
         let mut db = self.structure_db(&args.machine_name)?;
 
-        let subsection_type = match args.subsection_type.as_deref() {
-            None => None,
-            Some("flows") => Some(SubsectionType::Flows),
-            Some("sections") => Some(SubsectionType::Sections),
-            Some(other) => {
-                return Err(McpError::invalid_params(
-                    format!(
-                        "subsection_type '{other}' is not a value. It is 'sections' for a \
-                         sequence or 'flows' for parallel tracks."
-                    ),
-                    None,
-                ));
-            }
-        };
+        let mut edits = Vec::with_capacity(args.sections.len());
+        for entry in &args.sections {
+            edits.push(structure_edit::SectionEdit {
+                path_full: entry.path_full.clone(),
+                props: structure_edit::SectionProperties {
+                    path_id: entry.path_id.clone(),
+                    number_code: entry.number_code.clone(),
+                    title: entry.title.clone(),
+                    pure_title: entry.pure_title.clone(),
+                    title_prefix: entry.title_prefix.clone(),
+                },
+                subsection_type: parse_subsection_type(entry.subsection_type.as_deref())?,
+            });
+        }
 
-        // One section here, where the Codex's pane sends its whole pick: the
-        // batch, the deepest-first order and the stale-path handling a rename
-        // forces all live in `change_properties`, so this tool and that screen
-        // cannot drift apart over what a rename does.
-        let report = structure_edit::change_properties(
-            &mut db,
-            &project,
-            std::slice::from_ref(&args.path_full),
-            &structure_edit::SectionProperties {
-                path_id: args.path_id.clone(),
-                number_code: args.number_code.clone(),
-                title: args.title.clone(),
-                pure_title: args.pure_title.clone(),
-                title_prefix: args.title_prefix.clone(),
-            },
-            subsection_type,
-            args.reassign,
-        )
-        .map_err(|e| McpError::invalid_params(e, None))?;
+        // The batch, the deepest-first order and the stale-path handling a
+        // rename forces all live in `change_many`, which the Codex's properties
+        // pane also goes through: this tool and that screen cannot drift apart
+        // over what a rename does.
+        let report = structure_edit::change_many(&mut db, &project, &edits, args.reassign)
+            .map_err(|e| McpError::invalid_params(e, None))?;
 
         self.save_structure(&args.machine_name, db, &project, report)
     }
@@ -3102,6 +3093,25 @@ fn work_error(e: WorkError) -> McpError {
         WorkError::NotFound(m) => McpError::resource_not_found(m, None),
         WorkError::Invalid(m) => McpError::invalid_params(m, None),
         WorkError::Io(m) => McpError::internal_error(m, None),
+    }
+}
+
+/// The `subsection_type` an entry asks for, by its word.
+///
+/// Absent is `None`: an entry that says nothing about how its children are
+/// organised leaves them as they are, rather than asserting the default.
+fn parse_subsection_type(word: Option<&str>) -> Result<Option<SubsectionType>, McpError> {
+    match word {
+        None => Ok(None),
+        Some("flows") => Ok(Some(SubsectionType::Flows)),
+        Some("sections") => Ok(Some(SubsectionType::Sections)),
+        Some(other) => Err(McpError::invalid_params(
+            format!(
+                "subsection_type '{other}' is not a value. It is 'sections' for a \
+                 sequence or 'flows' for parallel tracks."
+            ),
+            None,
+        )),
     }
 }
 
