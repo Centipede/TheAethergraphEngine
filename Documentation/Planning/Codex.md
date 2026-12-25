@@ -10,6 +10,13 @@ The central job in the Codex section is to maintain the structure tree of the bo
 This screen provides several modes meant to work with sections and subsections, which span the
 entire book.
 
+## UI
+
+Uses the same workspace setup as the other screens: the left and right sidebars and the top header
+are identical. It is not a Page Workspace, though — unlike the sub-pages in Folios, this is a
+workspace for structure.
+
+
 ### Mode: Edit (sections)
 
 - Add new sections
@@ -74,6 +81,18 @@ handle both rather than leaving the operator to repair them:
   that rewrites path_full for every descendant while leaving every path_coded untouched, which is
   exactly why it belongs here and not after export.
 
+### Mode: Compile
+
+Compiling is the process of converting all the blocks in a section to consolidated text.
+
+This means that blocks marked as continuing must be joined to paragraph blocks in the logical structure.
+
+Left side of the UI is like in Edit a tree view of the structure.
+Right side is the compiled / rendered version, including images etc.
+
+Tools available are simply a Compile button and a set of checkboxes for which of the formats the selected sections should build: json (for viewing), markdown and html.
+
+
 ### Validation
 
 The editor is where the structure invariants are kept, since it is the only place a tree gets
@@ -115,8 +134,3 @@ offers the composed value as the default — and has to record which fields the 
 since an edited title_prefix must survive a later change to that level's title_word.
 
 
-## UI
-
-Uses the same workspace setup as the other screens: the left and right sidebars and the top header
-are identical. It is not a Page Workspace, though — unlike the sub-pages in Folios, this is a
-workspace for structure.

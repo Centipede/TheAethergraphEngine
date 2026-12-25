@@ -37,6 +37,26 @@ All data resides on the same computer on which AetherGraph is running.
 
 Contains information about page names, scanned image, dimensions etc.
 
+### Per page folder
+
+For each page there is a subfolder in
+```
+<project-folder>
+  +--pages/
+     +---pagedata.json
+     +---hocr/
+         +---<scan-filename-1>/
+             +---original.html
+             +---edited.html
+     +---scans/
+         +---<scan-filename-1>.jpg
+         +---<scan-filename-2>.jpg
+             ...
+     +---thumbs/
+         +---<scan-filename-1>.jpg
+             ...
+```
+
 ### Structure database
 
 Though the documentation uses the term 'section', it is really meant to cover a mix of two concepts: **Flows** and **sections**.
@@ -80,36 +100,33 @@ The reason one would want to maintain a list of headlines is to avoid having to 
 Curated list of sections / flows across the whole project.
 
 Organised as a tree of section objects where each section object have these properties:
-- **path_id**: like machine name... unique within the scope of its parent. `ch4`.
-- **level**: part, section, subsection ...
-- **type**: section or flow
-- **number_code**: the human-facing code this section contributes to an abbreviated path. `IV` for
-  "Chapter IV". The bare code only, never the level word: codes are joined with dots, so a
-  number_code of "Chapter IV" would compose into "Chapter IV.4.1". **Required, and unique among its
-  siblings.** Generated from the level's code_style, swept across the book over MCP, overridden by
-  hand where a book is irregular; a section without one is a validation error, not a case to fall
-  back from. The one exception is the default flow, which carries none — see *Flows and the coded
-  path*.
-- **title**: the whole headline as the book prints it. "Chapter IV - The Mongol Invasion". Pure
-  text, cleaned up... can be different from the OCR text in the associated headline.
-- **pure_title**: the human name with the bells and whistles stripped. "The Mongol Invasion".
-  Optional: a book that numbers a chapter but does not name it has nothing to put here.
-- **title_prefix**: the printed designation. "Chapter IV". Optional, and normally composed from the
-  level's title_word plus number_code; stored only where a book breaks its own pattern ("Part One",
-  "Appendix A", a chapter whose designation the OCR renders as "IV ·").
-- **is_floating**: if yes, this section is not attached to a concrete headline. Usually, flows are not linked to headlines, sections are.
-- **is_orphaned**: if yes, the headline is no longer valid. They are only retained for survival's sake
-- **linked_headline**: the associated hOCR block element that causes this to exist
-  - page
-  - block id (hOCR block id)
-- **subsection_principle** (section or flow): how subsections are organised. Either they come in _sequence (sections)_ or they are _parallel (flows)_, which basically means there is no concept of a first or last subsection. Use parallel sections for footnotes, boxes etc.
-  - A parent cannot have a mix of child sections and child flows. 
-- **subsection_default_flow**: the path_id of the default child flow — the track the viewer opens
-  inline, that a bare coded path resolves to, and that the breadcrumb leaves out. **Obligatory
-  whenever subsection_principle is flows**, and absent when it is sections. It sits on the parent
-  rather than as a flag on each flow because the invariant is about the sibling set — exactly one
-  default — which a per-node bool cannot enforce. Same reason subsection_principle lives here.
-- **subsections**: nested array of section objects.
+
+| Property | Required | As built | Description |
+|---|---|---|---|
+| **path_id** | yes | yes | Like machine name... unique within the scope of its parent. `ch4`. |
+| **level** | yes | as `kind` | part, section, subsection ... |
+| **type** | derived | not stored | section or flow. The parent's subsection_principle already says which of the two its children are, and a book cannot mix them under one parent, so a node's own type follows from where it sits. Storing it again would only make two fields that can disagree. |
+| **number_code** | yes, except the default flow | yes | The human-facing code this section contributes to an abbreviated path. `IV` for "Chapter IV". The bare code only, never the level word: codes are joined with dots, so a number_code of "Chapter IV" would compose into "Chapter IV.4.1". **Unique among its siblings.** |
+| **title** | yes | yes | The whole headline as the book prints it. "Chapter IV - The Mongol Invasion". Pure text, cleaned up... can be different from the OCR text in the associated headline. |
+| **pure_title** | optional | yes | The human name with the bells and whistles stripped. "The Mongol Invasion". A book that numbers a chapter but does not name it has nothing to put here. |
+| **title_prefix** | optional | yes | The printed designation. "Chapter IV". Normally composed from the level's title_word plus number_code; stored only where a book breaks its own pattern ("Part One", "Appendix A", a chapter whose designation the OCR renders as "IV ·"). |
+| **is_floating** | yes | as `is_linked`, inverted | If yes, this section is not attached to a concrete headline. Usually, flows are not linked to headlines, sections are. |
+| **is_orphaned** | yes | yes | If yes, the headline is no longer valid. They are only retained for survival's sake. |
+| **linked_headline** | when not floating | as `headline` | The associated hOCR block element that causes this to exist: **page** and **block id** (hOCR block id). |
+| **subsection_principle** | yes | as `subsection_type` | Section or flow: how subsections are organised. Either they come in _sequence (sections)_ or they are _parallel (flows)_, which basically means there is no concept of a first or last subsection. Use parallel sections for footnotes, boxes etc. A parent cannot have a mix of child sections and child flows. |
+| **subsection_default_flow** | flows only | yes | The path_id of the default child flow — the track the viewer opens inline, that a bare coded path resolves to, and that the breadcrumb leaves out. **Obligatory whenever subsection_principle is flows**, and absent when it is sections. |
+| **subsections** | yes, possibly empty | yes | Nested array of section objects. |
+
+Two of those fields carry a rule that the table has no room for, and in both cases the rule is the
+reason the field is not simply free text:
+
+- **A number_code is generated, not typed.** It comes from the level's code_style, swept across the
+  book over MCP, and is overridden by hand only where a book is irregular. A section without one is
+  a validation error, not a case to fall back from. The one exception is a parent's default flow,
+  which carries none — see *Flows and the coded path*.
+- **The default flow is named by its parent.** subsection_default_flow sits on the parent rather
+  than as a flag on each flow because the invariant is about the sibling set — exactly one default —
+  which a per-node bool cannot enforce. Same reason subsection_principle lives there.
 
 Two further addresses are derived by walking the tree rather than stored on a section. Both keep the
 name Palimpsest already uses, since these are what travels across the handover:
@@ -126,26 +143,211 @@ Between them the five fields compose a section's name at whatever width is avail
 `Chapter IV`, `IV (The Mongol Invasion)`, or the full title. Lacking number_codes the user is forced
 back onto path_ids and path_fulls wherever a section has to be named by hand.
 
-As built, a section object carries `path_id`, `kind` and `title` only; `number_code`, `pure_title`
-and `title_prefix` are not implemented yet, and `title` currently holds whatever the curator typed.
+As built (`routes/projects/models.rs`), every field above is stored, under the names the *As built*
+column gives; validation, the Codex editor, the API and the MCP structure tools all carry them. What
+is still missing is composition: `title` holds whatever the curator typed, title_prefix is another
+hand-edited field, and nothing yet assembles a display title from the level's title_word plus a
+number_code. The struct also carries one field this list does not — `is_suggested`, for a section
+proposed rather than confirmed — which nothing currently sets.
 
 #### Headlines
 
 Curated list of headlines:
-- **page**: page name
-- **block_id**: as always, one block must constitute the entire headline. Merge them if necessary.
-- **kind**: the heading level the hOCR block carries - part, chapter, section ... Copied here so the
-  list can be read and filtered by level without parsing hOCR, which is the whole point of keeping
-  it. It is the one field of a headline that is a copy rather than a decision, so the sync owns it.
-  Absent on rows written before the field existed; Assist mode's *Inject headlines* fills them in.
-- **linked_section**: fully qualified path... ch1.sec1.mainflow.point1
-- **is_orphaned**: if yes, the linked section no longer exists. 
 
-As built, a headline carries `is_linked` (a bool) in place of `linked_section` and `is_orphaned`;
-`structure_sync` resolves the link by walking the section tree instead. 
+| Property | Required | As built | Description |
+|---|---|---|---|
+| **page** | yes | yes | Page name. |
+| **block_id** | yes | yes | As always, one block must constitute the entire headline. Merge them if necessary. |
+| **kind** | yes | yes, optional on old rows | The heading level the hOCR block carries - part, chapter, section ... Copied here so the list can be read and filtered by level without parsing hOCR, which is the whole point of keeping it. It is the one field of a headline that is a copy rather than a decision, so the sync owns it. Absent on rows written before the field existed; Assist mode's *Inject headlines* fills them in. |
+| **linked_section** | yes | as `is_linked` | Fully qualified path... ch1.sec1.mainflow.point1 |
+| **is_orphaned** | yes | via `is_linked` | If yes, the linked section no longer exists. |
+
+As built, one `is_linked` bool stands in for both linked_section and is_orphaned: no path is stored
+on a headline at all, and `structure_sync` resolves the link by walking the section tree instead.
 
 All operations that can cause changes to potentially involved (page, block-id) for these sections must load the structure database and update both sections and headlines.
 
+### Per section folder
+
+Once the Codex's Compile mode has assembled a section, that section gets files of its own. None of
+this goes into the structure database: `sectiondata.json` is parsed and revalidated on *any*
+typographical structure edit, so it has to stay small enough to bear that on every one of them.
+Per-section data therefore lives beside it, one file or folder per section, none of which the
+structure editor ever has to read.
+
+```
+<project-folder>
+  +--sections/
+     +---sectiondata.json
+     +---mappings/
+         +---part1.ch7.sec1.point8.json
+         +---part1.ch8.json
+     +---compilations/
+         +---part1.ch7.sec1.point8/
+             +---section.json
+             +---section.html
+             +---section.md
+             +---images/ (extracted images are stored here)
+```
+
+Three kinds of file, and only the first is curated:
+
+- **sectiondata.json** — the structure database described above, sections and headlines together.
+  Compile neither writes it nor adds to it.
+- **mappings/** — one `<path_full>.json` per section, recording which page blocks make up which
+  logical content block. Wholly derived from the pages; see below.
+- **compilations/** — the assembled section, one folder per section. `section.json` is obligatory,
+  since the Vue viewer loops over it; the other formats and the extracted images are products of the
+  same run.
+
+Where a mapping, `mappings/<path_full>.json`, looks like this:
+
+```json
+{
+  "book_mn": "somebook",
+  "path_full": "part1.ch7.sec1.point8",
+  "content-blocks": [
+    {
+      "type": "paragraph",
+      "blocks": [
+        {
+          "page": "20",
+          "textblocks": ["par17", "par18"]
+        }
+      ]
+    },
+    {
+      "type": "paragraph",
+      "blocks": [
+        {
+          "page": "20",
+          "textblocks": ["par19"]
+        },
+        {
+          "page": "21",
+          "textblocks": ["par1"]
+        }
+      ]
+    },
+    {
+      "type": "image",
+      "blocks": [
+        {
+          "page": "21",
+          "textblocks": ["img1"]
+        }
+      ]
+    }
+  ]
+}
+```
+
+Formats that we could consider support, all of them written into `compilations/<path_full>/`:
+- JSON (obligatory, for quick rendering in Vue. It must be able to loop over the content blocks of a section.)
+- Markdown 
+- HTML
+
+#### The mapping is derived, never edited
+
+A mapping holds no decision of its own. Everything in it comes from work already done in Folios: the
+careas of a page and the flow they belong to, the blocks inside them, and above all the continuations
+that Bridge mode records as `break_from_preceding` and `break_from_following` on each block. Compile
+reads those and joins what the pages already say belongs together — the second content block in the
+example above is one paragraph only because `par19` on page 20 and `par1` on page 21 agree that there
+is no break between them.
+
+A wrong join is therefore never repaired in the mapping. It is repaired on the page, in Bridge mode,
+and the mapping is rebuilt from the corrected blocks. That is what makes every mapping safe to delete
+at any moment, and it is why the `original.html` / `edited.html` pairing of the hOCR folders has no
+counterpart here: there is no hand-curated version of a mapping that a rebuild could destroy.
+
+#### Two tabs, one book
+
+The working arrangement this is designed around is two browser tabs on the same book: Folios → Bridge
+in one, Codex → Compile in the other. The operator marks continuations on the pages in the first and
+reads the assembled section in the second, going back and forth until the prose comes out whole.
+
+Bridge mode is where the continuations are decided, so Bridge mode is what keeps the mapping current:
+it writes the mapping as blocks are bridged, rather than leaving the work for whenever somebody next
+asks Compile for a section. The Compile tab should then sense that the mapping on disk has changed,
+rebuild the section, and show the result in the right-hand side of the working area. The round trip
+costs the operator nothing that way — no refresh, no recompile button — which is the whole reason for
+spreading the work across two tabs.
+
+#### Blocks and mappings must stay in sync
+
+A mapping is a live index into page-level blocks, and page-level blocks move. Edit mode merges and
+splits them, Recognise regions rewrites a page wholesale, a rescan replaces its hOCR altogether. Any
+of those can leave a mapping citing a block id that no longer exists — or, worse, one that has been
+reused for different text, which nothing in the compiled output would reveal.
+
+The rule the structure database already lives by extends to mappings: **every operation that can
+change a (page, block id) pair must maintain the mappings that cite it**, in the same breath as it
+maintains sections and headlines.
+
+The sync runs both ways, and aggressively. Once a section exists, and with it a mapping, the blocks
+on the page gain a property they did not carry before: the section they belong to. A page then holds
+its own answer to "which sections is this page part of", so nothing has to read every mapping in the
+project to find out, and Folios can colour a block by its section without consulting the structure
+database at all.
+
+Suggested spelling, with the final decision left to the implementers: an HTML attribute of its own on
+the block element, rather than another property inside the hOCR `title` microformat.
+
+```html
+<p class="ocr_par" id="par19" title="bbox 94 1320 1520 1584" in_section_pf="ch1.main.sec2">
+```
+
+The argument for a separate attribute is that it is a cross-reference maintained by AetherGraph
+rather than anything the OCR observed, and that the frontend can select a section's blocks with one
+selector instead of parsing a property string. The argument against is consistency: flow and layout
+are the closest analogue — also assigned by AetherGraph, also pointing at a project-level object —
+and both live in `title` as `; flow main` (`hocr_parser/html.rs:48-63`). Whichever way it goes, it is
+worth settling as a rule for the next such field rather than one attribute at a time.
+
+Three consequences follow from the back-reference, whatever it is spelled:
+
+- **A move becomes a project-wide write.** path_full would now be written down in three places —
+  mapping filenames, compilation folders, and every block of every page beneath the moved node — so
+  re-parenting a chapter rewrites hOCR too. The Codex edits structure by the pick, in bulk, which
+  makes this the ordinary case rather than the rare one.
+- **Derived properties go in `edited.html`.** `original.html` stays as the OCR produced it, so the
+  first compile of a section creates an edited copy of every page it touches, whether or not the
+  operator has edited those pages by hand.
+- **A block can be orphaned too.** A block citing a section that has since been deleted is the
+  block-level counterpart of an orphaned headline, and wants the same treatment: retained, flagged,
+  and cleared by the next compile rather than silently dropped.
+
+One question the suggestion leaves open: whether the headline block that opens a section also carries
+the attribute, pointing at the section it opens. The headlines list already records that link from
+the other side, so this would be the second record of one fact — the same objection that keeps
+**type** off a section object.
+
+#### Moving a section renames its files
+
+path_full names these files, and path_full is not fixed: moving a node in the Codex re-parents every
+descendant and rewrites the path of each. The decision is that **a move renames** —
+`mappings/<path_full>.json` and `compilations/<path_full>/` are renamed as part of the move itself,
+for the moved section and for every descendant beneath it. Not left behind under the old name, and
+not deleted for a later recompile to recreate: nothing about a section's content depends on where it
+sits, so the compiled text is still correct after a move, and the operator should not have to
+recompile a chapter to get back what moving it never changed.
+
+The back-reference on the blocks is renamed in the same pass, for the same reason: the text it points
+at has not changed either. Renaming therefore reaches every page the moved subtree draws on, which is
+what makes a move the heaviest operation in the Codex — see *Blocks and mappings must stay in sync*.
+
+#### path_id becomes a filename
+
+Because path_full names files on disk, every path_id composing it has to be safe as a path segment:
+**`a-z`, `0-9`, `-` and `_` only.** Lowercase is part of the rule rather than a matter of taste.
+macOS and Windows treat `Sec1` and `sec1` as one name where Linux treats them as two, so a mixed-case
+path_id would compile on one machine and collide on another — and the project is meant to be carried
+between a laptop and a bigger machine. The rule is deliberately tighter than the one a project's
+machine_name follows (`is_valid_machine_name`), which also admits uppercase and any Unicode letter.
+
+As built, nothing enforces it: `structure_validate` checks that siblings do not share a path_id and
+nothing further, and the Codex editor accepts whatever is typed into the field.
 
 
 
@@ -164,13 +366,18 @@ code_style    = "upper_roman"  # → number_code  "IV"
 in_path_coded = true           # → the level appears in path_coded
 ```
 
-- **kind**: the level this entry governs — part, chapter, section, subsection ...
-- **path_prefix**: prepended to the ordinal to make a path_id.
-- **title_word**: the word this book uses for the level, for composing a title_prefix.
-- **code_style**: how number_code is rendered here — arabic, upper_roman, lower_roman, upper_alpha,
-  lower_alpha. Being per level is the point: it is what lets `IV.4.1` run roman at chapter level and
-  arabic below, which is ordinary in print.
-- **in_path_coded**: whether the level contributes a segment to path_coded at all.
+| Key | Default | Description |
+|---|---|---|
+| **kind** | required | The level this entry governs — part, chapter, section, subsection ... |
+| **path_prefix** | required | Prepended to the ordinal to make a path_id. |
+| **title_word** | required | The word this book uses for the level, for composing a title_prefix. |
+| **code_style** | `arabic` | How number_code is rendered here — arabic, upper_roman, lower_roman, upper_alpha, lower_alpha. Being per level is the point: it is what lets `IV.4.1` run roman at chapter level and arabic below, which is ordinary in print. |
+| **in_path_coded** | `true` | Whether the level contributes a segment to path_coded at all. |
+
+A level the configuration file says nothing about is not an error: it falls back to a conventional
+scheme for its kind, so `project.toml` stays empty until somebody has an opinion about a particular
+tier. Seeding every new project with a full scheme instead would leave books made before the scheme
+existed composing different codes from books made after, for no reason the operator can see.
 
 ### Omitting a level from the coded path
 
