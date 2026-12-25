@@ -79,6 +79,9 @@ npm test        # vitest, for the plain TypeScript under src/utils/
 - Leave numbers out of the PR title. GitHub appends the PR number itself on
   merge, and the PR already records which branch was merged, so citing the
   branch or the planning issue in the title is duplicated effort.
+- The one exception is the week number: a PR for a branch named
+  `planning/week-xx` must have a title that begins `Planning week XX - `,
+  followed by the rest of the title.
 - This is a one-person team, so keep git and PR overhead to a minimum. Don't ask
   which issue number to cite, don't hand-add cross-references GitHub already
   tracks, and don't propose extra ceremony (per-concern commits, changelog
