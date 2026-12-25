@@ -23,6 +23,38 @@ The main area is split. Its left half is a table of section properties, one row 
 column, and a flow row leaves it empty — a default flow has no number_code, so the blank column is
 itself the sign that a node is a logical container rather than a numbered one.
 
+The table carries an **Anchor** column — `page · block_id` of the heading a section was made
+from — and the property editor repeats it beside the derived paths. Without it nothing on the
+screen says which headline ended up under which parent, which is the one thing the operator is
+checking while they build a tree.
+
+#### Tool: Organise headings
+
+Files a batch of picked headings under the sections they belong to, by where they sit in the
+book. Picking the parent by hand for four hundred headings is not work anybody finishes, so this
+is what makes the screen usable on a real book.
+
+The rule is the one a reader applies without thinking: a heading belongs to the last heading
+*above* it that stands at a shallower level. Reading order comes from `Page::index` and from the
+per-page document order of `StructureDb::headlines`, so no page has to be parsed to work it out.
+Three things follow:
+
+- Books skip levels as they please — a stray H3 on page 3, a Part on page 10, an H3 under it.
+  Nothing is refused for that: a heading with no shallower heading above it lands at the root and
+  is reported. Inserting the tiers print left out is a separate job.
+- The batch nests into itself, so a Part and the headings following it are placed in one press.
+- A heading is **inserted among its siblings in reading order**, not appended, because
+  `number_sections` renders a code from a section's position among its siblings.
+
+Under a parent organised into flows a section cannot hang directly, so the heading goes into the
+track its own carea is assigned to; a heading with no flow goes into the default track. A track
+the parent does not carry is reported rather than created — flow names are the project's, and
+*Add flows* is where tracks come from.
+
+**Preview placement** runs the same pass against a copy and writes nothing, since bulk nesting has
+no undo. Headings that are already sections are left alone and reported; nothing here moves a
+section that is already in the tree.
+
 #### Tool: Add flows
 
 Reorganises a set of sections to hold parallel tracks, and the most important tool on this screen.

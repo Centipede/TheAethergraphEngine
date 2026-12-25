@@ -62,6 +62,14 @@ npm test        # vitest, for the plain TypeScript under src/utils/
 
 **Production build order:** `npm run build` → `cargo build --release`
 
+## When to commit
+
+- Don't commit until I say the work is ready. Finish the change, tell me what
+  you did, and leave the working tree for me to look at.
+- The exception is a big change where you would genuinely rather land it in
+  steps -- a refactor with a safe point halfway, say. Commit along the way
+  there without asking; just say that you did.
+
 ## PR procedure
 
 - Each week (Monday-Friday) the planners and testers branch off from 'main' into a planning branch. This is the "planning branch". Some coding will also take place, but mostly research and adjustments. Unit testing as well. Comments are added to a planning github issue that goes with the branch.
@@ -71,6 +79,9 @@ npm test        # vitest, for the plain TypeScript under src/utils/
 - Leave numbers out of the PR title. GitHub appends the PR number itself on
   merge, and the PR already records which branch was merged, so citing the
   branch or the planning issue in the title is duplicated effort.
+- The one exception is the week number: a PR for a branch named
+  `planning/week-xx` must have a title that begins `Planning week XX - `,
+  followed by the rest of the title.
 - This is a one-person team, so keep git and PR overhead to a minimum. Don't ask
   which issue number to cite, don't hand-add cross-references GitHub already
   tracks, and don't propose extra ceremony (per-concern commits, changelog

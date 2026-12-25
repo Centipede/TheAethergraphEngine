@@ -1,8 +1,10 @@
 <template>
-  <div class="section-table">
+  <div ref="tableRef" class="section-table">
     <div class="section-table-head">
-      <span class="col-code">Code</span>
+      <span class="col-path-id">path_id</span>
       <span class="col-title">Section</span>
+      <span class="col-anchor">Anchor</span>
+      <span class="col-code">Code</span>
       <span class="col-path">Coded path</span>
     </div>
 
@@ -24,17 +26,45 @@
         :title="rowTooltip(row)"
         @click="$emit('rowClick', row, $event)"
     >
-      <!-- The code column is empty for a default flow, and that emptiness is
-           the signal: a node with no code is a logical container rather than a
-           numbered one. Nothing else in the row says so as plainly. -->
-      <span class="col-code">{{ row.section.number_code ?? '' }}</span>
+      <!-- The key property, so it leads the row: path_id is what a section is
+           cited by, to an agent and in the work notes, while a code is read
+           off the page. It is clipped rather than wrapped, and wide enough
+           that clipping is the exception. -->
+      <span class="col-path-id">{{ row.section.path_id }}</span>
 
       <span class="col-title" :style="{ paddingLeft: row.depth * 0.9 + 'rem' }">
+        <!-- The fold. A leaf keeps the spacer so that the kinds stay in one
+             column down the table, and the click never reaches the row: the
+             twisty folds, it does not select. -->
+        <span
+            v-if="hasSubsections(row)"
+            class="row-twisty"
+            :title="collapsed.has(row.path_full) ? 'Unfold' : 'Fold'"
+            @click.stop="$emit('toggleFold', row)"
+        >{{ collapsed.has(row.path_full) ? '▸' : '▾' }}</span>
+        <span v-else class="row-twisty row-twisty-leaf"></span>
+
         <span class="row-kind">{{ row.is_flow ? 'flow' : row.section.kind }}</span>
         <span class="row-name">{{ row.section.title || row.section.path_id }}</span>
+        <!-- A default flow carries no code, and with the code column no longer
+             leading the row that blank is too quiet to be the signal. The
+             badge says it instead. -->
         <span v-if="row.is_default_flow" class="row-badge">default</span>
         <span v-if="row.section.is_orphaned" class="row-badge row-badge-warn">orphaned</span>
+        <!-- What the fold is holding: the subsections directly under it, so
+             a folded chapter still says how much is in there. -->
+        <span v-if="collapsed.has(row.path_full)" class="row-badge">
+          {{ row.section.subsections.length }} inside
+        </span>
       </span>
+
+      <!-- The heading this section is anchored to, which is the one fact that
+           says whether a headline was filed where the operator meant it. It is
+           not editable here -- the anchor comes from the page, not from the
+           tree -- so it reads as the plain pair it is. -->
+      <span class="col-anchor">{{ anchorOf(row) }}</span>
+
+      <span class="col-code">{{ row.section.number_code ?? '' }}</span>
 
       <span class="col-path">
         <span class="row-coded">{{ row.path_coded || '—' }}</span>
@@ -49,20 +79,62 @@
 </template>
 
 <script setup lang="ts">
+import { nextTick, ref, watch } from 'vue';
+import { hasSubsections } from '../utils/sectionTree';
 import type { SectionRow, StructureProblem } from '../types';
 
 const props = defineProps<{
+  /**
+   * The rows to show: the visible ones, with whatever a fold hides already
+   * taken out. Folding is the workspace's state, not the table's -- the
+   * keyboard and the selection ranges walk the same list.
+   */
   rows: SectionRow[];
-  /** Every section in the current selection, by `path_full`. */
-  selected: Set<string>;
+  /** Every section in the current selection, by `path_full`. Read only: the
+   *  workspace owns the picking, the table only draws it. */
+  selected: ReadonlySet<string>;
   /** The one whose properties the editor is showing. */
   currentPath: string | null;
+  /** The folded parents, by `path_full`, for the twisties. */
+  collapsed: ReadonlySet<string>;
   problemsFor: Map<string, StructureProblem[]>;
 }>();
 
 defineEmits<{
   rowClick: [row: SectionRow, event: MouseEvent];
+  toggleFold: [row: SectionRow];
 }>();
+
+const tableRef = ref<HTMLElement | null>(null);
+
+/**
+ * Keep the current row on screen.
+ *
+ * Needed because the arrow keys move the cursor without the browser scrolling
+ * anything: the table is not a focus ring of its own. `nearest` makes it a
+ * no-op for a row that is already showing, so a mouse click never jumps the
+ * table about.
+ */
+watch(() => props.currentPath, async (path) => {
+  if (!path) return;
+  await nextTick();
+  tableRef.value?.querySelector('.section-row.is-current')
+      ?.scrollIntoView({ block: 'nearest' });
+});
+
+/**
+ * `page · block_id` of the heading this section was made from.
+ *
+ * An em dash for a node that has none: a flow is a logical container with no
+ * heading on any page, and a section somebody made by hand has none either. The
+ * blank is therefore information rather than a gap -- nothing in the book
+ * anchors that row.
+ */
+function anchorOf(row: SectionRow): string {
+  const headline = row.section.headline;
+  if (!headline) return '—';
+  return `${headline.page} · ${headline.block_id}`;
+}
 
 /**
  * The machine path, and whatever is wrong with the row.
@@ -81,7 +153,12 @@ function rowTooltip(row: SectionRow): string {
 </script>
 
 <style scoped>
+/* The pane around it is `overflow: hidden`, so the scroll lives here. It has
+   to: the head is sticky, and a sticky head only sticks inside the element
+   that scrolls. */
 .section-table {
+  height: 100%;
+  overflow-y: auto;
   font-size: 0.85rem;
   user-select: none;
 }
@@ -89,7 +166,7 @@ function rowTooltip(row: SectionRow): string {
 .section-table-head,
 .section-row {
   display: grid;
-  grid-template-columns: 4.5rem 1fr 9rem;
+  grid-template-columns: 6rem 1fr 9rem 3.5rem 9rem;
   gap: 0.5rem;
   align-items: baseline;
   padding: 0.2rem 0.6rem;
@@ -136,6 +213,17 @@ function rowTooltip(row: SectionRow): string {
   font-style: italic;
 }
 
+/* An identity, set like one: never wrapped, and never shortened to the point
+   of being unusable -- a clipped path_id can at least be read in the editor,
+   a wrapped one derails the whole row. */
+.col-path-id {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
 .col-code {
   font-variant-numeric: tabular-nums;
   color: var(--color-text-muted, #6c757d);
@@ -152,6 +240,25 @@ function rowTooltip(row: SectionRow): string {
   align-items: baseline;
   gap: 0.4rem;
   overflow: hidden;
+}
+
+/* The twisty sits at the row's indent, ahead of the kind. Sized so that the
+   leaf spacer and the arrow take exactly the same room. */
+.row-twisty {
+  flex-shrink: 0;
+  width: 0.8rem;
+  text-align: center;
+  font-size: 0.7rem;
+  color: var(--color-text-muted, #6c757d);
+  cursor: pointer;
+}
+
+.row-twisty:hover {
+  color: var(--color-text, #212529);
+}
+
+.row-twisty-leaf {
+  cursor: inherit;
 }
 
 .row-kind {
@@ -182,6 +289,18 @@ function rowTooltip(row: SectionRow): string {
 .row-badge-warn {
   background: var(--sl-color-warning-100);
   color: var(--sl-color-warning-700);
+}
+
+/* The anchor is an address, so it is set like one: monospaced digits, quiet,
+   and clipped rather than wrapped -- a long block id must not push the coded
+   path out of line. */
+.col-anchor {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-text-muted, #6c757d);
+  font-variant-numeric: tabular-nums;
 }
 
 .col-path {

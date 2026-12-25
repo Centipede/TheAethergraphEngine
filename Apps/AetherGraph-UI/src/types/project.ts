@@ -20,6 +20,16 @@ export interface FlowSchema {
      * flow a CAREA belongs to, so it is free text rather than a rule.
      */
     description?: string | null;
+    /**
+     * Marks the one flow a parent organised into flows is given as its
+     * `subsection_default_flow`: the default flow, which holds whatever does not
+     * specifically belong to another flow and leaves no segment in the coded path or
+     * the breadcrumb. The UI calls it the *default container*, since the marking says
+     * nothing about what sort of content the flow carries; in code it is the default
+     * flow. The marking is what counts and not the name. A book is free to mark none -- which only means the Codex cannot assign a default for
+     * the operator and has to say so.
+     */
+    is_default?: boolean;
     color?: ColorSpecification;
 }
 
@@ -52,6 +62,23 @@ export interface Project {
     layouts: LayoutSchema[];
     processing?: ProcessingSettings | null;
     editor_palette: EditorPalette;
+}
+
+/**
+ * A project as the start screen lists it.
+ *
+ * `GET /api/projects` serves these rather than whole projects: the list needs
+ * the identity and the two counts, not the palette and the flow schemas.
+ */
+export interface ProjectListEntry {
+    name: string;
+    machine_name: string;
+    abbrev: string | null;
+    description: string | null;
+    /** Pages ingested. Null when the page database will not parse. */
+    page_count: number | null;
+    /** Work items still open. Null when the work-item file will not parse. */
+    open_work_items: number | null;
 }
 
 export interface ProjectCreateForm {

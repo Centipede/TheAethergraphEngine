@@ -7,8 +7,34 @@
       <slot name="left"/>
     </div>
 
-    <!-- Centre: the workarea's panes, in the order the workspace declared them -->
-    <div class="workspace-workarea">
+    <!-- Centre: the workarea's panes, in the order the workspace declared them.
+         A screen that asked for a draggable split gets one; every other screen
+         keeps the plain flex row underneath. -->
+    <sl-split-panel
+        v-if="isSplit"
+        class="workspace-split-workarea"
+        :class="{ 'workspace-split-locked': !bothPanesVisible }"
+        :position="splitPosition"
+        :disabled="!bothPanesVisible"
+        @sl-reposition="rememberPosition"
+    >
+      <div
+          slot="start"
+          class="workspace-pane"
+          :class="[panes[0].class, { 'workspace-pane-hidden': !isPanelVisible(panes[0].id) }]"
+      >
+        <slot :name="panes[0].id"/>
+      </div>
+      <div
+          slot="end"
+          class="workspace-pane"
+          :class="[panes[1].class, { 'workspace-pane-hidden': !isPanelVisible(panes[1].id) }]"
+      >
+        <slot :name="panes[1].id"/>
+      </div>
+    </sl-split-panel>
+
+    <div v-else class="workspace-workarea">
       <div
           v-for="pane in panes"
           :key="pane.id"
@@ -29,7 +55,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
 import type { PanelId, PanelVisibility, WorkspacePane } from '../types';
 
 /**
@@ -68,6 +94,18 @@ const props = defineProps<{
    */
   leftPanels: PanelId[];
   rightPanels: PanelId[];
+  /**
+   * The localStorage key for a draggable divider between the two panes, and so
+   * also the request for one: given, and with exactly two panes, the workarea
+   * becomes an `sl-split-panel`.
+   *
+   * Opt-in rather than the rule, because a split only makes sense where both
+   * panes are columns of the same job. The screens that leave it off keep the
+   * flex row they had, which is why adding this changed nothing in Folios.
+   */
+  splitKey?: string;
+  /** Where that divider starts, as a percentage of the workarea. */
+  splitDefault?: number;
 }>();
 
 const isPanelVisible = (panelId: PanelId) => {
@@ -76,6 +114,47 @@ const isPanelVisible = (panelId: PanelId) => {
 
 const isLeftSidebarVisible = computed(() => props.leftPanels.some(isPanelVisible));
 const isRightSidebarVisible = computed(() => props.rightPanels.some(isPanelVisible));
+
+// ── The split workarea ───────────────────────────────────────────────
+
+const isSplit = computed(() => !!props.splitKey && props.panes.length === 2);
+
+const bothPanesVisible = computed(
+    () => isSplit.value && props.panes.every(pane => isPanelVisible(pane.id)),
+);
+
+const storedPosition = ref(readPosition());
+
+function readPosition(): number {
+  const fallback = props.splitDefault ?? 50;
+  if (!props.splitKey) return fallback;
+  const stored = Number(localStorage.getItem(props.splitKey));
+  // Written by this component alone, but storage is shared and editable, so a
+  // value outside the panel's own range is treated as absent.
+  return Number.isFinite(stored) && stored > 0 && stored < 100 ? stored : fallback;
+}
+
+/**
+ * Where the divider sits.
+ *
+ * A pane folded away from the panel menu drives it to the edge instead of
+ * taking the dragged position with it, so folding the editor gives the table
+ * the whole workarea and unfolding it restores the split the operator chose.
+ */
+const splitPosition = computed(() => {
+  if (!isSplit.value || bothPanesVisible.value) return storedPosition.value;
+  return isPanelVisible(props.panes[0].id) ? 100 : 0;
+});
+
+function rememberPosition(event: Event) {
+  // The edge positions above are a fold, not a choice: recording them would
+  // lose the operator's split the moment a pane is folded.
+  if (!bothPanesVisible.value) return;
+  const position = (event.target as { position?: number }).position;
+  if (typeof position !== 'number') return;
+  storedPosition.value = position;
+  if (props.splitKey) localStorage.setItem(props.splitKey, String(position));
+}
 </script>
 
 <style>
@@ -130,6 +209,39 @@ const isRightSidebarVisible = computed(() => props.rightPanels.some(isPanelVisib
   border-right: 1px solid var(--color-border, #dee2e6);
 }
 
+/* The split workarea. `display` is left to the component -- it lays its own
+   panes out in a grid, and a `display: flex` from here would beat its `:host`
+   rule and flatten it. */
+.workspace-split-workarea {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  max-height: 100%;
+  overflow: hidden;
+  border-right: 1px solid var(--color-border, #dee2e6);
+  --divider-width: 7px;
+}
+
+/* One pane folded away: the divider would otherwise sit at the edge inviting a
+   drag that the fold immediately undoes. */
+.workspace-split-workarea.workspace-split-locked {
+  --divider-width: 0px;
+}
+
+/* The divider is the rule between the panes here, so the panes' own border
+   would double it. */
+.workspace-split-workarea .workspace-pane + .workspace-pane {
+  border-left: none;
+}
+
+.workspace-split-workarea::part(divider) {
+  background: var(--color-border, #dee2e6);
+}
+
+.workspace-split-workarea::part(divider):hover {
+  background: var(--sl-color-primary-400);
+}
+
 .workspace-pane {
   flex: 1 1 0;
   min-width: 0;
@@ -149,11 +261,29 @@ const isRightSidebarVisible = computed(() => props.rightPanels.some(isPanelVisib
 }
 
 /* Folded shut: a pane keeps its place in the flex row at zero width, so the
-   transition has something to animate and the content does not reflow twice. */
-.workspace-pane-hidden {
+   transition has something to animate and the content does not reflow twice.
+
+   Written at two-class specificity, with the sidebars' containers spelled out,
+   so it beats the pane classes a workspace adds for itself. Those land on one
+   class too, and which of the two stylesheets the bundler emits last would
+   otherwise decide the fold -- which is exactly what silenced the workarea
+   toggles when this rule moved out of PageWorkspace. */
+.workspace-pane.workspace-pane-hidden {
   flex: 0 0 0;
   width: 0;
   min-width: 0;
+  border-color: transparent;
+  overflow: hidden;
+}
+
+/* A sidebar stacks its panes, so one folded there has to give up its height
+   instead: left on its own `flex`, it would keep its share of the column and
+   squeeze whatever panel is still open into what was left over. */
+.workspace-left-sidebar .workspace-pane-hidden,
+.workspace-right-sidebar .workspace-pane-hidden {
+  flex: 0 0 0;
+  height: 0;
+  min-height: 0;
   border-color: transparent;
   overflow: hidden;
 }

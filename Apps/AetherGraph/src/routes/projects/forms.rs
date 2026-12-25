@@ -405,17 +405,19 @@ pub struct PdfImportConflict {
 // through `structure_edit`, the same functions the MCP tools call, so that the
 // screen and the agent cannot drift into two conventions for the same job.
 
-/// One section's properties, and optionally a change to how its children are
-/// organised.
+/// Properties for a set of sections, and optionally a change to how their
+/// children are organised.
 ///
 /// A field left out is not touched; a field already set is left alone and
 /// reported unless `reassign` says otherwise. There is no way to clear a field
 /// here, because every one of these is either required or an optional override
 /// whose absence is expressed by never having set it.
 #[derive(Deserialize, Serialize)]
-pub struct SetSectionRequest {
-    /// Which section, by `path_full`.
-    pub path_full: String,
+pub struct SectionPropertiesRequest {
+    /// The sections to write, by `path_full`. The properties pane edits the
+    /// table's whole pick, and the same names across different parents --
+    /// `ch1.notes`, `ch2.notes` -- are the ordinary case rather than a mistake.
+    pub sections: Vec<String>,
     #[serde(default)]
     pub path_id: Option<String>,
     #[serde(default)]
@@ -477,6 +479,23 @@ pub struct AddSectionsRequest {
     /// The headings, in the order they should be added, each as it appears in
     /// `StructureDb::headlines`.
     pub headlines: Vec<HeadlineRef>,
+}
+
+/// OrganiseSectionsRequest names the StructureDb headlines the Codex is to file
+/// under the Sections they belong to.
+///
+/// No parent: that is the whole point. Where each heading hangs is worked out
+/// from where it sits in the book, which is the one thing the operator cannot
+/// do in bulk by hand.
+#[derive(Deserialize, Serialize)]
+pub struct OrganiseSectionsRequest {
+    /// The headings, in any order -- they are sorted into reading order before
+    /// anything is placed.
+    pub headlines: Vec<HeadlineRef>,
+    /// Report what would happen and write nothing. Bulk nesting has no undo, so
+    /// the Codex offers the placement list before the press that keeps it.
+    #[serde(default)]
+    pub preview: bool,
 }
 
 #[derive(Deserialize, Serialize)]

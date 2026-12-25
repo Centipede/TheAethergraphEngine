@@ -2,7 +2,8 @@ use crate::routes::projects::forms::{
     CreateProject, IngestQuery, RemoveRequest, ScanConflict, ScanPageResult, ScanRequest,
     SettingsUpdate, AutoAssistRequest, AutoBridgeRequest, OcrLocalAvailability,
     ScanJobStatus, JobState, AgentFocusResponse, SyncHeadlinesRequest,
-    SetSectionRequest, FlowsRequest, NumberingRequest, AddSectionsRequest, DeleteSectionsRequest,
+    SectionPropertiesRequest, FlowsRequest, NumberingRequest, AddSectionsRequest, DeleteSectionsRequest,
+    OrganiseSectionsRequest,
 };
 use crate::routes::projects::models::{IMPORT_ORDER_GAP, Page, PageDb, Project, StructureDb};
 use crate::routes::projects::{
@@ -60,7 +61,7 @@ pub async fn settings_post(
 }
 
 pub async fn list_projects(State(state): State<AppState>) -> impl IntoResponse {
-    Json(storage::read_projects(&state))
+    Json(storage::read_project_entries(&state))
 }
 
 pub async fn create_project(
@@ -909,23 +910,31 @@ pub async fn put_project_structure(
     }
 }
 
-/// Write one section's properties, and switch how its children are organised.
+/// Write the picked sections' properties, and switch how their children are
+/// organised.
 ///
 /// Through `structure_edit`, which is also what the agent's
-/// `set_section_properties` calls: the Codex's editor and the MCP tool have to
+/// `change_section_properties` calls: the Codex's editor and the MCP tool have to
 /// mean the same thing by a rename, or a book worked on from both sides ends up
 /// with two conventions in it. `reassign` is the same opt-in here as there --
-/// the editor sends it when the operator is deliberately replacing a value they
-/// can see on screen.
-pub async fn post_structure_section(
+/// the editor sends it for each field the operator deliberately typed into,
+/// which over a pick of thirty sections is the only way a value they can all
+/// see gets replaced at all.
+///
+/// The whole pick in one request, as the flows operation takes one: the tree is
+/// validated before it is written, so a pick where one shared `path_id` would
+/// collide between siblings is refused entire rather than applied to the rows
+/// that happened to come first.
+pub async fn post_structure_section_properties(
     State(state): State<AppState>,
     Path(machine_name): Path<String>,
-    Json(req): Json<SetSectionRequest>,
+    Json(req): Json<SectionPropertiesRequest>,
 ) -> impl IntoResponse {
     structure_operation(&state, &machine_name, |db, project| {
-        let mut report = structure_edit::set_properties(
+        structure_edit::change_properties(
             db,
-            &req.path_full,
+            project,
+            &req.sections,
             &structure_edit::SectionProperties {
                 path_id: req.path_id.clone(),
                 number_code: req.number_code.clone(),
@@ -933,26 +942,9 @@ pub async fn post_structure_section(
                 pure_title: req.pure_title.clone(),
                 title_prefix: req.title_prefix.clone(),
             },
+            req.subsection_type,
             req.reassign,
-        )?;
-
-        if let Some(subsection_type) = req.subsection_type {
-            // Against the path the rename may have just moved: a path_id change
-            // makes the path_full in this very request stale.
-            let path_full = match (&req.path_id, req.reassign) {
-                (Some(new_id), true) => match req.path_full.rsplit_once('.') {
-                    Some((prefix, _)) => format!("{prefix}.{new_id}"),
-                    None => new_id.clone(),
-                },
-                _ => req.path_full.clone(),
-            };
-            let switched =
-                structure_edit::set_subsection_type(db, project, &path_full, subsection_type)?;
-            report.changed.extend(switched.changed);
-            report.skipped.extend(switched.skipped);
-        }
-
-        Ok(report)
+        )
     })
     .await
 }
@@ -1004,6 +996,73 @@ pub async fn post_structure_sections(
             })
             .collect();
         structure_edit::add_sections(db, project, req.parent.as_deref(), &sources)
+    })
+    .await
+}
+
+/// File chosen headlines under the sections they belong to.
+///
+/// The bulk counterpart of `post_structure_sections`: no parent comes in, since
+/// working out where each heading hangs is the job. The reading order and the
+/// headings' tracks are gathered here and handed to
+/// [`structure_edit::organise_sections`], which stays pure -- the page database
+/// knows the page order and the pages' hOCR knows which flow a block sits in,
+/// and neither belongs in a function a unit test drives.
+///
+/// `preview` answers with the placement list and writes nothing, against a copy
+/// of the tree: bulk nesting has no undo, so the operator can read what it
+/// would do first.
+pub async fn post_structure_organise(
+    State(state): State<AppState>,
+    Path(machine_name): Path<String>,
+    Json(req): Json<OrganiseSectionsRequest>,
+) -> impl IntoResponse {
+    let wanted: Vec<(String, String)> = req
+        .headlines
+        .iter()
+        .map(|h| (h.page.clone(), h.block_id.clone()))
+        .collect();
+    let facts = structure_sync::heading_facts(&state.projects_dir, &machine_name, &wanted);
+    let context = structure_edit::PlacementContext {
+        page_order: structure_sync::page_order(&state.projects_dir, &machine_name),
+        block_flows: wanted
+            .iter()
+            .filter_map(|(page, block_id)| {
+                facts
+                    .get(&format!("{page}/{block_id}"))
+                    .and_then(|fact| fact.flow.clone())
+                    .map(|flow| ((page.clone(), block_id.clone()), flow))
+            })
+            .collect(),
+    };
+
+    structure_edit_request(&state, &machine_name, !req.preview, move |db, project| {
+        let sources: Vec<structure_edit::NewSection> = req
+            .headlines
+            .iter()
+            .map(|h| {
+                // The level is the headline row's, exactly as in
+                // `post_structure_sections`, and for the same reason: a row
+                // written before `Headline::kind` existed has none, and
+                // `section` is the safe floor.
+                let kind = db
+                    .headlines
+                    .iter()
+                    .find(|row| row.page == h.page && row.block_id == h.block_id)
+                    .and_then(|row| row.kind)
+                    .unwrap_or(crate::routes::projects::models::SectionKind::Section);
+                structure_edit::NewSection {
+                    page: h.page.clone(),
+                    block_id: h.block_id.clone(),
+                    kind,
+                    title: facts
+                        .get(&format!("{}/{}", h.page, h.block_id))
+                        .map(|fact| fact.text.clone())
+                        .unwrap_or_default(),
+                }
+            })
+            .collect();
+        structure_edit::organise_sections(db, project, &sources, &context)
     })
     .await
 }
@@ -1065,15 +1124,38 @@ where
         &Project,
     ) -> Result<structure_edit::EditReport, String>,
 {
+    structure_edit_request(state, machine_name, true, operation).await
+}
+
+/// The same path, with the write made optional.
+///
+/// A preview runs the operation against a copy and answers with the report
+/// beside the tree as it still stands -- not the tree the operation made, which
+/// would show the Codex a structure that is not in the file and quietly revert
+/// at the next reload. Validation runs either way, so a preview reports an edit
+/// that could not be saved rather than promising one.
+async fn structure_edit_request<F>(
+    state: &AppState,
+    machine_name: &str,
+    write: bool,
+    operation: F,
+) -> axum::response::Response
+where
+    F: FnOnce(
+        &mut StructureDb,
+        &Project,
+    ) -> Result<structure_edit::EditReport, String>,
+{
     let project = match storage::read_project(&state.projects_dir, machine_name) {
         Ok(project) => project,
         Err(status) => return status.into_response(),
     };
     let path = state.project_structuredb_path(machine_name);
-    let mut db = match storage::try_load_structure_db(&path) {
+    let stored = match storage::try_load_structure_db(&path) {
         Ok(db) => db,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
     };
+    let mut db = stored.clone();
 
     let report = match operation(&mut db, &project) {
         Ok(report) => report,
@@ -1093,13 +1175,13 @@ where
             .into_response();
     }
 
-    if !report.changed.is_empty() {
+    if write && !report.changed.is_empty() {
         if let Err(e) = storage::save_structure_db_atomic(&path, &db) {
             return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
         }
     }
 
-    let mut view = structure_view(&db, &project);
+    let mut view = structure_view(if write { &db } else { &stored }, &project);
     if let Some(object) = view.as_object_mut() {
         object.insert("changed".to_string(), serde_json::json!(report.changed));
         object.insert("skipped".to_string(), serde_json::json!(report.skipped));
@@ -1131,7 +1213,7 @@ fn structure_view(db: &StructureDb, project: &Project) -> serde_json::Value {
         "structure": db,
         "problems": structure_validate::validate(db, project),
         // What the editor offers rather than lets the operator type: the flow
-        // names this book uses, and which of them is the body track.
+        // names this book uses, and which of them is the default flow.
         "flow_names": project.flows.iter().map(|f| &f.name).collect::<Vec<_>>(),
         "default_flow_name": project.default_flow_name(),
     })

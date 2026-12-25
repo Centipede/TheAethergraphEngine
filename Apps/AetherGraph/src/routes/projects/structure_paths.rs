@@ -52,7 +52,7 @@ pub struct SectionRow<'a> {
     /// organises its children as flows. See [`is_flow`].
     pub is_flow: bool,
     /// Whether this node is the one its parent named in
-    /// `subsection_default_flow`: the transparent body track.
+    /// `subsection_default_flow`: the transparent default flow.
     pub is_default_flow: bool,
     /// Whether this node added a segment of its own to `path_coded`, or merely
     /// inherited its parent's whole.

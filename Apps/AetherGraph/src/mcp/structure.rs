@@ -30,12 +30,32 @@ pub struct ListSectionsArgs {
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
-pub struct SetSectionPropertiesArgs {
+pub struct ChangeSectionPropertiesArgs {
     /// The project's `machine_name`.
     pub machine_name: String,
+    /// One entry per section, each with its own values. Pass everything you have
+    /// worked out in one call -- forty chapters with forty titles -- so the book
+    /// is written once. A section named twice, or one the book does not hold,
+    /// refuses the whole call.
+    pub sections: Vec<SectionPropertiesEdit>,
+    /// Overwrite values that are already set. One flag for the whole call: the
+    /// user corrects by hand what a sweep could not place, and a run that
+    /// overwrote would undo that silently. Set it only because their wording
+    /// asked you to -- "fix the chapters that have no code" is the default,
+    /// "renumber all the chapters" is the opt-in. Split the call when some
+    /// entries need it and others must not have it.
+    #[serde(default)]
+    pub reassign: bool,
+}
+
+/// SectionPropertiesEdit names one section and what it is to be given.
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct SectionPropertiesEdit {
     /// Which section, by its `path_full` from `list_sections` -- `ch4.main.sec2`.
     /// Not its coded path: codes move when a book is renumbered, and an edit has
-    /// to land on the section you meant even midway through that.
+    /// to land on the section you meant even midway through that. Read as the
+    /// book stood before this call, so it cannot be an address another entry
+    /// here creates.
     pub path_full: String,
     /// The bare code this section contributes to a coded path: `IV`, never
     /// `Chapter IV`. Codes are joined with dots, so a level word here would
@@ -60,13 +80,6 @@ pub struct SetSectionPropertiesArgs {
     /// it creates the book's default track and moves the existing children down
     /// into it, exactly as `add_flows` would.
     pub subsection_type: Option<String>,
-    /// Overwrite values that are already set. Off by default: the user corrects
-    /// by hand what a sweep could not place, and a run that overwrote would
-    /// undo that silently. Set it only because their wording asked you to --
-    /// "fix the chapters that have no code" is the default, "renumber all the
-    /// chapters" is the opt-in.
-    #[serde(default)]
-    pub reassign: bool,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -81,7 +94,7 @@ pub struct NumberSectionsArgs {
     /// book.
     pub under: Option<String>,
     /// Overwrite codes that are already set. Off by default; see
-    /// `set_section_properties`.
+    /// `change_section_properties`.
     #[serde(default)]
     pub reassign: bool,
 }
@@ -134,7 +147,7 @@ pub struct SectionEntry {
     /// True for a parallel track rather than a numbered section. Derived from
     /// the parent, never stored.
     pub is_flow: bool,
-    /// True for the parent's body track: the one that contributes no segment to
+    /// True for the parent's default flow: the one that contributes no segment to
     /// the coded path and that the breadcrumb leaves out.
     pub is_default_flow: bool,
     pub number_code: Option<String>,
@@ -205,7 +218,7 @@ pub struct SectionList {
     /// What the tree currently breaks, if anything. Worth reading before
     /// editing: a sweep's job is to settle what these name.
     pub problems: Vec<ProblemEntry>,
-    /// The flow names this book allows, and which of them is the body track --
+    /// The flow names this book allows, and which of them is the default flow --
     /// the only names `add_flows` accepts.
     pub flow_names: Vec<String>,
     pub default_flow_name: Option<String>,

@@ -615,6 +615,16 @@ pub fn sync_page_db_change(
     });
 }
 
+/// HeadingFact is what one heading block on a page says, together with the flow
+/// its carea puts it in.
+#[derive(Debug, Default, Clone)]
+pub struct HeadingFact {
+    /// The OCR text of the block.
+    pub text: String,
+    /// The flow its carea is assigned to, where it has one.
+    pub flow: Option<String>,
+}
+
 /// The OCR text of named heading blocks, keyed `page/block_id`.
 ///
 /// For the Codex, which turns a headline into a section and wants the heading's
@@ -622,16 +632,48 @@ pub fn sync_page_db_change(
 /// title is the operator's from then on -- `Section::title` is "the headline as
 /// the book prints it", which is not always what the recogniser read -- so this
 /// supplies a starting point and never corrects one later.
-///
-/// Reading is per page, not per heading: a page is parsed once however many of
-/// its headings were asked for. A page that cannot be read contributes nothing
-/// rather than failing the call, since a section with no title is worth more
-/// than no section.
 pub fn heading_texts(
     projects_dir: &PathBuf,
     machine_name: &str,
     wanted: &[(String, String)],
 ) -> HashMap<String, String> {
+    heading_facts(projects_dir, machine_name, wanted)
+        .into_iter()
+        .map(|(key, fact)| (key, fact.text))
+        .collect()
+}
+
+/// Book position by printed page name, as `Page::index` records it.
+///
+/// The structure database is keyed by page name and knows nothing of order, so
+/// anything that has to put two headings in reading order needs this. A page
+/// with no name cannot be addressed by the structure database at all and is
+/// left out; a name two pages share resolves to the first, the same reading
+/// `heading_facts` takes.
+pub fn page_order(projects_dir: &PathBuf, machine_name: &str) -> HashMap<String, usize> {
+    let page_db = load_page_db(projects_dir, machine_name);
+    let mut order = HashMap::new();
+    for page in &page_db.pages {
+        if page.name.is_empty() {
+            continue;
+        }
+        order.entry(page.name.clone()).or_insert(page.index);
+    }
+    order
+}
+
+/// The text and the flow of named heading blocks, keyed `page/block_id`.
+///
+/// Reading is per page, not per heading: a page is parsed once however many of
+/// its headings were asked for, and both facts come out of that one parse. A
+/// page that cannot be read contributes nothing rather than failing the call,
+/// since a section with no title is worth more than no section -- a caller that
+/// needs the flow has to treat an absent fact as "not known" and say so.
+pub fn heading_facts(
+    projects_dir: &PathBuf,
+    machine_name: &str,
+    wanted: &[(String, String)],
+) -> HashMap<String, HeadingFact> {
     let page_db = load_page_db(projects_dir, machine_name);
 
     // `Headline::page` holds the printed page name, so the scan stem has to be
@@ -663,12 +705,17 @@ pub fn heading_texts(
         let Some(parsed) = crate::hocr_parser::parse(&html, ParserConfig::default()) else {
             continue;
         };
-        for block in parsed.careas.iter().flat_map(|carea| carea.blocks.iter()) {
-            if block_ids.contains(&block.id.as_str()) {
-                out.insert(
-                    format!("{page_name}/{}", block.id),
-                    crate::mcp::features::block_text(block),
-                );
+        for carea in &parsed.careas {
+            for block in &carea.blocks {
+                if block_ids.contains(&block.id.as_str()) {
+                    out.insert(
+                        format!("{page_name}/{}", block.id),
+                        HeadingFact {
+                            text: crate::mcp::features::block_text(block),
+                            flow: carea.flow.clone(),
+                        },
+                    );
+                }
             }
         }
     }

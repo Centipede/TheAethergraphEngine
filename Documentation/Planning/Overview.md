@@ -20,7 +20,8 @@ Two rules, both of which the Codex relies on:
   so that a flow means the same thing in every chapter of the book.
 - The name marked default is the one the *Add flows* tool assigns as a parent's
   `subsection_default_flow`. *main* by convention, but the marking is what counts, not the name — a
-  book whose body track is called *body* must work the same way.
+  book whose default flow is called *body* must work the same way. The UI calls it the
+  *default container*; in code and comments it is the default flow.
 
 Renaming or removing a flow name that sections already use has to be decided before this is built.
 Removal at least needs to be refused while any section still uses the name.

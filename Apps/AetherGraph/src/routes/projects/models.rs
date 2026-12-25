@@ -139,6 +139,30 @@ impl Default for EditorPalette {
     }
 }
 
+/// A project as the start screen lists it.
+///
+/// The start screen only ever showed the name and the machine name, but it was
+/// served the whole of `project.toml` -- palettes, flows, layouts -- for every
+/// project on disk. This carries the identity fields plus the two numbers that
+/// say how big a book is and how much is outstanding on it, and nothing else.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct ProjectListEntry {
+    pub name: String,
+    pub machine_name: String,
+    pub abbrev: Option<String>,
+    pub description: Option<String>,
+    /// Pages in the page database.
+    ///
+    /// `None` when `pagedata.json` is there but will not parse: a damaged file
+    /// is not an empty book, and showing "0 pages" for one would be a lie the
+    /// user could act on.
+    pub page_count: Option<usize>,
+    /// Work items still open -- the same count the nav bar badges.
+    ///
+    /// `None` on an unreadable `worknotes.json`, for the reason above.
+    pub open_work_items: Option<usize>,
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Project {
     pub name: String,
@@ -615,7 +639,7 @@ pub struct Section {
     ///
     /// Required of every node but one, and unique among its siblings. The
     /// exception is a parent's default flow, which carries none: that is what
-    /// makes the body track transparent. `None` here is therefore either a
+    /// makes the default flow transparent. `None` here is therefore either a
     /// default flow or a validation error, never a cue to fall back on
     /// `path_id` -- see `structure_validate`.
     #[serde(default)]

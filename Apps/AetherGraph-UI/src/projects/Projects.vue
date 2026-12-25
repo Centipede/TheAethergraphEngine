@@ -15,24 +15,76 @@
         Loading projects…
       </p>
 
-      <ul v-else-if="projects.length > 0" class="project-list">
-        <li
-            v-for="project in projects"
-            :key="project.machine_name"
-            class="project-list-item"
-        >
-          <RouterLink
-              :to="`/projects/${project.machine_name}`"
-              class="project-link"
+      <template v-else-if="projects.length > 0">
+        <div v-if="projects.length > 1" class="list-controls">
+          <sl-input
+              class="filter-input"
+              size="small"
+              clearable
+              placeholder="Filter by title"
+              :value="filterText"
+              @sl-input="filterText = ($event.target as HTMLInputElement).value"
+              @sl-clear="filterText = ''"
           >
-            {{ project.name }}
-          </RouterLink>
+            <sl-icon slot="prefix" name="search"></sl-icon>
+          </sl-input>
 
-          <span class="project-machine-name">
-            {{ project.machine_name }}
-          </span>
-        </li>
-      </ul>
+          <label class="sort-field">
+            <span class="sort-label">Sort</span>
+            <sl-select
+                size="small"
+                class="sort-select"
+                :value="sort"
+                @sl-change="sort = ($event.target as HTMLInputElement).value as ProjectSort"
+            >
+              <sl-option v-for="option in PROJECT_SORTS" :key="option.sort" :value="option.sort">
+                {{ option.label }}
+              </sl-option>
+            </sl-select>
+          </label>
+        </div>
+
+        <ul v-if="visibleProjects.length > 0" class="project-list">
+          <li
+              v-for="project in visibleProjects"
+              :key="project.machine_name"
+              class="project-list-item"
+          >
+            <div class="project-identity">
+              <RouterLink
+                  :to="`/projects/${project.machine_name}`"
+                  class="project-link"
+              >
+                {{ project.name }}
+              </RouterLink>
+
+              <span class="project-machine-name">
+                {{ project.machine_name }}
+              </span>
+            </div>
+
+            <div class="project-counts">
+              <span class="count-pages" :class="{ unknown: project.page_count === null }">
+                {{ pagesLabel(project) }}
+              </span>
+              <span
+                  v-if="project.open_work_items === null"
+                  class="count-work unknown"
+                  title="The work-item file could not be read"
+              >work unknown</span>
+              <span
+                  v-else-if="project.open_work_items > 0"
+                  class="count-work"
+                  :title="`${project.open_work_items} work item(s) to do`"
+              >{{ project.open_work_items }} to do</span>
+            </div>
+          </li>
+        </ul>
+
+        <p v-else class="muted no-match">
+          No project matches “{{ filterText.trim() }}”.
+        </p>
+      </template>
 
       <p v-else class="muted">
         No projects yet.
@@ -102,9 +154,11 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref } from 'vue';
 import { useHead } from '@unhead/vue';
-import type { Project, ProjectCreateForm } from '../types/project';
+import type { Project, ProjectCreateForm, ProjectListEntry } from '../types/project';
+import type { ProjectSort } from '../utils/projectList';
+import { PROJECT_SORTS, arrangeProjects } from '../utils/projectList';
 import NotesEditor from './agent/NotesEditor.vue';
 
 useHead({
@@ -120,10 +174,20 @@ useHead({
   */
 });
 
-const projects = ref<Project[]>([]);
+const projects = ref<ProjectListEntry[]>([]);
 const isLoading = ref(false);
 const isCreating = ref(false);
 const errorMessage = ref('');
+
+// Filter and order live in the page, not the URL or storage: a shelf of books
+// is read top to bottom, and the filter is a way of reaching one of them now,
+// not a view the user would want restored a week later.
+const filterText = ref('');
+const sort = ref<ProjectSort>('name');
+
+const visibleProjects = computed(() =>
+    arrangeProjects(projects.value, filterText.value, sort.value),
+);
 
 const userEditedMachineName = ref(false);
 
@@ -135,6 +199,18 @@ const newProject = reactive<ProjectCreateForm>({
   name: '',
   machine_name: '',
 });
+
+/**
+ * What the page says about a book's size.
+ *
+ * A null count means the page database would not parse -- saying "0 pages" for
+ * a book that may hold four hundred would be worse than saying nothing.
+ */
+function pagesLabel(project: ProjectListEntry): string {
+  if (project.page_count === null) return 'pages unknown';
+  if (project.page_count === 0) return 'no pages yet';
+  return project.page_count === 1 ? '1 page' : `${project.page_count} pages`;
+}
 
 function machineNameFromProjectName(name: string): string {
   return name
@@ -162,7 +238,7 @@ async function loadProjects(): Promise<void> {
       throw new Error(`Failed to load projects: ${response.status}`);
     }
 
-    projects.value = await response.json() as Project[];
+    projects.value = await response.json() as ProjectListEntry[];
   } catch (error) {
     console.error(error);
     errorMessage.value = 'Could not load projects.';
@@ -188,10 +264,19 @@ async function createProject(): Promise<void> {
       throw new Error(`Failed to create project: ${response.status}`);
     }
 
+    // Creation answers with the project's metadata, not a list entry. Both
+    // counts are nought by construction -- a project is made with no pages and
+    // no work items -- so the row is built here rather than refetching.
     const createdProject = await response.json() as Project;
-    console.log('Created project:', createdProject);
 
-    projects.value.push(createdProject);
+    projects.value.push({
+      name: createdProject.name,
+      machine_name: createdProject.machine_name,
+      abbrev: createdProject.abbrev,
+      description: createdProject.description,
+      page_count: 0,
+      open_work_items: 0,
+    });
 
     newProject.name = '';
     newProject.machine_name = '';
@@ -221,6 +306,9 @@ onMounted(() => {
   line-height: 1.5;
 }
 
+/* The page scrolls itself: the app shell is `overflow: hidden` at a fixed
+   height, so with more than a screenful of books neither the last of them nor
+   the create form below them could be reached. */
 .projects-layout {
   position: relative;
   box-sizing: border-box;
@@ -228,6 +316,10 @@ onMounted(() => {
   max-width: 80rem;
   margin: 0 auto;
   padding: 2rem 1rem;
+
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .logo-sidebar {
@@ -270,34 +362,35 @@ onMounted(() => {
   }
 }
 
-.logo-sidebar {
-  flex: 0 0 12rem;
-  padding-top: 1rem;
+.list-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1rem;
+  margin-top: 1rem;
 }
 
-.main-logo {
-  width: 100%;
-  height: auto;
-  opacity: 0.9;
+.filter-input {
+  flex: 1 1 14rem;
 }
 
-.projects-page {
-  flex: 0 1 48rem;
-  box-sizing: border-box;
-  padding: 0;
+.sort-field {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
 }
 
-@media (max-width: 900px) {
-  .projects-layout {
-    flex-direction: column;
-    align-items: center;
-    gap: 2rem;
-  }
+.sort-label {
+  font-size: 0.8rem;
+  color: var(--color-text-muted);
+}
 
-  .logo-sidebar {
-    flex: 0 0 auto;
-    width: 8rem;
-  }
+.sort-select {
+  width: 11rem;
+}
+
+.no-match {
+  margin: 1rem 0 2rem;
 }
 
 .project-list {
@@ -307,8 +400,17 @@ onMounted(() => {
 }
 
 .project-list-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
   padding: 0.75rem 0;
   border-bottom: 1px solid var(--color-border);
+}
+
+.project-identity {
+  min-width: 0;
 }
 
 .project-link {
@@ -326,6 +428,42 @@ onMounted(() => {
   margin-left: 0.5rem;
   font-size: 0.8rem;
   color: var(--color-text-muted);
+}
+
+.project-counts {
+  display: flex;
+  align-items: baseline;
+  gap: 0.75rem;
+  white-space: nowrap;
+}
+
+.count-pages {
+  font-size: 0.8rem;
+  color: var(--color-text-muted);
+}
+
+/* A count the server could not work out, rather than a count of nothing. */
+.count-pages.unknown,
+.count-work.unknown {
+  font-style: italic;
+}
+
+.count-work {
+  padding: 0 0.5rem;
+  border-radius: 999px;
+  background: var(--color-accent, #0d6efd);
+  color: #fff;
+  font-size: 0.7rem;
+  font-weight: 700;
+  line-height: 1.4rem;
+}
+
+.count-work.unknown {
+  background: none;
+  color: var(--color-text-muted);
+  font-weight: 400;
+  font-size: 0.8rem;
+  padding: 0;
 }
 
 .muted {
