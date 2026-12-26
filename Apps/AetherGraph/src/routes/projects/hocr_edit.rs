@@ -2,9 +2,10 @@
 //!
 //! The REST handlers and the MCP tools do the same work on the same files, so the work
 //! lives here rather than in either of them. In particular [`persist`] is the single
-//! place that knows an hOCR write must also reconcile the structure database: adding a
-//! second write path that forgot that would leave headlines pointing at blocks that no
-//! longer exist.
+//! place that knows an hOCR write must also reconcile the structure database and the
+//! section mappings: adding a second write path that forgot that would leave headlines
+//! pointing at blocks that no longer exist, and sections compiled from blocks that have
+//! moved out of them.
 //!
 //! This is the layer where an edit is a decision rather than a mutation, which is what
 //! divides it from `impl HocrPage`. The methods there take indices and assume someone has
@@ -21,6 +22,7 @@
 //! agent it belongs at an edge.
 
 use crate::hocr_parser::{HocrBlockKind, HocrPage, HocrPath};
+use crate::routes::projects::section_map;
 use crate::routes::projects::storage;
 use crate::routes::projects::structure_sync;
 use std::path::PathBuf;
@@ -572,10 +574,18 @@ pub fn persist(
     machine_name: &str,
     stem: &str,
 ) -> Result<(), String> {
+    // Read before writing: the mapping pass has to know whether this edit
+    // changed anything a mapping is derived from, and the only record of how
+    // the page looked a moment ago is the file about to be overwritten. Skipped
+    // entirely in a project with no mappings, which is every project until a
+    // section has been compiled.
+    let before = section_map::fingerprint_on_disk(projects_dir, machine_name, stem);
+
     let html = page.to_hocr_html();
     storage::save_hocr_edited(projects_dir, machine_name, stem, &html)
         .map_err(|e| format!("could not write hOCR for '{stem}': {e}"))?;
     structure_sync::sync_page(projects_dir, machine_name, stem, page);
+    section_map::sync_page(projects_dir, machine_name, before, page);
     Ok(())
 }
 

@@ -69,3 +69,25 @@ Pass every section in one call -- all ten chapters at once, not ten calls.
 and where it hangs, is the user's decision: a book that wants a flow level under each
 chapter cannot have H2 headings filed under H1 by a machine. So the tree is built by hand,
 yours or theirs, and nothing reconciles it behind you.
+
+## What a structure edit also writes
+
+Once a section has been compiled, the book carries the mapping between the tree and the
+blocks: one file per section under `sections/mappings/`, and an `in_section_pf` property on
+every block of every page a section draws on. Both are derived, and every structure edit
+rebuilds them in the same call that saves the tree. Three things follow that are worth
+telling the user before a large edit rather than after:
+
+- **Renaming a `path_id` rewrites pages.** `path_full` names the mapping files and the
+  property on each block, so re-parenting or renaming a node rewrites the hOCR of every page
+  beneath it. The text is untouched -- it is a relabelling -- but the files change, and on a
+  long chapter that is hundreds of pages.
+- **Deleting a section deletes its compiled output.** The mapping and the whole
+  `compilations/<path_full>/` folder go with it, images included. The section's own
+  properties are all that a later rebuild needs, so a section deleted by mistake is retyped
+  rather than recovered. Ask before deleting a section that has been compiled.
+- **A move keeps it.** A section that moves takes its compiled text with it, since nothing
+  about a section's content depends on where it sits.
+
+The report's `map` says what the pass did. A book nothing has been compiled from has no
+mappings, and none of this happens at all.

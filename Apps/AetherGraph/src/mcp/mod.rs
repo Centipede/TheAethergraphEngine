@@ -58,6 +58,7 @@ use crate::routes::projects::models::{
     Actor, Audience, Page, PageDb, Project, SectionKind, StructureDb, SubsectionType, WorkItem,
     WorkItemKind, WorkScope, WorkStatus, WorkTarget,
 };
+use crate::routes::projects::structure_commit::{self, Commit};
 use crate::routes::projects::{structure_edit, structure_paths, structure_validate};
 use crate::routes::projects::hocr_edit;
 use crate::routes::projects::storage;
@@ -512,39 +513,39 @@ impl AetherGraphMcp {
         project: &Project,
         report: structure_edit::EditReport,
     ) -> Result<Json<structure::StructureEditResult>, McpError> {
-        let problems = structure_validate::validate(&db, project);
-
-        if !structure_validate::may_save(&problems) {
-            let blocking: Vec<String> = problems
-                .iter()
-                .filter(|p| p.kind.blocks_save())
-                .map(|p| format!("{} {}", p.path_full, p.message))
-                .collect();
-            return Err(McpError::invalid_params(
+        // Through `structure_commit`, which is also what the Codex's endpoints
+        // use: validating, writing and bringing the mappings into line with the
+        // new tree has to mean the same thing whichever side asked for the
+        // edit.
+        match structure_commit::commit(
+            &self.state.projects_dir,
+            machine_name,
+            project,
+            &db,
+            true,
+            !report.changed.is_empty(),
+        ) {
+            Commit::Refused { problems } => Err(McpError::invalid_params(
                 format!(
                     "That edit would leave the structure tree breaking an invariant, so \
                      nothing was written: {}",
-                    blocking.join(" | ")
+                    Commit::blocking(&problems).join(" | ")
                 ),
                 None,
-            ));
+            )),
+            Commit::Failed { error } => Err(McpError::internal_error(error, None)),
+            Commit::Saved {
+                problems,
+                saved,
+                map,
+            } => Ok(Json(structure::StructureEditResult::new(
+                machine_name,
+                report,
+                saved,
+                problems,
+                map,
+            ))),
         }
-
-        let saved = !report.changed.is_empty();
-        if saved {
-            storage::save_structure_db_atomic(
-                &self.state.project_structuredb_path(machine_name),
-                &db,
-            )
-            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        }
-
-        Ok(Json(structure::StructureEditResult::new(
-            machine_name,
-            report,
-            saved,
-            problems,
-        )))
     }
 
     fn project(&self, machine_name: &str) -> Result<Project, McpError> {

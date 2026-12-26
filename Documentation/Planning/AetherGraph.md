@@ -110,7 +110,7 @@ Organised as a tree of section objects where each section object have these prop
 | **title** | yes | yes | The whole headline as the book prints it. "Chapter IV - The Mongol Invasion". Pure text, cleaned up... can be different from the OCR text in the associated headline. |
 | **pure_title** | optional | yes | The human name with the bells and whistles stripped. "The Mongol Invasion". A book that numbers a chapter but does not name it has nothing to put here. |
 | **title_prefix** | optional | yes | The printed designation. "Chapter IV". Normally composed from the level's title_word plus number_code; stored only where a book breaks its own pattern ("Part One", "Appendix A", a chapter whose designation the OCR renders as "IV ·"). |
-| **is_floating** | yes | as `is_linked`, inverted | If yes, this section is not attached to a concrete headline. Usually, flows are not linked to headlines, sections are. |
+| **is_floating** | yes | as `is_linked`, inverted | If yes, this section is not attached to a concrete headline. Usually, flows are not linked to headlines, sections are. It says nothing about content: a `footnotes` flow is handed its whole track and turns it into paragraphs. Having no headline costs a section its starting cut, never its blocks — which is to say it can have no *subsections*, since a subsection is a cut. |
 | **is_orphaned** | yes | yes | If yes, the headline is no longer valid. They are only retained for survival's sake. |
 | **linked_headline** | when not floating | as `headline` | The associated hOCR block element that causes this to exist: **page** and **block id** (hOCR block id). |
 | **subsection_principle** | yes | as `subsection_type` | Section or flow: how subsections are organised. Either they come in _sequence (sections)_ or they are _parallel (flows)_, which basically means there is no concept of a first or last subsection. Use parallel sections for footnotes, boxes etc. A parent cannot have a mix of child sections and child flows. |
@@ -291,21 +291,20 @@ its own answer to "which sections is this page part of", so nothing has to read 
 project to find out, and Folios can colour a block by its section without consulting the structure
 database at all.
 
-Suggested spelling, with the final decision left to the implementers: an HTML attribute of its own on
-the block element, rather than another property inside the hOCR `title` microformat.
+Settled: it goes in the `title` microformat, as one more property.
 
 ```html
-<p class="ocr_par" id="par19" title="bbox 94 1320 1520 1584" in_section_pf="ch1.main.sec2">
+<p class="ocr_par" id="par19" title="bbox 94 1320 1520 1584; in_section_pf ch1.main.sec2">
 ```
 
-The argument for a separate attribute is that it is a cross-reference maintained by AetherGraph
-rather than anything the OCR observed, and that the frontend can select a section's blocks with one
-selector instead of parsing a property string. The argument against is consistency: flow and layout
-are the closest analogue — also assigned by AetherGraph, also pointing at a project-level object —
-and both live in `title` as `; flow main` (`hocr_parser/html.rs:48-63`). Whichever way it goes, it is
-worth settling as a rule for the next such field rather than one attribute at a time.
+The case for an attribute of its own was that this is a cross-reference AetherGraph maintains rather
+than anything the OCR observed, and that the frontend could then select a section's blocks with one
+selector instead of parsing a property string. Consistency won: flow and layout are the closest
+analogue — also assigned by AetherGraph, also pointing at a project-level object — and both live in
+`title` as `; flow main` (`hocr_parser/html.rs`). One place to look for a cross-reference on an hOCR
+element is worth more than one convenient selector, and this is the rule for the next such field too.
 
-Three consequences follow from the back-reference, whatever it is spelled:
+Three consequences follow from the back-reference:
 
 - **A move becomes a project-wide write.** path_full would now be written down in three places —
   mapping filenames, compilation folders, and every block of every page beneath the moved node — so
@@ -315,13 +314,17 @@ Three consequences follow from the back-reference, whatever it is spelled:
   first compile of a section creates an edited copy of every page it touches, whether or not the
   operator has edited those pages by hand.
 - **A block can be orphaned too.** A block citing a section that has since been deleted is the
-  block-level counterpart of an orphaned headline, and wants the same treatment: retained, flagged,
-  and cleared by the next compile rather than silently dropped.
+  block-level counterpart of an orphaned headline. As built it is never left dangling: the rebuild
+  runs inside the same save that deleted the section, so the property is cleared in the same breath.
+  A dangling back-reference is therefore a bug rather than a state the model holds.
 
-One question the suggestion leaves open: whether the headline block that opens a section also carries
-the attribute, pointing at the section it opens. The headlines list already records that link from
-the other side, so this would be the second record of one fact — the same objection that keeps
-**type** off a section object.
+The headline block that opens a section carries the property too, pointing at the section it opens,
+and appears in that section's mapping as a `heading` content block. The objection was that the
+headlines list already records the link from the other side — the same objection that keeps **type**
+off a section object — but it does not hold here. Leaving the heading out would make the mapping and
+the back-references two *different* readings of one page instead of two spellings of the same one,
+and that correspondence is what lets a page write be tested for "did this change anything a mapping
+is derived from" without reading the book.
 
 #### Moving a section renames its files
 
@@ -347,9 +350,52 @@ between a laptop and a bigger machine. The rule is deliberately tighter than the
 machine_name follows (`is_valid_machine_name`), which also admits uppercase and any Unicode letter.
 
 As built, nothing enforces it: `structure_validate` checks that siblings do not share a path_id and
-nothing further, and the Codex editor accepts whatever is typed into the field.
+nothing further, and the Codex editor accepts whatever is typed into the field. The one place the
+rule is applied is pruning: `section_map` refuses to delete a compilation folder whose name is not
+shaped like a path_full, since that pass removes a directory tree and has no business trusting a
+directory listing.
 
+### The mapping, as built
 
+`routes/projects/section_map.rs` holds all of it, built like `structure_sync`: a pure core over facts,
+then a thin I/O wrapper.
+
+**The machine.** The flow is the outer loop. A node whose children are parallel tracks hands each
+track the blocks of the careas assigned to it, across every page, in document order; a node whose
+children are sequential sections cuts its stream at its children's headlines; both recurse. That
+order is not a detail. Because the stream is partitioned by track *before* `break_from_*` is read, a
+footnote carea sitting between two body careas cannot interrupt a body paragraph that spans them.
+
+**Joining.** Both sides of a boundary get a vote and the firmer one wins, so an operator's `assigned`
+beats a detector's `suggested` whichever side it sits on. Equally firm and disagreeing is left as a
+break, and so is silence: a page nobody has bridged compiles to one logical block per hOCR block.
+Burying a doubtful join inside a compiled paragraph hides what Bridge mode is there to show.
+
+**Scope.** A rebuild is whole-book, because a section's stream is cut from the book's: a heading
+appearing on one page changes what every later page belongs to, so there is no honest way to rebuild
+part of it. What keeps that affordable is a fingerprint of everything on a page the mapping is
+derived from — carea tracks, block ids and kinds, both break verdicts, and nothing else.
+`hocr_edit::persist` takes it from the file it is about to overwrite and compares it with what it
+wrote, so correcting a word costs one page parse and no rebuild, while retyping a block, bridging
+one, or moving a carea to another track triggers one. A book with no mappings at all pays nothing:
+the question is not even asked.
+
+**Where it is called from.** Two write paths, each already the only one of its kind.
+`hocr_edit::persist` is where a page reaches disk. `routes/projects/structure_commit.rs` is now where
+a tree does — the Codex's whole-tree PUT, its per-operation endpoints and the MCP structure tools all
+go through it, where before each validated and wrote for itself. Validate, write, then derive: by the
+time the mapping pass runs, the tree the operator asked for is already saved, so a failed rebuild
+leaves stale mappings rather than a lost edit, and the next rebuild corrects them.
+
+**A split inherits.** `split_block` hands both halves the section the block was in, since splitting a
+paragraph moves no text off the page. A merge keeps the first block's, which it gets for free.
+
+**Pruning.** An orphaned or deleted section has its `mappings/<path_full>.json` and its whole
+`compilations/<path_full>/` removed, images and all. Its properties stay in `sectiondata.json`, which
+is everything an un-orphan needs, and the next rebuild restores the rest. A *moved* section is the
+exception the decision above calls for: with no section identity to match on, a mapping about to be
+deleted whose content blocks are identical to one just written under another name is that same
+section at its new address, and its compilation folder is carried over rather than deleted.
 
 ## Level scheme
 

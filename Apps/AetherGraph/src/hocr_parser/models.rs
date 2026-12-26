@@ -201,6 +201,21 @@ pub struct HocrBlock {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metrics: Option<HocrBlockMetrics>,
     pub kind: HocrBlockKind,
+    /// The `path_full` of the section this block belongs to, as
+    /// `routes::projects::section_map` last derived it: `ch1.main.sec2`.
+    ///
+    /// A back-reference, and the one property of a block that no recogniser
+    /// observed and no operator typed. It is written so that a page can answer
+    /// "which sections am I part of" on its own -- Folios colours a block by
+    /// its section without consulting the structure database, and an
+    /// incremental sync can resume a cross-page walk from the preceding page
+    /// instead of reading the book.
+    ///
+    /// Derived, so never authoritative: a mapping rebuild overwrites it
+    /// wholesale, and a block citing a section that has since gone is the
+    /// block-level counterpart of an orphaned headline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_section_pf: Option<String>,
     pub lines: Vec<HocrLine>,
 }
 

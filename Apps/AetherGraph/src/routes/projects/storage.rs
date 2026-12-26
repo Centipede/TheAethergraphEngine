@@ -69,6 +69,25 @@ pub fn structuredb_path(projects_dir: &PathBuf, machine_name: &str) -> PathBuf {
         .join("sectiondata.json")
 }
 
+/// Where a project keeps everything about its sections.
+pub fn sections_dir(projects_dir: &PathBuf, machine_name: &str) -> PathBuf {
+    projects_dir.join(machine_name).join("sections")
+}
+
+/// One derived mapping per section, named by `path_full`.
+///
+/// Named by `path_full` and not by an opaque id because the operator browses
+/// this folder: `part1.ch7.json` is a filename they can read, and a section
+/// that moves has its file renamed rather than orphaned under the old name.
+pub fn mappings_dir(projects_dir: &PathBuf, machine_name: &str) -> PathBuf {
+    sections_dir(projects_dir, machine_name).join("mappings")
+}
+
+/// One folder per compiled section, named by `path_full`.
+pub fn compilations_dir(projects_dir: &PathBuf, machine_name: &str) -> PathBuf {
+    sections_dir(projects_dir, machine_name).join("compilations")
+}
+
 pub fn load_page_db(path: &std::path::Path) -> PageDb {
     fs::read_to_string(path)
         .ok()

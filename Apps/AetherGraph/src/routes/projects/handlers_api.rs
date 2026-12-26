@@ -7,9 +7,10 @@ use crate::routes::projects::forms::{
 };
 use crate::routes::projects::models::{IMPORT_ORDER_GAP, Page, PageDb, Project, StructureDb};
 use crate::routes::projects::{
-    hint_blocks, images, storage, structure_edit, structure_paths, structure_sync,
-    structure_validate,
+    hint_blocks, images, storage, structure_commit, structure_edit, structure_paths,
+    structure_sync, structure_validate,
 };
+use crate::routes::projects::structure_commit::Commit;
 use crate::state::AppState;
 use crate::hocr_parser::ParserConfig;
 use crate::hocr_parser::navigation::{preceding_block, succeeding_block};
@@ -891,22 +892,24 @@ pub async fn put_project_structure(
     // later reader to discover; an incomplete one -- a code a sweep could not
     // settle -- is saved with the problem reported alongside it. See
     // `structure_validate::ProblemKind::blocks_save`.
-    let problems = structure_validate::validate(&db, &project);
-    if !structure_validate::may_save(&problems) {
-        return (
+    match structure_commit::commit(
+        &state.projects_dir,
+        &machine_name,
+        &project,
+        &db,
+        true,
+        true,
+    ) {
+        Commit::Refused { problems } => (
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(serde_json::json!({
                 "error": "The structure tree breaks an invariant and was not saved.",
                 "problems": problems,
             })),
         )
-            .into_response();
-    }
-
-    let path = state.project_structuredb_path(&machine_name);
-    match storage::save_structure_db_atomic(&path, &db) {
-        Ok(_) => Json(structure_view(&db, &project)).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+            .into_response(),
+        Commit::Failed { error } => (StatusCode::INTERNAL_SERVER_ERROR, error).into_response(),
+        Commit::Saved { .. } => Json(structure_view(&db, &project)).into_response(),
     }
 }
 
@@ -1162,29 +1165,38 @@ where
         Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
     };
 
-    let problems = structure_validate::validate(&db, &project);
-    if !structure_validate::may_save(&problems) {
-        return (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(serde_json::json!({
-                "error": "That edit would leave the structure tree breaking an invariant, \
-                          so nothing was written.",
-                "problems": problems,
-            })),
-        )
-            .into_response();
-    }
-
-    if write && !report.changed.is_empty() {
-        if let Err(e) = storage::save_structure_db_atomic(&path, &db) {
-            return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+    let map = match structure_commit::commit(
+        &state.projects_dir,
+        machine_name,
+        &project,
+        &db,
+        write,
+        !report.changed.is_empty(),
+    ) {
+        Commit::Refused { problems } => {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(serde_json::json!({
+                    "error": "That edit would leave the structure tree breaking an invariant, \
+                              so nothing was written.",
+                    "problems": problems,
+                })),
+            )
+                .into_response();
         }
-    }
+        Commit::Failed { error } => {
+            return (StatusCode::INTERNAL_SERVER_ERROR, error).into_response();
+        }
+        Commit::Saved { map, .. } => map,
+    };
 
     let mut view = structure_view(if write { &db } else { &stored }, &project);
     if let Some(object) = view.as_object_mut() {
         object.insert("changed".to_string(), serde_json::json!(report.changed));
         object.insert("skipped".to_string(), serde_json::json!(report.skipped));
+        // What keeping the mappings in step with this edit cost, where there
+        // were any to keep. Null in a book nothing has been compiled from.
+        object.insert("map".to_string(), serde_json::json!(map));
     }
     Json(view).into_response()
 }

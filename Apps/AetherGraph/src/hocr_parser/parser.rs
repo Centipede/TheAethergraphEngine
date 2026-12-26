@@ -168,6 +168,10 @@ pub fn parse(html: &str, _config: ParserConfig) -> Option<HocrPage> {
                     if let Some(s) = block_title_map.get("break_from_following") {
                         hints.break_from_following = Evidence::from_hocr_string(s);
                     }
+                    let in_section_pf = block_title_map
+                        .get("in_section_pf")
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty());
                     let block = HocrBlock {
                         level: "block".to_string(),
                         id: block_id,
@@ -176,6 +180,7 @@ pub fn parse(html: &str, _config: ParserConfig) -> Option<HocrPage> {
                         hints,
                         metrics: None,
                         kind,
+                        in_section_pf,
                         lines,
                     };
 
