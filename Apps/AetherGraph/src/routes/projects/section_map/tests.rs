@@ -10,6 +10,7 @@ fn par(id: &str) -> BlockFact {
     BlockFact {
         id: id.to_string(),
         kind: ContentKind::Paragraph,
+        hocr_kind: HocrBlockKind::Paragraph,
         break_from_preceding: Evidence::Untested,
         break_from_following: Evidence::Untested,
         in_section_pf: None,
@@ -27,6 +28,7 @@ fn continues(id: &str) -> BlockFact {
 fn heading(id: &str) -> BlockFact {
     BlockFact {
         kind: ContentKind::Heading,
+        hocr_kind: HocrBlockKind::Chapter,
         ..par(id)
     }
 }

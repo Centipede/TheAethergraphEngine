@@ -219,9 +219,12 @@ pub struct HocrBlock {
     pub lines: Vec<HocrLine>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HocrBlockKind {
+    /// The default, since a block whose class says nothing recognisable is
+    /// text until somebody says otherwise.
+    #[default]
     Paragraph,
     Part,
     Chapter,

@@ -1,15 +1,20 @@
 import { computed, ref } from 'vue';
-import type { CompiledSection, MappingSummary } from '../types';
+import type { CompileReport, CompiledSection, MappingSummary } from '../types';
 
 /**
  * Compile mode's reading session: which sections carry content, and what one of
  * them reads as.
  *
- * Read-only, which is the whole shape of it. A mapping is derived — from the
- * pages and the section tree, by the server, on every write that could have
- * moved it — so there is nothing here to save and no optimistic update to make.
- * What the screen can do is ask again, which is why `load` is public and why
- * every answer replaces rather than merges.
+ * Reading is the whole shape of it. A mapping is derived — from the pages and
+ * the section tree, by the server, on every write that could have moved it —
+ * so there is nothing here to save and no optimistic update to make. What the
+ * screen can do is ask again, which is why `load` is public and why every
+ * answer replaces rather than merges.
+ *
+ * `compile` is the one thing that writes, and it writes derived files too: the
+ * Markdown and its pictures, into the project. It is a POST for that reason,
+ * and its answer is kept beside the reading rather than replacing it, so the
+ * operator can go back to the prose and compile again.
  */
 export function useSectionMappings(machineName: () => string) {
     const summaries = ref<MappingSummary[]>([]);
@@ -27,6 +32,9 @@ export function useSectionMappings(machineName: () => string) {
      * those it is in words rather than showing a failure.
      */
     const unmapped = ref(false);
+    /** What the last compile wrote, until the operator moves to another section. */
+    const report = ref<CompileReport | null>(null);
+    const compiling = ref(false);
 
     /** The mappings by path, for the tree to mark its rows from. */
     const byPath = computed(() => {
@@ -71,6 +79,8 @@ export function useSectionMappings(machineName: () => string) {
         shownPath.value = pathFull;
         section.value = null;
         unmapped.value = false;
+        // The report belongs to the section it was compiled from.
+        report.value = null;
         if (!pathFull) return;
 
         loading.value = true;
@@ -98,6 +108,38 @@ export function useSectionMappings(machineName: () => string) {
         }
     }
 
+    /**
+     * Compile the section on screen to Markdown, in the project.
+     *
+     * The file lands in `sections/compilations/<path_full>/`, pictures and all,
+     * and the folder is rebuilt rather than added to. The answer carries the
+     * Markdown itself, so the screen shows what was written without reading it
+     * back.
+     */
+    async function compile(): Promise<void> {
+        const pathFull = shownPath.value;
+        if (!pathFull) return;
+
+        compiling.value = true;
+        error.value = null;
+        try {
+            const resp = await fetch(
+                `/api/projects/${machineName()}/sections/compilations/${pathFull}`,
+                { method: 'POST' },
+            );
+            if (!resp.ok) {
+                error.value = await resp.text() || resp.statusText;
+                return;
+            }
+            const written = (await resp.json()) as CompileReport;
+            if (shownPath.value === pathFull) report.value = written;
+        } catch (e) {
+            error.value = e instanceof Error ? e.message : String(e);
+        } finally {
+            compiling.value = false;
+        }
+    }
+
     /** Re-read both the list and whatever section is open. */
     async function reload(): Promise<void> {
         await load();
@@ -114,8 +156,11 @@ export function useSectionMappings(machineName: () => string) {
         totalBlocks,
         loading,
         error,
+        report,
+        compiling,
         load,
         show,
+        compile,
         reload,
     };
 }

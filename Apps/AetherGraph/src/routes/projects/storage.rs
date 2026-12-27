@@ -101,6 +101,16 @@ pub fn compilations_dir(projects_dir: &PathBuf, machine_name: &str) -> PathBuf {
     sections_dir(projects_dir, machine_name).join("compilations")
 }
 
+/// The scans themselves, as they were imported.
+pub fn scans_dir(projects_dir: &PathBuf, machine_name: &str) -> PathBuf {
+    projects_dir.join(machine_name).join("pages").join("scans")
+}
+
+/// One scan, by the file name `Page::scan` holds.
+pub fn scan_path(projects_dir: &PathBuf, machine_name: &str, scan: &str) -> PathBuf {
+    scans_dir(projects_dir, machine_name).join(scan)
+}
+
 pub fn load_page_db(path: &std::path::Path) -> PageDb {
     fs::read_to_string(path)
         .ok()

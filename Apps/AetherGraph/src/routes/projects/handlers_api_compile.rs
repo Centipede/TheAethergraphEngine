@@ -1,10 +1,9 @@
 //! REST surface for Compile mode: what the mappings hold, and what one section
 //! reads as.
 //!
-//! Read-only, and deliberately so for now. Nothing writes `compilations/` yet,
-//! so there is no Compile button behind these two endpoints -- what they serve
-//! is the screen on which the mapping can be looked at, which is the thing that
-//! was missing while it was only files on disk. See
+//! Two of the three are read-only and serve the screen on which a mapping can
+//! be looked at. The third compiles: it writes `compilations/<path_full>/`, so
+//! it is a POST, because a GET that leaves files behind would be a lie. See
 //! [`section_compile`](crate::routes::projects::section_compile).
 
 use axum::extract::{Path as RoutePath, State};
@@ -61,5 +60,28 @@ pub async fn compiled_get(
         )
             .into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+    }
+}
+
+/// Compile one section to Markdown, and say what was written.
+///
+/// A POST because it writes: `section.md` and the cropped pictures beside it.
+/// Rerunning it is the way to pick up an edit, and it rebuilds the folder
+/// rather than adding to it.
+pub async fn compile_post(
+    State(state): State<AppState>,
+    RoutePath((machine_name, path_full)): RoutePath<(String, String)>,
+) -> Response {
+    if let Err(response) = check_project(&state, &machine_name) {
+        return response;
+    }
+    match section_compile::compile_markdown(&state.projects_dir, &machine_name, &path_full) {
+        Ok(Some(report)) => Json(report).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            format!("no mapping for '{path_full}'"),
+        )
+            .into_response(),
+        Err(message) => (StatusCode::BAD_REQUEST, message).into_response(),
     }
 }

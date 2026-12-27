@@ -60,6 +60,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/projects/{machine_name}/structure/headlines",                          post(handlers_api::sync_structure_headlines))
         .route("/projects/{machine_name}/sections/mappings",                            get(handlers_api_compile::mappings_get))
         .route("/projects/{machine_name}/sections/mappings/{path_full}",                get(handlers_api_compile::compiled_get))
+        .route("/projects/{machine_name}/sections/compilations/{path_full}",            post(handlers_api_compile::compile_post))
         .route("/projects/{machine_name}/pages",                                        get(handlers_api::get_project_pagesdb).put(handlers_api::put_project_pagesdb))
         .route("/projects/{machine_name}/pages/save-all",                               post(handlers_api::save_all_pages))
         .route("/projects/{machine_name}/pages/hocr-status",                            get(handlers_api::get_hocr_status))

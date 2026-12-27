@@ -89,12 +89,9 @@ buys nothing.
 
 ## Still open
 
-- **The compiler.** Compile mode's read-only half is built — the tree with a Content column on the
-  left, the section read back from its mapping on the right, runs and all; see `Codex.md` →
-  *Mode: Compile*, and `routes/projects/section_compile.rs`. What is left is the compiler proper:
-  the button, the json/markdown/html output into `compilations/`, the images, and de-hyphenating
-  what the scan broke across a line — real pages show `fæno- mener`, which the mapping is right to
-  leave alone and a compiled text is not.
+- **The compiler.** Markdown compiles, pictures and all, from a button in Compile mode; see
+  `Codex.md` → *Mode: Compile*. What is left is json and html, compiling more than one section at
+  a time, and the line hints that would replace the hyphen guess.
 - **`edited.html` on discovery.** A rebuild writes `edited.html` for every page a mapping touches,
   so in a compiled book `storage::has_edits` reports true for pages nobody edited by hand, and a
   forced rescan warns about them. Creating `edited.html` the moment `original.html` appears, with

@@ -24,9 +24,12 @@ use std::path::PathBuf;
 
 use serde::Serialize;
 
-use crate::hocr_parser::{HocrPage, ParserConfig};
+use crate::hocr_parser::{HocrBbox, HocrBlockKind, HocrLine, HocrPage, ParserConfig};
 use crate::routes::projects::section_map::{self, BlockRun, ContentKind, SectionMapping};
 use crate::routes::projects::storage;
+
+pub mod lines;
+pub mod markdown;
 
 /// One section's mapping, as the tree beside Compile mode lists it.
 ///
@@ -55,16 +58,35 @@ pub struct CompiledRun {
     pub missing: Vec<String>,
 }
 
+/// Where an image block's picture is cut from.
+///
+/// Out of the JSON (`serde(skip)` on the field that holds it): the screen draws
+/// no pictures yet and a bbox on every block would be noise. The compiler is
+/// what wants it, and it wants it without parsing the pages a second time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageSource {
+    pub page: String,
+    pub block_id: String,
+    pub bbox: HocrBbox,
+}
+
 /// One logical block: a paragraph, a heading, an image.
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]
 pub struct CompiledBlock {
     #[serde(rename = "type")]
     pub kind: ContentKind,
+    /// What the hOCR calls it, where [`CompiledBlock::kind`] collapses every
+    /// heading into one. The markdown renderer needs the difference: a book's
+    /// own ladder of heading kinds decides which gets a single `#`.
+    pub hocr_kind: HocrBlockKind,
     /// Where the text came from, one entry per page, in reading order.
     pub runs: Vec<CompiledRun>,
     /// The words, joined across every block in the run and across the page
     /// turn. Empty for an image, which carries no text to join.
     pub text: String,
+    /// The pictures this block is, if it is an image block.
+    #[serde(skip)]
+    pub image_sources: Vec<ImageSource>,
 }
 
 /// A section as it would read, with everything it was read from.
@@ -142,7 +164,13 @@ pub fn compile(
 
     for content in &mapping.content_blocks {
         let mut runs = Vec::new();
-        let mut text_parts: Vec<String> = Vec::new();
+        // Every line of every hOCR block that carries this logical block, in
+        // one array, the page turn included. Which typographical block a line
+        // came from is a layout fact with no say in the prose, so the join runs
+        // down the array and has no seam to special-case.
+        let mut lines: Vec<HocrLine> = Vec::new();
+        let mut hocr_kind: Option<HocrBlockKind> = None;
+        let mut sources: Vec<ImageSource> = Vec::new();
 
         for run in &content.blocks {
             let page = parsed
@@ -161,9 +189,15 @@ pub fn compile(
             let mut missing = Vec::new();
             for id in &run.textblocks {
                 match block_on_page(page, id) {
-                    Some(text) => {
-                        if !text.is_empty() {
-                            text_parts.push(text);
+                    Some(block) => {
+                        lines.extend(block.lines.iter().cloned());
+                        hocr_kind.get_or_insert(block.kind);
+                        if content.kind == ContentKind::Image {
+                            sources.push(ImageSource {
+                                page: run.page.clone(),
+                                block_id: id.clone(),
+                                bbox: block.bbox,
+                            });
                         }
                     }
                     None => missing.push(id.clone()),
@@ -178,8 +212,10 @@ pub fn compile(
 
         blocks.push(CompiledBlock {
             kind: content.kind,
+            hocr_kind: hocr_kind.unwrap_or(HocrBlockKind::Paragraph),
             runs,
-            text: text_parts.join(" "),
+            text: lines::join_lines(&lines),
+            image_sources: sources,
         });
     }
 
@@ -199,6 +235,101 @@ pub fn compile(
         unreadable_pages: unreadable.into_iter().collect(),
     }))
 }
+
+/// What one compile wrote.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct CompileReport {
+    pub path_full: String,
+    /// The markdown itself, so the screen can show what it just wrote without
+    /// reading the file back.
+    pub markdown: String,
+    /// Where it went, from the project folder down -- a path to tell the
+    /// operator, not one to open.
+    pub written_to: String,
+    pub blocks: usize,
+    pub images_written: usize,
+    /// Pictures the compile could not cut, each with the reason.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub image_problems: Vec<String>,
+    /// Pages the mapping names that the book has no hOCR for.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unreadable_pages: Vec<String>,
+}
+
+/// Compile one section to `compilations/<path_full>/section.md`, pictures and
+/// all.
+///
+/// The first format, and the first thing in the system that writes
+/// `compilations/`. `None` where the section has no mapping, which is the same
+/// ordinary state [`compile`] reports.
+///
+/// The folder is rebuilt rather than merged: everything in it is derived from
+/// the mapping and the pages, so an image dropped from the section in the
+/// meantime should not survive in it.
+pub fn compile_markdown(
+    projects_dir: &PathBuf,
+    machine_name: &str,
+    path_full: &str,
+) -> Result<Option<CompileReport>, String> {
+    let Some(section) = compile(projects_dir, machine_name, path_full)? else {
+        return Ok(None);
+    };
+
+    let ladder = section_map::heading_kinds(projects_dir, machine_name);
+    let markdown = markdown::render(&section, &ladder);
+
+    let dir = storage::compilations_dir(projects_dir, machine_name).join(path_full);
+    let images_dir = dir.join(markdown::IMAGES_DIR);
+    let _ = std::fs::remove_dir_all(&images_dir);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+
+    let file = dir.join("section.md");
+    std::fs::write(&file, &markdown).map_err(|e| format!("{}: {e}", file.display()))?;
+
+    let page_db = storage::load_page_db(&storage::pagedb_path(projects_dir, machine_name));
+    let scans: HashMap<&str, &str> = page_db
+        .pages
+        .iter()
+        .map(|page| (page.name.as_str(), page.scan.as_str()))
+        .collect();
+
+    let mut images_written = 0;
+    let mut image_problems = Vec::new();
+    for source in markdown::image_sources(&section) {
+        let Some(scan) = scans.get(source.page.as_str()) else {
+            image_problems.push(format!(
+                "{}: page '{}' has no scan on file",
+                source.block_id, source.page
+            ));
+            continue;
+        };
+        let dest = images_dir.join(markdown::image_name(&source.page, &source.block_id));
+        match crate::routes::projects::images::crop_to_jpeg(
+            &storage::scan_path(projects_dir, machine_name, scan),
+            source.bbox.0,
+            IMAGE_MARGIN,
+            &dest,
+        ) {
+            Ok(_) => images_written += 1,
+            // The text is written either way: a section that compiles without
+            // one of its pictures is worth having, and worth saying so about.
+            Err(problem) => image_problems.push(format!("{}: {problem}", source.block_id)),
+        }
+    }
+
+    Ok(Some(CompileReport {
+        path_full: section.path_full,
+        markdown,
+        written_to: format!("sections/compilations/{path_full}/section.md"),
+        blocks: section.blocks.len(),
+        images_written,
+        image_problems,
+        unreadable_pages: section.unreadable_pages,
+    }))
+}
+
+/// Air around an image block's bbox, as a fraction of its own size.
+const IMAGE_MARGIN: f32 = 0.02;
 
 /// The pages a list of runs names, each once, in the order they are first read.
 fn pages_of(runs: &[BlockRun]) -> Vec<String> {
@@ -245,14 +376,17 @@ fn read_page(
     crate::hocr_parser::parse(&html, ParserConfig::default())
 }
 
-/// The text of one block, by id, wherever on the page it sits.
-fn block_on_page(page: &HocrPage, id: &str) -> Option<String> {
+/// One block, by id, wherever on the page it sits.
+fn block_on_page<'a>(page: &'a HocrPage, id: &str) -> Option<&'a crate::hocr_parser::HocrBlock> {
     page.careas
         .iter()
         .flat_map(|carea| carea.blocks.iter())
         .find(|block| block.id == id)
-        .map(crate::mcp::features::block_text)
 }
 
+#[cfg(test)]
+mod lines_tests;
+#[cfg(test)]
+mod markdown_tests;
 #[cfg(test)]
 mod tests;

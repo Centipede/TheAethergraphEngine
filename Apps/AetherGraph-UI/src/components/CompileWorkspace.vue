@@ -45,6 +45,8 @@
           :path-full="mappings.shownPath.value"
           :section="mappings.section.value"
           :unmapped="mappings.unmapped.value"
+          :report="mappings.report.value"
+          @dismiss-report="mappings.report.value = null"
       />
     </template>
 
@@ -83,11 +85,44 @@
 
           <p v-if="mappings.error.value" class="tool-error">{{ mappings.error.value }}</p>
 
-          <!-- What this screen is and is not. Worth saying plainly while the
-               compiler does not exist: everything here is derived and read-only,
+          <!-- The one thing this screen writes. Markdown only: the formats the
+               spec asks for come with the rest of the compiler, and a row of
+               checkboxes with one box in it would be furniture. -->
+          <div class="tool-block">
+            <div class="tool-title">Compile</div>
+            <sl-button
+                size="small"
+                variant="primary"
+                :disabled="!mappings.shownPath.value || mappings.unmapped.value || mappings.compiling.value"
+                :loading="mappings.compiling.value"
+                @click="mappings.compile()"
+            >
+              Markdown
+            </sl-button>
+            <p class="tool-note">
+              Writes <code>section.md</code> and its pictures into
+              <code>sections/compilations/</code> in the project, rebuilding the
+              folder rather than adding to it.
+            </p>
+            <p v-if="mappings.report.value" class="tool-note">
+              Wrote <code>{{ mappings.report.value.written_to }}</code> —
+              {{ mappings.report.value.blocks }} blocks,
+              {{ mappings.report.value.images_written }}
+              picture{{ mappings.report.value.images_written === 1 ? '' : 's' }}.
+            </p>
+            <p
+                v-for="problem in mappings.report.value?.image_problems ?? []"
+                :key="problem"
+                class="tool-error"
+            >
+              {{ problem }}
+            </p>
+          </div>
+
+          <!-- What the reading half is and is not: everything on it is derived,
                and the operator's edits belong on the pages and in the tree. -->
           <div class="tool-block">
-            <div class="tool-title">Reading, not compiling</div>
+            <div class="tool-title">Reading</div>
             <p v-if="!mappings.summaries.value.length" class="tool-note">
               This book has no mappings yet. They are derived on a structure
               save, so promoting a headline in <em>Structure</em> is what brings
@@ -101,8 +136,8 @@
               <em>Bridge</em> or the tree in <em>Structure</em>.
             </p>
             <p class="tool-note">
-              Compiling itself — writing <code>compilations/</code> as json,
-              markdown or html — is not built yet.
+              Line ends are joined by a guess until the hOCR says so itself: a
+              trailing hyphen glues the word, anything else is a space.
             </p>
           </div>
 
@@ -128,13 +163,14 @@ import type { Page, PanelId, PanelVisibility, SectionRow, WorkspacePane } from '
  * The Codex's Compile mode: the tree on the left, the section it points at read
  * back as text on the right.
  *
- * Read-only on both sides, which is the honest state of the thing. A mapping is
- * derived from the pages and the tree, and nothing writes `compilations/` yet,
- * so there is no Compile button and no format to choose. What the screen is for
- * in the meantime is seeing whether the mapping is right at all: the blocks are
- * joined into paragraphs here, so a bridge that joined the wrong pair or a
- * heading that swallowed the section below it reads as prose rather than
- * hiding in a list of block ids.
+ * The reading is the point of it. A mapping is derived from the pages and the
+ * tree, and nothing here edits either: the blocks are joined into paragraphs,
+ * so a bridge that joined the wrong pair or a heading that swallowed the
+ * section below it reads as prose rather than hiding in a list of block ids.
+ *
+ * The one thing it writes is the compiled Markdown, from the tools panel, into
+ * the project. That is derived too — it can be thrown away and made again —
+ * which is why the folder is rebuilt rather than merged into.
  *
  * Two reads, kept apart on purpose.
  * [`useStructureView`](../composables/useStructureView.ts) owns the tree, as it

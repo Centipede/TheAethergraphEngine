@@ -1,11 +1,11 @@
 /**
- * What Compile mode reads: the mappings a book holds, and one section put back
- * together as text.
+ * What Compile mode reads, and what compiling a section gives back.
  *
  * Derived data, all of it. The authorities are the pages and the section tree;
  * `section_map` derives the mapping from those two and `section_compile` reads
  * the words back out of the pages the mapping names. Nothing on this screen is
- * edited, so nothing here is sent back.
+ * edited by hand — the one thing it writes is the compiled output, and that is
+ * derived too.
  */
 
 /** One section's mapping, as the tree lists it. */
@@ -39,9 +39,25 @@ export interface CompiledRun {
 
 export type ContentKind = 'paragraph' | 'heading' | 'image' | 'table' | 'list';
 
+/** What the hOCR calls a block, where {@link ContentKind} collapses headings. */
+export type HocrBlockKind =
+    | 'paragraph'
+    | 'part'
+    | 'chapter'
+    | 'section'
+    | 'subsection'
+    | 'subsubsection'
+    | 'subsubsubsection'
+    | 'subsubsubsubsection'
+    | 'image'
+    | 'table'
+    | 'list';
+
 /** One logical block: a paragraph, a heading, an image. */
 export interface CompiledBlock {
     type: ContentKind;
+    /** The heading kind the hOCR says, which decides its Markdown level. */
+    hocr_kind: HocrBlockKind;
     runs: CompiledRun[];
     /** The words, joined across the blocks and across the page turn. */
     text: string;
@@ -54,5 +70,24 @@ export interface CompiledSection {
     blocks: CompiledBlock[];
     pages: string[];
     /** Pages the mapping names that the book has no readable hOCR for. */
+    unreadable_pages?: string[];
+}
+
+/**
+ * What one compile wrote.
+ *
+ * The Markdown comes back with it so the screen can show what it just wrote
+ * without reading the file again; the file itself stays in the project, which
+ * is where the next pass over it will look.
+ */
+export interface CompileReport {
+    path_full: string;
+    markdown: string;
+    /** Where it went, from the project folder down. */
+    written_to: string;
+    blocks: number;
+    images_written: number;
+    /** Pictures it could not cut, each with the reason. */
+    image_problems?: string[];
     unreadable_pages?: string[];
 }

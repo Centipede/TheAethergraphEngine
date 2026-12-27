@@ -14,6 +14,23 @@
       </p>
     </div>
 
+    <!-- What the compile just wrote, over the reading rather than instead of
+         it: the operator goes back to the prose with one click and compiles
+         again. -->
+    <template v-else-if="report">
+      <div class="compiled-head">
+        <span class="compiled-path">{{ report.written_to }}</span>
+        <span class="compiled-count">
+          {{ report.images_written }} picture{{ report.images_written === 1 ? '' : 's' }}
+        </span>
+        <div style="flex: 1"></div>
+        <sl-button size="small" variant="text" @click="emit('dismiss-report')">
+          Back to reading
+        </sl-button>
+      </div>
+      <pre class="compiled-markdown">{{ report.markdown }}</pre>
+    </template>
+
     <template v-else-if="section">
       <div class="compiled-head">
         <span class="compiled-path">{{ section.path_full }}</span>
@@ -51,7 +68,7 @@
           {{ block.text || '(no words)' }}
         </h3>
         <div v-else-if="block.type === 'image'" class="compiled-image">
-          Image block — cropping comes with the compiler.
+          Image block — compiling cuts it out of the scan.
         </div>
         <p v-else class="compiled-text">{{ block.text || '(no words)' }}</p>
       </article>
@@ -68,18 +85,22 @@
 
 <script setup lang="ts">
 import { computed } from 'vue';
-import type { CompiledRun, CompiledSection } from '../types';
+import type { CompileReport, CompiledRun, CompiledSection } from '../types';
 
 /**
  * One section, read back out of the pages its mapping names.
  *
- * Not a preview of a compiled file: nothing writes `compilations/` yet. What it
- * shows is the mapping made legible — the blocks joined into paragraphs in the
- * order the section reads them, with the `page · block_id` runs that made each
- * one still beside it. A bridge that joined the wrong pair, a heading that
- * swallowed the section below it or a track filed under the wrong chapter shows
- * up here as prose, which is the thing that was impossible while the mapping
- * was only files on disk.
+ * Two things, in one pane. Mostly it shows the mapping made legible — the
+ * blocks joined into paragraphs in the order the section reads them, with the
+ * `page · block_id` runs that made each one still beside it. A bridge that
+ * joined the wrong pair, a heading that swallowed the section below it or a
+ * track filed under the wrong chapter shows up here as prose, which is the
+ * thing that was impossible while the mapping was only files on disk.
+ *
+ * After a compile it shows what was written instead, until the operator asks
+ * for the reading back. Same pane because it is the same section, and the
+ * question being asked of the Markdown is the one being asked of the prose:
+ * does this read as the book reads.
  */
 const props = defineProps<{
   /** The section being shown, even before its text has arrived. */
@@ -87,7 +108,11 @@ const props = defineProps<{
   section: CompiledSection | null;
   /** The section exists in the tree and has no mapping. Not an error. */
   unmapped: boolean;
+  /** What the last compile wrote, if the operator has just run one. */
+  report: CompileReport | null;
 }>();
+
+const emit = defineEmits<{ 'dismiss-report': [] }>();
 
 const pageRange = computed(() => {
   const pages = props.section?.pages ?? [];
@@ -131,6 +156,19 @@ function runTitle(run: CompiledRun): string {
 .compiled-count {
   font-size: 0.8rem;
   color: var(--sl-color-neutral-500);
+}
+
+.compiled-markdown {
+  margin: 0.75rem 0 0;
+  padding: 0.75rem;
+  background: var(--sl-color-neutral-50);
+  border: 1px solid var(--sl-color-neutral-200);
+  border-radius: 4px;
+  font-family: var(--sl-font-mono);
+  font-size: 0.8rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .compiled-warning {

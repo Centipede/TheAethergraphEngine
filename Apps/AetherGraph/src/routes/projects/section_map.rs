@@ -146,6 +146,20 @@ pub struct SectionMapping {
 pub struct BlockFact {
     pub id: String,
     pub kind: ContentKind,
+    /// The kind the hOCR actually says, where [`BlockFact::kind`] collapses
+    /// every heading into one.
+    ///
+    /// Only the compiler reads it, and only to learn which heading kinds a book
+    /// uses: `Chapter` is the top level of a book with no `Part`, so the
+    /// markdown ladder is the book's own and cannot be a fixed table. It is
+    /// deliberately out of [`fingerprint_of`], which is why retyping h1 to h2
+    /// still costs no sweep: it changes the book's typography and not a single
+    /// logical block.
+    ///
+    /// Defaulted on read so that a cache written before this field existed is
+    /// still usable, rather than a miss for every page in the book.
+    #[serde(default)]
+    pub hocr_kind: HocrBlockKind,
     /// Whether this block starts a new logical block rather than continuing the
     /// one before it, as far as its own edge is concerned.
     pub break_from_preceding: Evidence,
@@ -184,6 +198,7 @@ pub fn page_facts(page: &HocrPage, page_name: &str) -> PageFacts {
                     .map(|block| BlockFact {
                         id: block.id.clone(),
                         kind: ContentKind::from(block.kind),
+                        hocr_kind: block.kind,
                         break_from_preceding: block.hints.break_from_preceding,
                         break_from_following: block.hints.break_from_following,
                         in_section_pf: block.in_section_pf.clone(),
@@ -823,6 +838,66 @@ pub fn tree_signature(db: &StructureDb) -> String {
 /// is what lets the page-write path call in unconditionally. The structure path
 /// asks [`is_structured`] as well: it is the one that has to create the first
 /// mapping, and it has the tree in hand.
+/// Which heading kinds the book actually uses, deepest rank last.
+///
+/// A book is whatever ladder its typesetter chose: Part/Chapter/Section in one,
+/// Chapter/Section/Subsection in the next, nothing but Chapter in a third. The
+/// compiler needs to know which rung is the top one in *this* book, because a
+/// fixed table from kind to markdown level would push a whole book down a rung
+/// for want of a `Part` it never had.
+///
+/// Read through the facts cache, which is one file for the book, and parsing
+/// only the pages the cache has nothing current for. It does not write the
+/// cache back: the sweep owns that file, and a compile that raced it would gain
+/// nothing but a chance to lose the sweep's work.
+pub fn heading_kinds(projects_dir: &PathBuf, machine_name: &str) -> Vec<HocrBlockKind> {
+    let page_db = storage::load_page_db(&storage::pagedb_path(projects_dir, machine_name));
+    let mut cached = cache::FactsCache::load(projects_dir, machine_name);
+
+    let mut seen: BTreeSet<usize> = BTreeSet::new();
+    for (page_name, stem) in ordered_pages(&page_db) {
+        let careas = match cache::stamp(projects_dir, machine_name, &stem)
+            .and_then(|stamp| cached.take_matching(&stem, &stamp))
+        {
+            Some(entry) => entry.careas,
+            None => match read_page(projects_dir, machine_name, &stem) {
+                Some(page) => page_facts(&page, &page_name).careas,
+                None => continue,
+            },
+        };
+        for block in careas.iter().flat_map(|carea| &carea.blocks) {
+            if let Some(rank) = heading_rank(block.hocr_kind) {
+                seen.insert(rank);
+            }
+        }
+    }
+
+    seen.into_iter().filter_map(heading_of_rank).collect()
+}
+
+/// How deep a heading kind sits, or `None` for a kind that is not a heading.
+pub fn heading_rank(kind: HocrBlockKind) -> Option<usize> {
+    HEADING_LADDER.iter().position(|k| *k == kind)
+}
+
+fn heading_of_rank(rank: usize) -> Option<HocrBlockKind> {
+    HEADING_LADDER.get(rank).copied()
+}
+
+/// The heading kinds in the order a book would nest them.
+///
+/// The same order `Option<SectionKind>::from` admits them in; kept here as a
+/// list because the compiler needs the ranking itself and not just membership.
+const HEADING_LADDER: [HocrBlockKind; 7] = [
+    HocrBlockKind::Part,
+    HocrBlockKind::Chapter,
+    HocrBlockKind::Section,
+    HocrBlockKind::Subsection,
+    HocrBlockKind::Subsubsection,
+    HocrBlockKind::Subsubsubsection,
+    HocrBlockKind::Subsubsubsubsection,
+];
+
 pub fn has_mappings(projects_dir: &PathBuf, machine_name: &str) -> bool {
     std::fs::read_dir(storage::mappings_dir(projects_dir, machine_name))
         .map(|mut entries| {
