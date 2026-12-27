@@ -1043,5 +1043,10 @@ fn import_page_text(
         machine_name,
         std::slice::from_ref(&scan_filename.to_string()),
     );
+    crate::routes::projects::section_map::sync_stems(
+        &projects_dir.to_path_buf(),
+        machine_name,
+        std::slice::from_ref(&scan_filename.to_string()),
+    );
     Ok(())
 }

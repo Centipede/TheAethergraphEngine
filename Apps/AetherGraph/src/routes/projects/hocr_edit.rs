@@ -585,7 +585,7 @@ pub fn persist(
     storage::save_hocr_edited(projects_dir, machine_name, stem, &html)
         .map_err(|e| format!("could not write hOCR for '{stem}': {e}"))?;
     structure_sync::sync_page(projects_dir, machine_name, stem, page);
-    section_map::sync_page(projects_dir, machine_name, before, page);
+    section_map::sync_page(projects_dir, machine_name, stem, before, page);
     Ok(())
 }
 

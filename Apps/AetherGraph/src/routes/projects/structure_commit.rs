@@ -90,16 +90,40 @@ pub fn commit(
     }
 
     let path = storage::structuredb_path(projects_dir, machine_name);
+    // What the tree said before this save, for the signature below. Read before
+    // the write, since the write is what replaces it.
+    let previous = storage::try_load_structure_db(&path).unwrap_or_default();
     if let Err(e) = storage::save_structure_db_atomic(&path, db) {
         return Commit::Failed {
             error: format!("could not save {}: {e}", path.display()),
         };
     }
 
-    // Only where the book already has mappings. A project whose sections have
-    // never been compiled has nothing to keep in step, and should not pay for a
-    // pass over every page the first time somebody renames a chapter.
-    let map = if section_map::has_mappings(projects_dir, machine_name) {
+    // Three questions, and the pass runs when any of them says so.
+    //
+    // **Did anything a mapping is derived from move?** Most structure saves
+    // change a title, a code, a designation -- a sweep over forty sections
+    // that cannot change which block belongs to which section. The signature
+    // is what tells the two apart, and a save that fails it costs nothing
+    // beyond reading the tree twice.
+    //
+    // **Does the tree ask for mappings it has not got?** Asked of the tree and
+    // not of `sections/mappings/`: the mappings are what this pass creates, so
+    // a guard that waited for one to exist waited forever, which was the
+    // bootstrap gap this replaces. It is also the repair: a book whose derived
+    // side was deleted gets it back on the next save.
+    //
+    // **Do mappings exist that the tree no longer asks for?** Deleting the last
+    // section leaves a tree with nothing to map, a folder of files about
+    // sections that have gone, and pages still citing them. Pruning those is
+    // the pass's other half, and it has to run precisely when the first
+    // question says there is nothing to do.
+    let structured = section_map::is_structured(db);
+    let mapped = section_map::has_mappings(projects_dir, machine_name);
+    let moved = section_map::tree_signature(&previous) != section_map::tree_signature(db);
+    let to_derive = structured && !mapped;
+    let to_redo = moved && (structured || mapped);
+    let map = if to_derive || to_redo {
         match section_map::rebuild(projects_dir, machine_name) {
             Ok(report) => Some(report),
             Err(e) => {

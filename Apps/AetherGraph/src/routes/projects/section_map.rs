@@ -68,6 +68,10 @@ use crate::hocr_parser::{Evidence, HocrBlockKind, HocrPage, ParserConfig};
 use crate::routes::projects::models::{PageDb, Section, StructureDb, SubsectionType};
 use crate::routes::projects::storage;
 
+/// The facts of every page the last sweep read, so that the next one does not
+/// have to open four hundred files to learn what it already knows.
+pub mod cache;
+
 // ── THE MAPPING FILE ─────────────────────────────────────────────────
 
 /// What one logical content block is made of.
@@ -134,7 +138,11 @@ pub struct SectionMapping {
 // ── PURE CORE ────────────────────────────────────────────────────────
 
 /// One block, reduced to what the mapping machine reads.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Serialisable because [`cache`] keeps these: the facts are what a rebuild
+/// re-reads four hundred HTML files to recover, and they change one page at a
+/// time.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct BlockFact {
     pub id: String,
     pub kind: ContentKind,
@@ -148,7 +156,7 @@ pub struct BlockFact {
 }
 
 /// One carea: the track it belongs to, and the blocks in it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct CareaFact {
     pub flow: Option<String>,
     pub blocks: Vec<BlockFact>,
@@ -508,8 +516,23 @@ fn collect_live_paths(sections: &[Section], prefix: &str, out: &mut BTreeSet<Str
 /// that is the derived side, and a rebuild writing it back is not a reason to
 /// rebuild again.
 pub fn fingerprint(page: &HocrPage) -> String {
+    fingerprint_of(&page_facts(page, "").careas)
+}
+
+/// The same fingerprint, taken from facts rather than from a parsed page.
+///
+/// Which is what makes it answerable out of [`cache`], without opening the
+/// file: the facts are the whole of what the mapping is derived from, so a
+/// fingerprint over them is the same question asked of the same evidence.
+///
+/// One consequence is worth stating. The kind here is the collapsed
+/// [`ContentKind`], so promoting a heading from `h1` to `h2` does not move the
+/// fingerprint -- and it does not move the mapping either, which reads the
+/// level nowhere. The section tree carries the level, and a structure save is
+/// what re-derives from it.
+pub fn fingerprint_of(careas: &[CareaFact]) -> String {
     let mut out = String::new();
-    for carea in &page.careas {
+    for carea in careas {
         out.push_str(carea.flow.as_deref().unwrap_or("-"));
         out.push('|');
         for block in &carea.blocks {
@@ -517,9 +540,9 @@ pub fn fingerprint(page: &HocrPage) -> String {
             out.push(':');
             out.push_str(&format!("{:?}", block.kind));
             out.push(':');
-            out.push_str(&block.hints.break_from_preceding.to_hocr_string());
+            out.push_str(&block.break_from_preceding.to_hocr_string());
             out.push(':');
-            out.push_str(&block.hints.break_from_following.to_hocr_string());
+            out.push_str(&block.break_from_following.to_hocr_string());
             out.push(';');
         }
         out.push('\n');
@@ -532,8 +555,11 @@ pub fn fingerprint(page: &HocrPage) -> String {
 /// What a rebuild did.
 #[derive(Debug, Default, Clone, PartialEq, Serialize)]
 pub struct MapReport {
-    /// Pages whose hOCR was read.
+    /// Pages whose facts the pass had: parsed now, or taken from the cache.
     pub pages_read: usize,
+    /// Pages whose hOCR had to be parsed, because [`cache`] had nothing for the
+    /// file as it stands. The figure the cache exists to keep near zero.
+    pub pages_parsed: usize,
     /// Pages passed over: unnamed, sharing a name with another page, or with no
     /// hOCR on disk. A page that has never been recognised contributes nothing.
     pub pages_skipped: usize,
@@ -563,54 +589,109 @@ pub struct MapReport {
 ///
 /// Pages are rewritten only where a back-reference differs, so a rebuild that
 /// confirms what is already on disk writes nothing at all.
+///
+/// The reading goes through [`cache`], so a sweep over a book nothing has
+/// touched parses nothing: it stats each page's hOCR and takes the facts it
+/// already has. A page is parsed when its file moved, and when its
+/// back-reference has to be rewritten -- that write needs the HTML, which the
+/// cache does not keep.
 pub fn rebuild(projects_dir: &PathBuf, machine_name: &str) -> Result<MapReport, String> {
+    rebuild_touching(projects_dir, machine_name, &[])
+}
+
+/// The same, told which pages have just been written.
+///
+/// `touched` is not an optimisation -- the cache already notices a page whose
+/// file moved -- it is the belt beside that brace. Staleness is decided by
+/// mtime and length, and two writes a millisecond apart that leave the file the
+/// same length are indistinguishable by both: toggling a break hint back and
+/// forth does exactly that. A caller that knows it wrote a page says so, and
+/// the page is parsed whatever its stamp claims.
+pub fn rebuild_touching(
+    projects_dir: &PathBuf,
+    machine_name: &str,
+    touched: &[String],
+) -> Result<MapReport, String> {
+    let touched: BTreeSet<&str> = touched.iter().map(String::as_str).collect();
     let db = storage::try_load_structure_db(&storage::structuredb_path(projects_dir, machine_name))?;
     let page_db = storage::load_page_db(&storage::pagedb_path(projects_dir, machine_name));
 
     let mut report = MapReport::default();
-    let mut pages: Vec<(String, String, HocrPage)> = Vec::new();
+    let mut cached = cache::FactsCache::load(projects_dir, machine_name);
+
+    // 1. The facts of every page, from the cache wherever the file it was taken
+    //    from is still the file that is there.
+    let mut facts: Vec<PageFacts> = Vec::new();
+    let mut stamped: Vec<(String, cache::Stamp)> = Vec::new();
     for (page_name, stem) in ordered_pages(&page_db) {
-        match read_page(projects_dir, machine_name, &stem) {
-            Some(page) => {
-                report.pages_read += 1;
-                pages.push((page_name, stem, page));
+        let Some(stamp) = cache::stamp(projects_dir, machine_name, &stem) else {
+            report.pages_skipped += 1;
+            continue;
+        };
+        let careas = match cached.take_matching(&stem, &stamp) {
+            Some(entry) if !touched.contains(stem.as_str()) => entry.careas,
+            _ => {
+                let Some(page) = read_page(projects_dir, machine_name, &stem) else {
+                    report.pages_skipped += 1;
+                    continue;
+                };
+                report.pages_parsed += 1;
+                page_facts(&page, &page_name).careas
             }
-            None => report.pages_skipped += 1,
-        }
+        };
+        report.pages_read += 1;
+        facts.push(PageFacts { page_name, careas });
+        stamped.push((stem, stamp));
     }
 
-    let facts: Vec<PageFacts> = pages
-        .iter()
-        .map(|(page_name, _, page)| page_facts(page, page_name))
-        .collect();
     let map = build(machine_name, &db, &facts);
 
     report.sections_mapped = map.mappings.len();
     report.blocks_unassigned = map.blocks_unassigned;
 
-    // 1. The back-reference, into the pages that need it.
+    // 2. The back-reference, into the pages that need it. The facts say which
+    //    those are without opening anything; the page is parsed only where one
+    //    has to be written, which after the first build is rare.
     let empty = HashMap::new();
-    for (page_name, stem, page) in pages.iter_mut() {
-        let wanted = map.assignments.get(page_name).unwrap_or(&empty);
-        let mut changed = false;
-        for carea in page.careas.iter_mut() {
+    for (page, (stem, stamp)) in facts.iter_mut().zip(stamped.iter_mut()) {
+        let wanted = map.assignments.get(&page.page_name).unwrap_or(&empty);
+        let differs = page
+            .careas
+            .iter()
+            .flat_map(|carea| &carea.blocks)
+            .any(|block| block.in_section_pf.as_deref() != wanted.get(&block.id).map(String::as_str));
+        if !differs {
+            continue;
+        }
+
+        let Some(mut parsed) = read_page(projects_dir, machine_name, stem) else {
+            // The page went while the pass was running. Nothing to write it to.
+            continue;
+        };
+        report.pages_parsed += 1;
+        for carea in parsed.careas.iter_mut() {
             for block in carea.blocks.iter_mut() {
-                let assigned = wanted.get(&block.id).cloned();
-                if block.in_section_pf != assigned {
-                    block.in_section_pf = assigned;
-                    changed = true;
-                }
+                block.in_section_pf = wanted.get(&block.id).cloned();
             }
         }
-        if changed {
-            page.page_id = stem.clone();
-            storage::save_hocr_edited(projects_dir, machine_name, stem, &page.to_hocr_html())
-                .map_err(|e| format!("could not write hOCR for '{stem}': {e}"))?;
-            report.pages_rewritten += 1;
+        parsed.page_id = stem.clone();
+        storage::save_hocr_edited(projects_dir, machine_name, stem, &parsed.to_hocr_html())
+            .map_err(|e| format!("could not write hOCR for '{stem}': {e}"))?;
+        report.pages_rewritten += 1;
+
+        // What the file now holds, so that the next sweep is not told to parse
+        // the page this one has just finished with.
+        for carea in page.careas.iter_mut() {
+            for block in carea.blocks.iter_mut() {
+                block.in_section_pf = wanted.get(&block.id).cloned();
+            }
+        }
+        if let Some(written) = cache::stamp(projects_dir, machine_name, stem) {
+            *stamp = written;
         }
     }
 
-    // 2. The mapping files.
+    // 3. The mapping files.
     let dir = storage::mappings_dir(projects_dir, machine_name);
     let mut wanted = BTreeSet::new();
     for mapping in &map.mappings {
@@ -620,7 +701,7 @@ pub fn rebuild(projects_dir: &PathBuf, machine_name: &str) -> Result<MapReport, 
         }
     }
 
-    // 3. Prune. A mapping or a compilation whose section no longer holds
+    // 4. Prune. A mapping or a compilation whose section no longer holds
     //    content is removed rather than left behind: `sections/` is a folder
     //    the operator browses, and a compiled chapter that has lost its
     //    headline is worse there than no folder at all. Nothing is lost -- the
@@ -636,6 +717,18 @@ pub fn rebuild(projects_dir: &PathBuf, machine_name: &str) -> Result<MapReport, 
     report.mappings_removed = prune_mappings(&dir, &wanted)?;
     report.compilations_removed = prune_compilations(&compilations, &wanted)?;
 
+    // 5. The cache, as what this pass ended up holding: one entry per page it
+    //    read, stamped with the file as it now stands. Built fresh rather than
+    //    updated in place, so a page the book no longer has leaves with the old
+    //    cache instead of accumulating in the new one. Written last, and only
+    //    on success: a pass that failed half-way has written pages whose facts
+    //    it never got back to, and the honest record of that is no record.
+    let mut fresh = cache::FactsCache::default();
+    for (page, (stem, stamp)) in facts.into_iter().zip(stamped) {
+        fresh.put(stem, stamp, page.careas);
+    }
+    fresh.save(projects_dir, machine_name);
+
     Ok(report)
 }
 
@@ -650,10 +743,86 @@ pub fn rebuild_quietly(projects_dir: &PathBuf, machine_name: &str) {
     }
 }
 
+/// Whether this tree asks for mappings at all.
+///
+/// The question [`has_mappings`] was standing in for, and the one a structure
+/// save has to ask: *has anybody structured this book yet*. Asked of the tree
+/// rather than of `sections/mappings/`, because the save that promotes the
+/// first headline is the one that has to produce the first mapping -- gated on
+/// a mapping already existing, nothing ever would.
+///
+/// A section counts when it is not orphaned and carries a headline, which is
+/// what the stream is cut at. `is_linked` is not the test: it is set when a
+/// section is made from a headline and never recomputed on the section itself,
+/// so a tree can claim a link it no longer has. An orphaned section stops the
+/// descent, since nothing beneath one is reached by a cut either.
+pub fn is_structured(db: &StructureDb) -> bool {
+    fn any_linked(sections: &[Section]) -> bool {
+        sections.iter().any(|section| {
+            !section.is_orphaned && (section.headline.is_some() || any_linked(&section.subsections))
+        })
+    }
+    any_linked(&db.sections)
+}
+
+/// A fingerprint of everything in a tree that a mapping is derived from.
+///
+/// The page fingerprint's counterpart, and it earns its keep the same way: a
+/// structure save that cannot have moved a mapping should not sweep the book.
+///
+/// In it are the addresses -- every `path_full`, in order -- and per section
+/// the headline it is cut at, whether it is orphaned, whether its children are
+/// tracks or sections, and which track is the default.
+///
+/// Out of it is everything a reader sees and the mapping does not: titles,
+/// `pure_title`, `title_prefix`, `is_suggested`, `is_linked`, and `number_code`
+/// with everything composed from it. A mapping is named and keyed by
+/// `path_full`, which is built from `path_id`, so renumbering a book from end
+/// to end -- every `number_code`, every `path_coded`, every printed
+/// designation -- moves no mapping and costs no sweep. Changing a `path_id`
+/// does, because that renames the file.
+pub fn tree_signature(db: &StructureDb) -> String {
+    fn walk(sections: &[Section], prefix: &str, out: &mut String) {
+        for section in sections {
+            let path = if prefix.is_empty() {
+                section.path_id.clone()
+            } else {
+                format!("{prefix}.{}", section.path_id)
+            };
+            out.push_str(&path);
+            out.push(':');
+            out.push(if section.is_orphaned { 'o' } else { '-' });
+            out.push(match section.subsection_type {
+                SubsectionType::Flows => 'f',
+                SubsectionType::Sections => 's',
+            });
+            out.push(':');
+            out.push_str(section.subsection_default_flow.as_deref().unwrap_or("-"));
+            out.push(':');
+            match &section.headline {
+                Some(headline) => {
+                    out.push_str(&headline.page);
+                    out.push('#');
+                    out.push_str(&headline.block_id);
+                }
+                None => out.push('-'),
+            }
+            out.push('\n');
+            walk(&section.subsections, &path, out);
+        }
+    }
+
+    let mut out = String::new();
+    walk(&db.sections, "", &mut out);
+    out
+}
+
 /// Whether this project has any mapping at all.
 ///
 /// A book nobody has compiled a section of pays nothing for any of this, which
-/// is what lets the page-write path call in unconditionally.
+/// is what lets the page-write path call in unconditionally. The structure path
+/// asks [`is_structured`] as well: it is the one that has to create the first
+/// mapping, and it has the tree in hand.
 pub fn has_mappings(projects_dir: &PathBuf, machine_name: &str) -> bool {
     std::fs::read_dir(storage::mappings_dir(projects_dir, machine_name))
         .map(|mut entries| {
@@ -681,6 +850,13 @@ pub fn fingerprint_on_disk(
     if !has_mappings(projects_dir, machine_name) {
         return None;
     }
+    // Parsed, and deliberately not read out of [`cache`]. The plan had the
+    // cache answering this too, and the measurement said otherwise: on a
+    // 400-page book the cache is 878 KiB of JSON, and reading it costs 3.97 ms
+    // against 3.79 ms to parse the one page. The parse is also flat in the size
+    // of the book where the cache read grows with it, so the bigger the book
+    // the worse the trade. One page is what this question is about, and one
+    // page is what it opens.
     Some(
         read_page(projects_dir, machine_name, stem)
             .map(|page| fingerprint(&page))
@@ -696,6 +872,7 @@ pub fn fingerprint_on_disk(
 pub fn sync_page(
     projects_dir: &PathBuf,
     machine_name: &str,
+    stem: &str,
     before: Option<String>,
     page: &HocrPage,
 ) {
@@ -703,6 +880,46 @@ pub fn sync_page(
         return;
     };
     if before == fingerprint(page) {
+        return;
+    }
+    sync_stems(projects_dir, machine_name, &[stem.to_string()]);
+}
+
+/// Keep the mappings in step with pages that have just been written, for a
+/// caller that knows which pages it wrote and nothing about what changed in
+/// them.
+///
+/// The counterpart of [`structure_sync::sync_stems`](super::structure_sync::sync_stems),
+/// and it belongs beside every call to it. Several write paths -- a bulk save,
+/// auto-bridge, auto-layout, auto-flow, a rescan, the PDF text import -- write
+/// hOCR without going through [`sync_page`], and breaks and tracks are
+/// precisely what a mapping is derived from. Before the cache this was too
+/// expensive to call from all of them; now a sweep that finds nothing new
+/// parses nothing.
+///
+/// Gated on mappings existing, not on the tree: a page write is not where a
+/// book acquires a structure. That is a structure save, which creates the first
+/// mapping itself.
+pub fn sync_stems(projects_dir: &PathBuf, machine_name: &str, stems: &[String]) {
+    if stems.is_empty() || !has_mappings(projects_dir, machine_name) {
+        return;
+    }
+    if let Err(e) = rebuild_touching(projects_dir, machine_name, stems) {
+        eprintln!("section map: {e}");
+    }
+}
+
+/// Keep the mappings in step with something that changed the book without
+/// writing a page.
+///
+/// Pages renamed, removed, inserted or reordered; a headline reconcile that
+/// linked or orphaned a section. No hOCR moved, and the book's stream did: a
+/// mapping cites pages by name and takes its order from the page database, so
+/// this is as much a reason to re-derive as an edit to a page is. Nothing is
+/// claimed to have been written, so every page is trusted to the cache and the
+/// sweep costs a stat each.
+pub fn sync_book(projects_dir: &PathBuf, machine_name: &str) {
+    if !has_mappings(projects_dir, machine_name) {
         return;
     }
     rebuild_quietly(projects_dir, machine_name);

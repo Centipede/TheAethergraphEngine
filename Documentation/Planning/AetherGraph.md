@@ -377,15 +377,50 @@ part of it. What keeps that affordable is a fingerprint of everything on a page 
 derived from — carea tracks, block ids and kinds, both break verdicts, and nothing else.
 `hocr_edit::persist` takes it from the file it is about to overwrite and compares it with what it
 wrote, so correcting a word costs one page parse and no rebuild, while retyping a block, bridging
-one, or moving a carea to another track triggers one. A book with no mappings at all pays nothing:
-the question is not even asked.
+one, or moving a carea to another track triggers one. A book with no mappings at all pays nothing on
+the page path: the question is not even asked.
 
-**Where it is called from.** Two write paths, each already the only one of its kind.
-`hocr_edit::persist` is where a page reaches disk. `routes/projects/structure_commit.rs` is now where
-a tree does — the Codex's whole-tree PUT, its per-operation endpoints and the MCP structure tools all
-go through it, where before each validated and wrote for itself. Validate, write, then derive: by the
-time the mapping pass runs, the tree the operator asked for is already saved, so a failed rebuild
-leaves stale mappings rather than a lost edit, and the next rebuild corrects them.
+A structure save asks a different question, because it is the save that has to *create* the first
+mapping — gated on a mapping already existing, as it first was, nothing ever would. It asks the tree
+instead: does it hold a section that is not orphaned and is linked to a headline. Promoting the first
+headline therefore produces `ch1.json` and the back-references on the pages that carry it, and from
+then on the page path's question answers yes too.
+
+**The facts cache.** The build stays whole-book; the *reading* does not have to be. What a sweep
+pays is parsing every page's hOCR to recover facts that change one page at a time, so the facts are
+kept: `pages/factscache.json`, one entry per page, holding its careas with their tracks and the
+blocks inside them, stamped with which of `edited.html` and `original.html` they came from and that
+file's mtime and length. A sweep stats each page and parses only those whose stamp moved. Measured on
+a 400-page book of real 86 KiB pages, a release build: 3.6 ms to parse one page, 1.44 s for a sweep
+that parsed all of them, 0.02 s for the same sweep reading through the cache. Nothing in it is an
+authority — missing, corrupt, half-written or written by an older build is a miss and never a
+failure, and deleting it costs one sweep. Staleness is decided by the file and not by who called,
+since a rescan, a PDF import, auto-flow and somebody editing the HTML in a text editor all write hOCR
+and none of them will remember to tell a cache. A caller that knows it wrote a page can also say so,
+and that page is parsed whatever its stamp claims: two writes in the same millisecond that leave the
+file the same length are invisible to mtime and length both, which is exactly what toggling a break
+hint does.
+
+**The tree signature.** The page fingerprint's counterpart. In it are every `path_full` in order and,
+per section, the headline it is cut at, whether it is orphaned, whether its children are tracks or
+sections, and which track is the default; out of it is everything a reader sees and the mapping does
+not. So renumbering a book from end to end — every `number_code`, every `path_coded`, every printed
+designation — moves no mapping and costs no sweep, while changing a `path_id` does, because that
+renames the file.
+
+**Where it is called from.** Every path that writes a page or reshapes a tree, which is what the
+cache bought: before it, calling the mapping from all of them was unaffordable, and only two did.
+`hocr_edit::persist` is where a hand edit reaches disk, and it holds a before-and-after fingerprint,
+so correcting a word costs one page parse and no sweep. `routes/projects/structure_commit.rs` is
+where a tree does — the Codex's whole-tree PUT, its per-operation endpoints and the MCP structure
+tools all go through it, where before each validated and wrote for itself. Validate, write, then
+derive: by the time the mapping pass runs, the tree the operator asked for is already saved, so a
+failed rebuild leaves stale mappings rather than a lost edit, and the next rebuild corrects them. The
+rest — a bulk save, auto-bridge by page or by block, auto-flow, a rescan, a PDF text import — hold no
+fingerprint and call `section_map::sync_stems` with the stems they wrote, beside the
+`structure_sync` call they already made. A change to the page database itself calls
+`section_map::sync_book`: renaming, removing, inserting or reordering pages writes no hOCR and still
+moves the book's stream, which a mapping cites by page name and orders by the page database.
 
 **A split inherits.** `split_block` hands both halves the section the block was in, since splitting a
 paragraph moves no text off the page. A merge keeps the first block's, which it gets for free.

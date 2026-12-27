@@ -1,5 +1,5 @@
 use super::*;
-use crate::routes::projects::models::{SectionHeadline, SectionKind};
+use crate::routes::projects::models::{Page, SectionHeadline, SectionKind};
 use crate::routes::projects::structure_fixtures::{book_on_disk, Scratch};
 
 // ── BUILDERS ─────────────────────────────────────────────────────────
@@ -851,7 +851,7 @@ fn a_page_write_that_changes_nothing_structural_rebuilds_nothing() {
 
     let fingerprint_before = fingerprint_on_disk(&projects_dir, "book", "scan-a");
     let page = read_page(&projects_dir, "book", "scan-a").unwrap();
-    sync_page(&projects_dir, "book", fingerprint_before, &page);
+    sync_page(&projects_dir, "book", "scan-a", fingerprint_before, &page);
 
     assert!(mapping.exists(), "no rebuild should have run");
     assert_eq!(std::fs::metadata(&mapping).unwrap().modified().unwrap(), before);
@@ -870,7 +870,7 @@ fn a_page_write_that_moves_a_block_rebuilds() {
     page.page_id = "scan-b".to_string();
     storage::save_hocr_edited(&projects_dir, "book", "scan-b", &page.to_hocr_html()).unwrap();
 
-    sync_page(&projects_dir, "book", fingerprint_before, &page);
+    sync_page(&projects_dir, "book", "scan-b", fingerprint_before, &page);
 
     let mapping: SectionMapping = serde_json::from_str(
         &std::fs::read_to_string(storage::mappings_dir(&projects_dir, "book").join("ch1.json"))
@@ -884,3 +884,371 @@ fn a_page_write_that_moves_a_block_rebuilds() {
     );
 }
 
+
+// ── MEASUREMENT ──────────────────────────────────────────────────────
+
+/// The largest real hOCR file in the development `projects/` tree, as
+/// `(path, html)`.
+///
+/// Real bytes matter and the book they came from does not: what a rebuild pays
+/// per page is parsing one page of hOCR, and the largest page is the honest
+/// figure to scale by. `projects/` is not in the repository, so `None` is the
+/// ordinary answer on a fresh checkout.
+#[cfg(test)]
+fn largest_real_page() -> Option<(PathBuf, String)> {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.extension().is_some_and(|ext| ext == "html") {
+                out.push(path);
+            }
+        }
+    }
+
+    let mut found = Vec::new();
+    walk(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("projects"),
+        &mut found,
+    );
+    found
+        .into_iter()
+        .filter_map(|path| {
+            let html = std::fs::read_to_string(&path).ok()?;
+            Some((path, html))
+        })
+        .max_by_key(|(_, html)| html.len())
+}
+
+/// What a rebuild costs, which is the question the facts cache exists to
+/// answer. No optimisation on a guess.
+///
+/// A diagnostic, not a test: it asserts nothing, and it needs hOCR from the
+/// development `projects/` tree. The length of the book is synthetic -- one
+/// real page repeated -- and the bytes are not, which is the right way round,
+/// since the cost is bytes parsed per page.
+///
+///     cargo test measure_rebuild_cost -- --ignored --nocapture
+#[test]
+#[ignore = "diagnostic; run explicitly with --nocapture"]
+fn measure_rebuild_cost() {
+    const PAGES: usize = 400;
+    const PARSES: u32 = 20;
+
+    let Some((source, html)) = largest_real_page() else {
+        println!("no hOCR under projects/ to measure; nothing to report");
+        return;
+    };
+    let parsed = crate::hocr_parser::parse(&html, ParserConfig::default())
+        .expect("a real page has to parse");
+    let blocks: usize = parsed.careas.iter().map(|c| c.blocks.len()).sum();
+    println!(
+        "page   {}\n       {} KiB, {} careas, {blocks} blocks",
+        source.display(),
+        html.len() / 1024,
+        parsed.careas.len(),
+    );
+
+    let started = std::time::Instant::now();
+    for _ in 0..PARSES {
+        std::hint::black_box(crate::hocr_parser::parse(&html, ParserConfig::default()));
+    }
+    let per_parse = started.elapsed() / PARSES;
+    println!(
+        "parse  {:.2} ms per page, so {PAGES} pages is {:.2} s of parsing alone",
+        per_parse.as_secs_f64() * 1000.0,
+        per_parse.as_secs_f64() * PAGES as f64,
+    );
+
+    // A book of PAGES pages, each of them that page, with one chapter opening
+    // at its first block. One chapter is enough: the cost is the sweep, and a
+    // deeper tree only moves blocks between mappings it already holds.
+    let scratch = Scratch::new("measure-rebuild");
+    let projects_dir = scratch.0.clone();
+    let stems: Vec<String> = (1..=PAGES).map(|n| format!("page-{n:04}")).collect();
+    let page_db = PageDb {
+        pages: stems
+            .iter()
+            .enumerate()
+            .map(|(i, stem)| Page {
+                index: i,
+                name: (i + 1).to_string(),
+                scan: format!("{stem}.jpg"),
+                ..Default::default()
+            })
+            .collect(),
+        next_batch: 0,
+    };
+    let page_path = storage::pagedb_path(&projects_dir, "book");
+    std::fs::create_dir_all(page_path.parent().unwrap()).unwrap();
+    storage::save_page_db(&page_path, &page_db).unwrap();
+    for stem in &stems {
+        storage::save_hocr_original(&projects_dir, "book", stem, &html).unwrap();
+    }
+    let opening = parsed.careas[0].blocks[0].id.clone();
+    storage::save_structure_db_atomic(
+        &storage::structuredb_path(&projects_dir, "book"),
+        &db(vec![section("ch1", Some(("1", &opening)))]),
+    )
+    .unwrap();
+
+    let started = std::time::Instant::now();
+    let report = rebuild(&projects_dir, "book").unwrap();
+    let cold = started.elapsed();
+    println!(
+        "cold   {:.2} s -- {} pages read, {} rewritten with a back-reference, \
+         {} mappings written",
+        cold.as_secs_f64(),
+        report.pages_read,
+        report.pages_rewritten,
+        report.mappings_written,
+    );
+
+    let started = std::time::Instant::now();
+    let report = rebuild(&projects_dir, "book").unwrap();
+    let warm = started.elapsed();
+    println!(
+        "warm   {:.2} s -- {} pages read, {} parsed, {} rewritten, {} mappings \
+         written. The figure the cache is about: a sweep that confirms what is \
+         already on disk.",
+        warm.as_secs_f64(),
+        report.pages_read,
+        report.pages_parsed,
+        report.pages_rewritten,
+        report.mappings_written,
+    );
+
+    // What one page edit pays before it knows whether it has to rebuild: the
+    // cache answers from one JSON read for the whole book, where parsing the
+    // page is one page of HTML. Which of the two is cheaper is a measurement,
+    // not a guess, so the second figure is the same guard with the cache moved
+    // out of the way.
+    let started = std::time::Instant::now();
+    std::hint::black_box(fingerprint_on_disk(&projects_dir, "book", &stems[0]));
+    let through_cache = started.elapsed();
+    let cache_file = storage::factscache_path(&projects_dir, "book");
+    let kept = std::fs::read(&cache_file).unwrap();
+    std::fs::remove_file(&cache_file).unwrap();
+    let started = std::time::Instant::now();
+    std::hint::black_box(fingerprint_on_disk(&projects_dir, "book", &stems[0]));
+    let by_parsing = started.elapsed();
+    std::fs::write(&cache_file, &kept).unwrap();
+    println!(
+        "guard  {:.2} ms through the cache ({} KiB of it), {:.2} ms by parsing \
+         the one page",
+        through_cache.as_secs_f64() * 1000.0,
+        kept.len() / 1024,
+        by_parsing.as_secs_f64() * 1000.0,
+    );
+}
+
+// ── THE FACTS CACHE ──────────────────────────────────────────────────
+
+#[test]
+fn a_second_rebuild_parses_nothing() {
+    let scratch = Scratch::new("cache-warm");
+    let projects_dir = scratch.0.clone();
+    book_on_disk(&projects_dir, &db(vec![section("ch1", Some(("10", "par1")))]));
+
+    let first = rebuild(&projects_dir, "book").unwrap();
+    assert_eq!(first.pages_read, 2);
+    assert!(first.pages_parsed >= 2, "nothing was cached yet");
+
+    let second = rebuild(&projects_dir, "book").unwrap();
+    assert_eq!(second.pages_read, 2, "both pages still contribute their facts");
+    assert_eq!(
+        second.pages_parsed, 0,
+        "the facts were already known, and the files have not moved"
+    );
+    assert_eq!(second.pages_rewritten, 0);
+}
+
+#[test]
+fn the_cache_file_round_trips() {
+    let scratch = Scratch::new("cache-roundtrip");
+    let projects_dir = scratch.0.clone();
+    let mut written = cache::FactsCache::default();
+    let stamp = cache::Stamp {
+        file: "edited".to_string(),
+        mtime_ms: 1_767_000_000_000,
+        len: 88_065,
+    };
+    written.put(
+        "scan-a".to_string(),
+        stamp.clone(),
+        vec![CareaFact {
+            flow: None,
+            blocks: vec![par("par1")],
+        }],
+    );
+    written.save(&projects_dir, "book");
+    let mut read = cache::FactsCache::load(&projects_dir, "book");
+    let entry = read
+        .take_matching("scan-a", &stamp)
+        .expect("the entry has to survive the file it was written to");
+    assert_eq!(entry.careas[0].blocks[0].id, "par1");
+    assert!(
+        read.take_matching("scan-a", &stamp).is_none(),
+        "an entry handed over is out of the cache, so what is left at the end \
+         of a sweep is what the book no longer has"
+    );
+}
+
+#[test]
+fn touching_one_page_re_parses_that_page_alone() {
+    let scratch = Scratch::new("cache-touch");
+    let projects_dir = scratch.0.clone();
+    book_on_disk(&projects_dir, &db(vec![section("ch1", Some(("10", "par1")))]));
+    rebuild(&projects_dir, "book").unwrap();
+    rebuild(&projects_dir, "book").unwrap();
+
+    // Bridge mode, on one page of a two-page book.
+    let mut page = read_page(&projects_dir, "book", "scan-b").unwrap();
+    page.careas[0].blocks[0].hints.break_from_preceding = Evidence::Assigned(true);
+    page.page_id = "scan-b".to_string();
+    storage::save_hocr_edited(&projects_dir, "book", "scan-b", &page.to_hocr_html()).unwrap();
+
+    let report = rebuild(&projects_dir, "book").unwrap();
+
+    assert_eq!(report.pages_read, 2);
+    assert_eq!(
+        report.pages_parsed, 1,
+        "the page that was written is parsed; the one that was not is trusted"
+    );
+}
+
+#[test]
+fn a_deleted_cache_costs_one_sweep_and_nothing_else() {
+    let scratch = Scratch::new("cache-deleted");
+    let projects_dir = scratch.0.clone();
+    book_on_disk(&projects_dir, &db(vec![section("ch1", Some(("10", "par1")))]));
+    rebuild(&projects_dir, "book").unwrap();
+    let before = std::fs::read_to_string(
+        storage::mappings_dir(&projects_dir, "book").join("ch1.json"),
+    )
+    .unwrap();
+
+    std::fs::remove_file(storage::factscache_path(&projects_dir, "book")).unwrap();
+    let report = rebuild(&projects_dir, "book").unwrap();
+
+    assert_eq!(report.pages_parsed, 2, "every page has to be read again");
+    assert_eq!(
+        report.mappings_written, 0,
+        "and comes out saying exactly what it said before"
+    );
+    assert_eq!(
+        std::fs::read_to_string(storage::mappings_dir(&projects_dir, "book").join("ch1.json"))
+            .unwrap(),
+        before
+    );
+}
+
+#[test]
+fn a_cache_that_will_not_parse_is_a_miss_and_not_a_failure() {
+    let scratch = Scratch::new("cache-corrupt");
+    let projects_dir = scratch.0.clone();
+    book_on_disk(&projects_dir, &db(vec![section("ch1", Some(("10", "par1")))]));
+    rebuild(&projects_dir, "book").unwrap();
+
+    // What a crash half-way through a write leaves behind.
+    let path = storage::factscache_path(&projects_dir, "book");
+    let whole = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, &whole[..whole.len() / 2]).unwrap();
+
+    let report = rebuild(&projects_dir, "book").unwrap();
+
+    assert_eq!(report.pages_parsed, 2);
+    let repaired = cache::FactsCache::load(&projects_dir, "book");
+    let stamp = cache::stamp(&projects_dir, "book", "scan-a").unwrap();
+    assert!(
+        {
+            let mut repaired = repaired;
+            repaired.take_matching("scan-a", &stamp).is_some()
+        },
+        "and the pass leaves a cache that is whole again"
+    );
+}
+
+/// The content blocks of `ch1` as the mapping on disk has them.
+fn ch1_blocks(projects_dir: &PathBuf) -> Vec<ContentBlock> {
+    let mapping: SectionMapping = serde_json::from_str(
+        &std::fs::read_to_string(storage::mappings_dir(projects_dir, "book").join("ch1.json"))
+            .unwrap(),
+    )
+    .unwrap();
+    mapping.content_blocks
+}
+
+#[test]
+fn a_page_written_behind_the_mappings_back_still_reaches_them() {
+    // What auto-bridge, auto-flow, a rescan and the PDF text import all do:
+    // write a page's hOCR directly, then name the stems they wrote. None of
+    // them holds a before-and-after fingerprint, and breaks and tracks are
+    // precisely what a mapping is derived from.
+    let scratch = Scratch::new("sync-stems");
+    let projects_dir = scratch.0.clone();
+    book_on_disk(&projects_dir, &db(vec![section("ch1", Some(("10", "par1")))]));
+    rebuild(&projects_dir, "book").unwrap();
+    assert_eq!(
+        ch1_blocks(&projects_dir).len(),
+        2,
+        "a heading, and a paragraph that runs over the page turn"
+    );
+
+    let mut page = read_page(&projects_dir, "book", "scan-a").unwrap();
+    page.careas[0].blocks[1].hints.break_from_following = Evidence::Assigned(true);
+    page.page_id = "scan-a".to_string();
+    storage::save_hocr_edited(&projects_dir, "book", "scan-a", &page.to_hocr_html()).unwrap();
+
+    sync_stems(&projects_dir, "book", &["scan-a".to_string()]);
+
+    assert_eq!(
+        ch1_blocks(&projects_dir).len(),
+        3,
+        "the page turn is now a break on both sides' firmest evidence"
+    );
+}
+
+#[test]
+fn a_caller_that_says_it_wrote_a_page_is_believed_over_the_stamp() {
+    // The stamp is mtime and length, and two writes in the same millisecond
+    // that leave the file the same length are invisible to both -- toggling a
+    // break hint does exactly that. Here the cache is handed facts that the
+    // file does not support, under a stamp that matches it, which is that race
+    // made deterministic.
+    let scratch = Scratch::new("sync-forced");
+    let projects_dir = scratch.0.clone();
+    book_on_disk(&projects_dir, &db(vec![section("ch1", Some(("10", "par1")))]));
+    rebuild(&projects_dir, "book").unwrap();
+
+    let stamp = cache::stamp(&projects_dir, "book", "scan-a").unwrap();
+    let mut doctored = cache::FactsCache::load(&projects_dir, "book");
+    let mut careas = doctored
+        .take_matching("scan-a", &stamp)
+        .expect("the sweep cached the page")
+        .careas;
+    careas[0].blocks[1].break_from_following = Evidence::Assigned(true);
+    doctored.put("scan-a".to_string(), stamp, careas);
+    doctored.save(&projects_dir, "book");
+
+    let trusting = rebuild(&projects_dir, "book").unwrap();
+    assert_eq!(trusting.pages_parsed, 0, "the stamp says nothing moved");
+    assert_eq!(
+        ch1_blocks(&projects_dir).len(),
+        3,
+        "so the sweep derived the mapping from what the cache claimed"
+    );
+
+    let told = rebuild_touching(&projects_dir, "book", &["scan-a".to_string()]).unwrap();
+
+    assert_eq!(told.pages_parsed, 1, "the named page is parsed regardless");
+    assert_eq!(
+        ch1_blocks(&projects_dir).len(),
+        2,
+        "and the mapping is back to what the page actually says"
+    );
+}

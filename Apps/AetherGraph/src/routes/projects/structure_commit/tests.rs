@@ -24,6 +24,16 @@ fn chapter(path_id: &str) -> Section {
     }
 }
 
+/// A section nobody has linked to a headline: a tree holding only these is a
+/// book nobody has structured yet.
+fn unlinked(path_id: &str) -> Section {
+    Section {
+        is_linked: false,
+        headline: None,
+        ..chapter(path_id)
+    }
+}
+
 fn tree(sections: Vec<Section>) -> StructureDb {
     StructureDb {
         sections,
@@ -206,17 +216,17 @@ fn a_tree_that_breaks_an_invariant_is_refused_before_anything_is_written() {
 }
 
 #[test]
-fn a_book_with_no_mappings_is_not_given_any() {
+fn an_unstructured_book_is_not_swept() {
     let scratch = Scratch::new("commit-untouched");
     let projects_dir = scratch.0.clone();
     let project = project();
-    book_on_disk(&projects_dir, &tree(vec![chapter("ch1")]));
+    book_on_disk(&projects_dir, &tree(vec![]));
 
     let committed = commit(
         &projects_dir,
         "book",
         &project,
-        &tree(vec![chapter("ch7")]),
+        &tree(vec![unlinked("ch7")]),
         true,
         true,
     );
@@ -231,8 +241,41 @@ fn a_book_with_no_mappings_is_not_given_any() {
     ));
     assert!(
         mapping_names(&projects_dir).is_empty(),
-        "nothing has been compiled, so there is nothing to keep in step and \
+        "no section is linked to a headline, so there is nothing to map and \
          no reason to walk the book"
+    );
+}
+
+#[test]
+fn promoting_the_first_headline_creates_the_first_mapping() {
+    // The bootstrap. The guard used to ask whether mappings existed, and the
+    // first save is precisely the one that cannot answer yes: no structure edit
+    // would ever produce the mapping that lets the next one be derived.
+    let scratch = Scratch::new("commit-bootstrap");
+    let projects_dir = scratch.0.clone();
+    let project = project();
+    book_on_disk(&projects_dir, &tree(vec![]));
+    assert!(mapping_names(&projects_dir).is_empty());
+
+    let committed = commit(
+        &projects_dir,
+        "book",
+        &project,
+        &tree(vec![chapter("ch1")]),
+        true,
+        true,
+    );
+
+    let Commit::Saved { map: Some(map), .. } = committed else {
+        panic!("a tree with a linked section has to be derived");
+    };
+    assert_eq!(map.mappings_written, 1);
+    assert_eq!(mapping_names(&projects_dir), vec!["ch1.json"]);
+    let html = std::fs::read_to_string(storage::hocr_edited_path(&projects_dir, "book", "scan-a"))
+        .unwrap();
+    assert!(
+        html.contains("in_section_pf ch1"),
+        "the page learns which section it carries on the same save"
     );
 }
 
@@ -277,4 +320,86 @@ fn a_moved_section_keeps_its_compiled_output() {
         "# Chapter",
         "the compiled text moved with the section rather than being thrown away"
     );
+}
+
+#[test]
+fn retitling_and_renumbering_the_whole_book_costs_no_sweep() {
+    // A mapping is named and keyed by path_full, which is built from path_id.
+    // Titles, designations and codes are what the operator spends most of their
+    // editing on, and none of them can move a block from one section to
+    // another.
+    let scratch = Scratch::new("commit-signature");
+    let projects_dir = scratch.0.clone();
+    let project = project();
+    book_on_disk(&projects_dir, &tree(vec![chapter("ch1")]));
+    section_map::rebuild(&projects_dir, "book").unwrap();
+    let mapping = storage::mappings_dir(&projects_dir, "book").join("ch1.json");
+    let before = std::fs::metadata(&mapping).unwrap().modified().unwrap();
+
+    let renamed = Section {
+        title: "Chapter IV: The Mongol Invasion".to_string(),
+        pure_title: Some("The Mongol Invasion".to_string()),
+        title_prefix: Some("Chapter IV".to_string()),
+        number_code: Some("IV".to_string()),
+        ..chapter("ch1")
+    };
+    let committed = commit(
+        &projects_dir,
+        "book",
+        &project,
+        &tree(vec![renamed]),
+        true,
+        true,
+    );
+
+    let Commit::Saved { saved, map, .. } = committed else {
+        panic!("a retitled chapter breaks no invariant");
+    };
+    assert!(saved, "the tree itself is still written");
+    assert!(
+        map.is_none(),
+        "nothing a mapping is derived from moved, so the book is not swept"
+    );
+    assert_eq!(
+        std::fs::metadata(&mapping).unwrap().modified().unwrap(),
+        before,
+        "and the mapping is not rewritten to the bytes it already holds"
+    );
+    assert!(
+        std::fs::read_to_string(storage::structuredb_path(&projects_dir, "book"))
+            .unwrap()
+            .contains("The Mongol Invasion"),
+        "the save itself happened"
+    );
+}
+
+#[test]
+fn moving_a_headline_does_cost_a_sweep() {
+    let scratch = Scratch::new("commit-headline-moved");
+    let projects_dir = scratch.0.clone();
+    let project = project();
+    book_on_disk(&projects_dir, &tree(vec![chapter("ch1")]));
+    section_map::rebuild(&projects_dir, "book").unwrap();
+
+    // The same chapter, cut at the next block instead.
+    let moved = Section {
+        headline: Some(SectionHeadline {
+            page: "10".to_string(),
+            block_id: "par2".to_string(),
+        }),
+        ..chapter("ch1")
+    };
+    let committed = commit(
+        &projects_dir,
+        "book",
+        &project,
+        &tree(vec![moved]),
+        true,
+        true,
+    );
+
+    let Commit::Saved { map: Some(map), .. } = committed else {
+        panic!("the headline moved, so the mapping had to be re-derived");
+    };
+    assert_eq!(map.mappings_written, 1);
 }

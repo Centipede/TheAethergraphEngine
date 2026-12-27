@@ -59,6 +59,19 @@ pub fn pagedb_path(projects_dir: &PathBuf, machine_name: &str) -> PathBuf {
         .join("pagedata.json")
 }
 
+/// Path of a project's facts cache: what the last mapping sweep read out of
+/// every page's hOCR.
+///
+/// `cache` is in the name on purpose. It sits beside the page database, which
+/// is an authority, and nobody browsing `pages/` should have to work out which
+/// of the two files they are allowed to delete.
+pub fn factscache_path(projects_dir: &PathBuf, machine_name: &str) -> PathBuf {
+    projects_dir
+        .join(machine_name)
+        .join("pages")
+        .join("factscache.json")
+}
+
 /// Path of a project's structure database.
 ///
 /// Mirrored by [`crate::state::AppState::project_structuredb_path`].
