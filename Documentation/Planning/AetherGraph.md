@@ -425,6 +425,9 @@ moves the book's stream, which a mapping cites by page name and orders by the pa
 **A split inherits.** `split_block` hands both halves the section the block was in, since splitting a
 paragraph moves no text off the page. A merge keeps the first block's, which it gets for free.
 
+**What it costs.** Measured in [Timings.md](Timings.md), down to which edits move a
+fingerprint and which move the tree signature, with the command that reproduces the figures.
+
 **Reading it back.** `routes/projects/section_compile.rs` is the other direction: a mapping and the
 pages it names, turned back into the words of one section. Not the compiler — nothing writes
 `compilations/` yet, and it chooses no format and settles no editorial question — but it is what

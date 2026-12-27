@@ -41,9 +41,10 @@ never a failure; deleting it costs one sweep. The back-reference write still par
 about to rewrite, which is rare after the first build and already counted as `pages_rewritten`.
 `MapReport` gained `pages_parsed` beside `pages_read`, which is the figure to watch.
 
-Two departures from the plan, both of them measurements:
+Two departures from the plan, both of them measurements. Figures throughout are from
+[Timings.md](Timings.md), which is also where the diagnostic that produces them is described:
 
-- **`fingerprint_on_disk` still parses its one page.** The plan had it answered from the cache.
+- **`before_on_disk` still parses its one page.** The plan had it answered from the cache.
   There is one cache file for the book, so a reader after a single page pays for all of it: 878 KiB
   at 2.2 KiB a page on the 400-page book, 3.0-3.4 ms to read and deserialise against 3.4-4.0 ms to
   parse the page. A wash at this length, and the two scale differently -- the parse is flat in the
