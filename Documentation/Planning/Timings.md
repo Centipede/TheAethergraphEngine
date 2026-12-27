@@ -61,8 +61,10 @@ an agent's run.
 | `persist_knowing`: handed the `Before` the caller already had | 1.3-1.7 ms |
 
 The difference is one parse of bytes the caller is holding. Every MCP write tool goes
-through the second path; the HTTP handlers use the first, since they have no parse to hand
-over.
+through the second path. The HTTP handlers still take the first: they do parse the page on
+the way in, but they mutate it in place and hand `save_and_report` only the result, so each
+one would have to take its own `Before` straight after `parse_page`. Worth doing the day
+the UI's edits are the ones in a hurry; an operator makes them one at a time.
 
 ## What costs a sweep at all
 
