@@ -851,12 +851,19 @@ pub fn fingerprint_on_disk(
         return None;
     }
     // Parsed, and deliberately not read out of [`cache`]. The plan had the
-    // cache answering this too, and the measurement said otherwise: on a
-    // 400-page book the cache is 878 KiB of JSON, and reading it costs 3.97 ms
-    // against 3.79 ms to parse the one page. The parse is also flat in the size
-    // of the book where the cache read grows with it, so the bigger the book
-    // the worse the trade. One page is what this question is about, and one
-    // page is what it opens.
+    // cache answering this too; the measurement says it would be a wash now and
+    // a loss later. There is one cache file for the book, so a reader after a
+    // single page pays for all of it: 878 KiB at 2.2 KiB a page on a 400-page
+    // book, 3.0-3.4 ms to read and deserialise, against 3.4-4.0 ms to parse the
+    // one page -- near enough the same, and the two figures scale differently.
+    // The parse is flat in the length of the book and the deserialise is linear
+    // in it, so the cache loses this one at around five hundred pages and keeps
+    // losing. One page is what this question is about, and one page is what it
+    // opens.
+    //
+    // It is only the *reading* of the cache that costs: fingerprinting facts
+    // already in hand is 0.01 ms, which is why `rebuild` -- which has the whole
+    // cache open anyway -- is where it pays.
     Some(
         read_page(projects_dir, machine_name, stem)
             .map(|page| fingerprint(&page))

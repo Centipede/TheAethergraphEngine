@@ -44,8 +44,12 @@ about to rewrite, which is rare after the first build and already counted as `pa
 Two departures from the plan, both of them measurements:
 
 - **`fingerprint_on_disk` still parses its one page.** The plan had it answered from the cache.
-  Reading an 878 KiB cache costs 3.97 ms against 3.79 ms to parse the page, and the parse is flat in
-  the size of the book where the cache read grows with it.
+  There is one cache file for the book, so a reader after a single page pays for all of it: 878 KiB
+  at 2.2 KiB a page on the 400-page book, 3.0-3.4 ms to read and deserialise against 3.4-4.0 ms to
+  parse the page. A wash at this length, and the two scale differently -- the parse is flat in the
+  length of the book, the deserialise linear in it -- so the cache would lose from around five
+  hundred pages on. Fingerprinting facts already in hand is 0.01 ms, which is why the sweep, holding
+  the whole cache open, is where it pays.
 - **Scope by stem is a correctness guard, not an optimisation.** The stamp already re-parses exactly
   the pages that were written. What it cannot see is two writes in the same millisecond that leave
   the file the same length — toggling a break hint does that — so a caller that knows it wrote a

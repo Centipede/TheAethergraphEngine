@@ -1022,27 +1022,43 @@ fn measure_rebuild_cost() {
         report.mappings_written,
     );
 
-    // What one page edit pays before it knows whether it has to rebuild: the
-    // cache answers from one JSON read for the whole book, where parsing the
-    // page is one page of HTML. Which of the two is cheaper is a measurement,
-    // not a guess, so the second figure is the same guard with the cache moved
-    // out of the way.
-    let started = std::time::Instant::now();
-    std::hint::black_box(fingerprint_on_disk(&projects_dir, "book", &stems[0]));
-    let through_cache = started.elapsed();
+    // What one page edit pays before it knows whether it has to rebuild.
+    // `fingerprint_on_disk` parses its one page, and the alternative was to
+    // answer it out of the cache -- which is why the cache's own cost is broken
+    // out here rather than taken on trust. The cache is read whole: there is
+    // one file for the book, so a reader after a single page pays for all of
+    // it, and that is the figure that has to beat one page of HTML.
     let cache_file = storage::factscache_path(&projects_dir, "book");
-    let kept = std::fs::read(&cache_file).unwrap();
-    std::fs::remove_file(&cache_file).unwrap();
+    let started = std::time::Instant::now();
+    let bytes = std::fs::read(&cache_file).unwrap();
+    let cache_bytes = started.elapsed();
+
+    let started = std::time::Instant::now();
+    let loaded = cache::FactsCache::load(&projects_dir, "book");
+    let cache_load = started.elapsed();
+
+    let stamp = cache::stamp(&projects_dir, "book", &stems[0]).unwrap();
+    let mut loaded = loaded;
+    let entry = loaded.take_matching(&stems[0], &stamp).unwrap();
+    let started = std::time::Instant::now();
+    std::hint::black_box(fingerprint_of(&entry.careas));
+    let from_facts = started.elapsed();
+
     let started = std::time::Instant::now();
     std::hint::black_box(fingerprint_on_disk(&projects_dir, "book", &stems[0]));
     let by_parsing = started.elapsed();
-    std::fs::write(&cache_file, &kept).unwrap();
+
     println!(
-        "guard  {:.2} ms through the cache ({} KiB of it), {:.2} ms by parsing \
-         the one page",
-        through_cache.as_secs_f64() * 1000.0,
-        kept.len() / 1024,
+        "guard  {:.2} ms by parsing the one page (what it does)\n\
+         cache  {} KiB, {:.2} KiB per page: {:.2} ms to read the bytes, \
+         {:.2} ms to read and deserialise it, {:.3} ms to fingerprint one \
+         page's facts once in hand",
         by_parsing.as_secs_f64() * 1000.0,
+        bytes.len() / 1024,
+        bytes.len() as f64 / PAGES as f64 / 1024.0,
+        cache_bytes.as_secs_f64() * 1000.0,
+        cache_load.as_secs_f64() * 1000.0,
+        from_facts.as_secs_f64() * 1000.0,
     );
 }
 
