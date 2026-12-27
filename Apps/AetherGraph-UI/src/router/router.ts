@@ -18,6 +18,7 @@ import RecogniseMode from "../folios/RecogniseMode.vue";
 import CodexView from '../codex/CodexView.vue';
 import CodexEditMode from '../codex/EditMode.vue';
 import CodexStructureMode from '../codex/StructureMode.vue';
+import CodexCompileMode from '../codex/CompileMode.vue';
 
 const projectProps = (route: { params: Record<string, unknown> }) => ({
     machineName: String(route.params.machineName),
@@ -167,6 +168,14 @@ export const router = createRouter({
                     path: 'structure',
                     name: 'codex-structure',
                     component: CodexStructureMode,
+                    props: projectProps,
+                },
+                {
+                    // No :page either, and for the same reason: a section is
+                    // read across however many pages carry it.
+                    path: 'compile',
+                    name: 'codex-compile',
+                    component: CodexCompileMode,
                     props: projectProps,
                 },
             ],

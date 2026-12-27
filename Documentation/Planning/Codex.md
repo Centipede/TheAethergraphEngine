@@ -92,6 +92,30 @@ Right side is the compiled / rendered version, including images etc.
 
 Tools available are simply a Compile button and a set of checkboxes for which of the formats the selected sections should build: json (for viewing), markdown and html.
 
+#### As built: reading, not yet compiling
+
+**Status December 27th 2026.** The screen exists and is read-only. Nothing writes
+`compilations/` yet, so there is no Compile button and no format to choose; what the two
+halves show is the mapping made legible, which is the thing that was missing while it was
+only files on disk.
+
+The left half is the section table from Edit mode, with the code and the coded path giving
+way to a **Content** column — `14 blocks · pp. 11–12` per section, or *no content* where
+the mapping holds nothing. That is this screen's one question of the tree: which rows have
+something to read.
+
+The right half renders the section the row points at, straight from
+`sections/mappings/<path_full>.json` and the pages it names. Each logical block is one
+paragraph, joined across the page turn where the pages say it continues, with its
+`page · block_id` runs kept above it: a bridge that joined the wrong pair or a heading that
+swallowed the section below it reads as prose here rather than hiding in a list of block
+ids. An image block shows a placeholder until the compiler crops it, and a block the page
+no longer holds is marked rather than passed over — that means the mapping is behind its
+pages.
+
+Served by `GET /sections/mappings` and `GET /sections/mappings/<path_full>`, over
+`routes/projects/section_compile.rs`. The compiler itself — the button, the formats, the
+images, de-hyphenating what the scan broke across a line — is the next piece of work.
 
 ### Validation
 

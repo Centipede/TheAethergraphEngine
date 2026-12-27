@@ -152,6 +152,12 @@
                 >
                   Edit
                 </RouterLink>
+                <RouterLink
+                    :to="{ name: 'codex-compile', params: { machineName } }"
+                    class="subpage-link"
+                >
+                  Compile
+                </RouterLink>
               </div>
             </Transition>
           </div>

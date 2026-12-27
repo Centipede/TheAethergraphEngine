@@ -84,11 +84,12 @@ buys nothing.
 
 ## Still open
 
-- **The Codex's Compile mode.** Nothing writes `compilations/` yet, and nothing shows a mapping to
-  the operator. See `Codex.md` → *Mode: Compile*. The first cut is read-only: the tree on the left,
-  the selected section rendered from its mapping on the right, each content block with the
-  `page · block_id` runs it draws from, so the screen is also how we see whether the mapping is
-  right.
+- **The compiler.** Compile mode's read-only half is built — the tree with a Content column on the
+  left, the section read back from its mapping on the right, runs and all; see `Codex.md` →
+  *Mode: Compile*, and `routes/projects/section_compile.rs`. What is left is the compiler proper:
+  the button, the json/markdown/html output into `compilations/`, the images, and de-hyphenating
+  what the scan broke across a line — real pages show `fæno- mener`, which the mapping is right to
+  leave alone and a compiled text is not.
 - **`edited.html` on discovery.** A rebuild writes `edited.html` for every page a mapping touches,
   so in a compiled book `storage::has_edits` reports true for pages nobody edited by hand, and a
   forced rescan warns about them. Creating `edited.html` the moment `original.html` appears, with

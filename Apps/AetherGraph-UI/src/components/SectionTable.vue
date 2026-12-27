@@ -1,11 +1,12 @@
 <template>
   <div ref="tableRef" class="section-table">
-    <div class="section-table-head">
+    <div class="section-table-head" :class="{ 'with-content': mappings }">
       <span class="col-path-id">path_id</span>
       <span class="col-title">Section</span>
       <span class="col-anchor">Anchor</span>
       <span class="col-code">Code</span>
       <span class="col-path">Coded path</span>
+      <span v-if="mappings" class="col-content">Content</span>
     </div>
 
     <div v-if="!rows.length" class="section-table-empty">
@@ -17,6 +18,7 @@
         :key="row.path_full"
         class="section-row"
         :class="{
+          'with-content': mappings,
           'is-selected': selected.has(row.path_full),
           'is-current': row.path_full === currentPath,
           'is-flow': row.is_flow,
@@ -74,6 +76,20 @@
             class="row-problem"
         ></sl-icon>
       </span>
+
+      <!-- What the section carries, for a screen that was handed the mappings.
+           Compile mode's one question of the tree is which rows hold content at
+           all, so it gets a column rather than a badge crowding the title. It
+           carries the problem icon too, because the columns it replaces are the
+           ones that were holding it. -->
+      <span v-if="mappings" class="col-content">
+        <sl-icon
+            v-if="problemsFor.has(row.path_full)"
+            name="exclamation-triangle-fill"
+            class="row-problem"
+        ></sl-icon>
+        {{ mappingLabel(row) }}
+      </span>
     </div>
   </div>
 </template>
@@ -81,7 +97,7 @@
 <script setup lang="ts">
 import { nextTick, ref, watch } from 'vue';
 import { hasSubsections } from '../utils/sectionTree';
-import type { SectionRow, StructureProblem } from '../types';
+import type { MappingSummary, SectionRow, StructureProblem } from '../types';
 
 const props = defineProps<{
   /**
@@ -98,6 +114,12 @@ const props = defineProps<{
   /** The folded parents, by `path_full`, for the twisties. */
   collapsed: ReadonlySet<string>;
   problemsFor: Map<string, StructureProblem[]>;
+  /**
+   * What each section's mapping holds, by `path_full`, where the screen has
+   * read them. Left out by every screen that has not: the badge appears only
+   * for a table that was given this.
+   */
+  mappings?: Map<string, MappingSummary>;
 }>();
 
 defineEmits<{
@@ -143,6 +165,24 @@ function anchorOf(row: SectionRow): string {
  * is the identity, not the reading: the operator cites the coded path and only
  * needs the machine one when something has to be named to an agent.
  */
+/**
+ * What this section's mapping holds: logical blocks and the pages they run
+ * over.
+ *
+ * `no content` is the honest reading of a missing mapping here rather than
+ * "not compiled": a mapping exists for every section that holds blocks the
+ * moment a sweep runs, so what is missing is the content, not the derivation.
+ */
+function mappingLabel(row: SectionRow): string {
+  const mapping = props.mappings?.get(row.path_full);
+  if (!mapping) return 'no content';
+  const pages = mapping.pages;
+  const where = pages.length > 1
+      ? `pp. ${pages[0]}–${pages[pages.length - 1]}`
+      : pages.length === 1 ? `p. ${pages[0]}` : 'no pages';
+  return `${mapping.content_blocks} blocks · ${where}`;
+}
+
 function rowTooltip(row: SectionRow): string {
   const lines = [row.path_full];
   for (const problem of props.problemsFor.get(row.path_full) ?? []) {
@@ -183,6 +223,34 @@ function rowTooltip(row: SectionRow): string {
   letter-spacing: 0.04em;
   font-weight: 600;
   color: var(--color-text-muted, #6c757d);
+}
+
+/* The content column, for Compile mode. A variant rather than a sixth column
+   everywhere, because every other screen would be giving up a tenth of the row
+   to a figure it has not read.
+   It takes the place of the code and the coded path: those are what a section
+   is cited by, which is Structure mode's business, while this screen is asking
+   which rows hold something to read. Both are a click away in Structure, and
+   the row's tooltip still carries path_full. */
+.section-table-head.with-content,
+.section-row.with-content {
+  grid-template-columns: 5rem 1fr 8rem 9rem;
+}
+
+.section-table-head.with-content .col-code,
+.section-table-head.with-content .col-path,
+.section-row.with-content .col-code,
+.section-row.with-content .col-path {
+  display: none;
+}
+
+.col-content {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-text-muted, #6c757d);
+  font-variant-numeric: tabular-nums;
 }
 
 .section-table-empty {

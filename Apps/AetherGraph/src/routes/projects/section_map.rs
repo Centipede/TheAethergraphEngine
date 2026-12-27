@@ -927,10 +927,14 @@ pub fn sync_book(projects_dir: &PathBuf, machine_name: &str) {
 
 /// Pages in book order, as `(page_name, scan stem)`.
 ///
+/// Public for the readers of a mapping: a mapping cites pages by name, and
+/// turning one back into the file it was read from has to use the same reading
+/// of the page database that wrote it.
+///
 /// A page with no name, or sharing its name with another, is left out: the
 /// structure database is keyed by page name, so neither can be addressed by a
 /// mapping. Same reading as `structure_sync`.
-fn ordered_pages(page_db: &PageDb) -> Vec<(String, String)> {
+pub fn ordered_pages(page_db: &PageDb) -> Vec<(String, String)> {
     let mut occurrences: HashMap<&str, usize> = HashMap::new();
     for page in &page_db.pages {
         *occurrences.entry(page.name.as_str()).or_insert(0) += 1;
@@ -1100,9 +1104,14 @@ fn prune_compilations(dir: &Path, wanted: &BTreeSet<String>) -> Result<usize, St
     Ok(removed)
 }
 
-/// Whether a directory name could be a `path_full`: dot-joined `path_id`s, and
-/// a `path_id` is `a-z`, `0-9`, `-` and `_` only.
-fn is_path_full_shaped(name: &str) -> bool {
+/// Whether a name could be a `path_full`: dot-joined `path_id`s, and a
+/// `path_id` is `a-z`, `0-9`, `-` and `_` only.
+///
+/// Used where a `path_full` names a file or a folder -- which is everywhere it
+/// is written down -- so a reader that takes one from a request checks it here
+/// first. No separator can survive it, so nothing shaped like a path_full can
+/// address anything outside the folder it belongs to.
+pub fn is_path_full_shaped(name: &str) -> bool {
     !name.is_empty()
         && name.split('.').all(|segment| {
             !segment.is_empty()

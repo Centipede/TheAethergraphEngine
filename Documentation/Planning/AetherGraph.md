@@ -425,6 +425,13 @@ moves the book's stream, which a mapping cites by page name and orders by the pa
 **A split inherits.** `split_block` hands both halves the section the block was in, since splitting a
 paragraph moves no text off the page. A merge keeps the first block's, which it gets for free.
 
+**Reading it back.** `routes/projects/section_compile.rs` is the other direction: a mapping and the
+pages it names, turned back into the words of one section. Not the compiler — nothing writes
+`compilations/` yet, and it chooses no format and settles no editorial question — but it is what
+makes the mapping checkable at all, since a content block that cites two pages comes out as one
+paragraph. It is what the Codex's Compile mode shows, and it does not read the facts cache: the
+cache holds ids, kinds and verdicts, and text is the one thing it leaves out.
+
 **Pruning.** An orphaned or deleted section has its `mappings/<path_full>.json` and its whole
 `compilations/<path_full>/` removed, images and all. Its properties stay in `sectiondata.json`, which
 is everything an un-orphan needs, and the next rebuild restores the rest. A *moved* section is the
