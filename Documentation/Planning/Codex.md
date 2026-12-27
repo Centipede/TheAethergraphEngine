@@ -92,6 +92,66 @@ Right side is the compiled / rendered version, including images etc.
 
 Tools available are simply a Compile button and a set of checkboxes for which of the formats the selected sections should build: json (for viewing), markdown and html.
 
+#### As built
+
+**Status December 27th 2026.** The screen exists, and one format compiles: Markdown, from
+a single button. The checkboxes the spec asks for come with the other two formats; a row
+with one box in it would be furniture.
+
+The left half is the section table from Edit mode, with the code and the coded path giving
+way to a **Content** column — `14 blocks · pp. 11–12` per section, or *no content* where
+the mapping holds nothing. That is this screen's one question of the tree: which rows have
+something to read.
+
+The right half renders the section the row points at, straight from
+`sections/mappings/<path_full>.json` and the pages it names. Each logical block is one
+paragraph, joined across the page turn where the pages say it continues, with its
+`page · block_id` runs kept above it: a bridge that joined the wrong pair or a heading that
+swallowed the section below it reads as prose here rather than hiding in a list of block
+ids. An image block shows a placeholder until the compiler crops it, and a block the page
+no longer holds is marked rather than passed over — that means the mapping is behind its
+pages.
+
+**Compiling** writes `sections/compilations/<path_full>/section.md` and the pictures it
+cites under `images/` beside it, and the pane shows what it wrote until the operator asks
+for the reading back. The folder is rebuilt rather than added to: everything in it is
+derived, so a picture that is no longer part of the section should not survive in it. The
+file stays in the project — no download — because the project folder is where the next
+pass over it will look.
+
+Two things the Markdown settles that the reading does not:
+
+*Heading levels are the book's own.* One book is Part/Chapter/Section, the next is
+Chapter/Section/Subsection, a third has nothing but Chapter. A fixed table from kind to
+`#` would push a whole book down a rung for want of a Part it never had, so the book is
+scanned for the heading kinds it actually uses and those are laid onto `#`, `##`, `###` in
+order. The scan goes through the facts cache, one read for the book.
+
+*Lines are joined.* A logical block is flattened to one array of lines — every line of
+every hOCR block that carries it, page turn and all — and the join runs down that array,
+so a word the typesetter broke across a line end comes back whole. Which hOCR block a line
+sat in is a layout fact with no say in the prose. See *The line question* below.
+
+Served by `GET /sections/mappings`, `GET /sections/mappings/<path_full>` and
+`POST /sections/compilations/<path_full>`, over `routes/projects/section_compile.rs`.
+Still to come: json and html, and the Compile button compiling more than one section.
+
+#### The line question
+
+Lines carry no hints. Blocks do — the tests and the two verdicts Bridge mode writes — but
+whether one line runs on into the next is a question nobody has asked the operator yet,
+and there is nowhere in the UI to answer it. The planners want it explicit in the hOCR,
+the way a paragraph's edges already are.
+
+Until then `section_compile::lines::does_line_continue` guesses, and it is the only place
+in the codebase that answers the question: a trailing hyphen means the word is broken,
+anything else means a space. All three hyphens glue — ASCII, unicode and soft — and a test
+asserts each, since which of them Tesseract emits is a thing we have never checked.
+
+It is wrong about a compound that falls at the line end: `Kiev-` over `Rusland` becomes
+`KievRusland`. That case is asserted as currently wrong, so the day lines carry hints the
+test says what changed. A third verdict, `Broken`, is in the enum for verse and addresses
+and is never produced by a guess.
 
 ### Validation
 

@@ -22,7 +22,7 @@ use serde::Deserialize;
 
 use crate::pdf::hocr::{BuildOpts, PageGeometry};
 use crate::routes::projects::models::Page;
-use crate::routes::projects::{forms::*, hint_blocks, storage, structure_sync};
+use crate::routes::projects::{forms::*, hint_blocks, section_map, storage, structure_sync};
 use crate::state::AppState;
 
 /// Key for this job's abort handle.
@@ -375,6 +375,11 @@ async fn build_one(
     let edited = storage::hocr_edited_path(&projects_dir.to_path_buf(), machine_name, &page.scan);
     let _ = std::fs::remove_file(edited);
     structure_sync::sync_stems(
+        &projects_dir.to_path_buf(),
+        machine_name,
+        std::slice::from_ref(&page.scan),
+    );
+    section_map::sync_stems(
         &projects_dir.to_path_buf(),
         machine_name,
         std::slice::from_ref(&page.scan),

@@ -133,6 +133,16 @@ impl HocrBlock {
         if self.hints.break_from_following != Evidence::Untested {
             title.push_str(&format!("; break_from_following {}", self.hints.break_from_following.to_hocr_string()));
         }
+        // The one property here that AetherGraph asserts rather than observes.
+        // It goes in `title` beside the carea's `flow` and `layout` -- also
+        // ours, also pointing at a project-level object -- rather than into an
+        // attribute of its own, so there stays one place to look for a
+        // cross-reference on an hOCR element.
+        if let Some(path_full) = &self.in_section_pf {
+            if !path_full.is_empty() {
+                title.push_str(&format!("; in_section_pf {}", escape_attr(path_full)));
+            }
+        }
 
         let mut html = format!(
             "<{tag} class=\"{class}\" id=\"{}\" title=\"{}\"{}>",

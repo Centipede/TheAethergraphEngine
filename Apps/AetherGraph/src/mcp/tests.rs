@@ -79,7 +79,7 @@ fn block(id: &str, left: i32, right: i32, lines: Vec<HocrLine>) -> HocrBlock {
         bbox: HocrBbox::new(left, top, right, bottom),
         lang: None,
         hints: Default::default(),
-        metrics: None,
+        metrics: None, in_section_pf: None,
         kind: HocrBlockKind::Paragraph,
         lines,
     }

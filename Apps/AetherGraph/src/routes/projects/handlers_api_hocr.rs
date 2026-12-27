@@ -5,6 +5,7 @@ use crate::routes::projects::forms::{AddRequest, CareaClustersResponse, ChangeTe
 use crate::routes::projects::handlers_api::get_hocr_json;
 use crate::routes::projects::hocr_edit;
 use crate::routes::projects::storage;
+use crate::routes::projects::section_map;
 use crate::routes::projects::structure_sync;
 use crate::state::AppState;
 use axum::Json;
@@ -1359,6 +1360,11 @@ pub async fn restore_from_original(
     // file directly rather than through save_and_report, so it needs its own
     // reconcile.
     structure_sync::sync_stems(
+        &state.projects_dir,
+        &machine_name,
+        std::slice::from_ref(&stem),
+    );
+    section_map::sync_stems(
         &state.projects_dir,
         &machine_name,
         std::slice::from_ref(&stem),

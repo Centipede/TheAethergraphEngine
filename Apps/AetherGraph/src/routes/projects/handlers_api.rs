@@ -7,9 +7,10 @@ use crate::routes::projects::forms::{
 };
 use crate::routes::projects::models::{IMPORT_ORDER_GAP, Page, PageDb, Project, StructureDb};
 use crate::routes::projects::{
-    hint_blocks, images, storage, structure_edit, structure_paths, structure_sync,
-    structure_validate,
+    hint_blocks, images, section_map, storage, structure_commit, structure_edit, structure_paths,
+    structure_sync, structure_validate,
 };
+use crate::routes::projects::structure_commit::Commit;
 use crate::state::AppState;
 use crate::hocr_parser::ParserConfig;
 use crate::hocr_parser::navigation::{preceding_block, succeeding_block};
@@ -329,6 +330,7 @@ pub async fn post_remove_images(
     storage::reindex(&mut db);
     let _ = storage::save_page_db(&db_path, &db);
     structure_sync::sync_page_db_change(&state.projects_dir, &machine_name, &previous, &db);
+    section_map::sync_book(&state.projects_dir, &machine_name);
     get_project_pagesdb(State(state), Path(machine_name))
         .await
         .into_response()
@@ -545,6 +547,11 @@ async fn run_scan_job(
                             // The page now holds brand-new Tesseract output, so
                             // every previous block id and kind is gone.
                             structure_sync::sync_stems(
+                                &projects_dir,
+                                &machine_name,
+                                std::slice::from_ref(&page.scan),
+                            );
+                            section_map::sync_stems(
                                 &projects_dir,
                                 &machine_name,
                                 std::slice::from_ref(&page.scan),
@@ -787,6 +794,7 @@ pub async fn put_project_pagesdb(
                 &previous,
                 &pagedb,
             );
+            section_map::sync_book(&state.projects_dir, &machine_name);
             StatusCode::OK.into_response()
         }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
@@ -830,6 +838,7 @@ pub async fn save_all_pages(
     // structure database has to be brought back in line with what is now on
     // disk.
     structure_sync::sync_stems(&state.projects_dir, &machine_name, &synced_stems);
+    section_map::sync_stems(&state.projects_dir, &machine_name, &synced_stems);
 
     Json(serde_json::json!({
         "success": true,
@@ -891,22 +900,24 @@ pub async fn put_project_structure(
     // later reader to discover; an incomplete one -- a code a sweep could not
     // settle -- is saved with the problem reported alongside it. See
     // `structure_validate::ProblemKind::blocks_save`.
-    let problems = structure_validate::validate(&db, &project);
-    if !structure_validate::may_save(&problems) {
-        return (
+    match structure_commit::commit(
+        &state.projects_dir,
+        &machine_name,
+        &project,
+        &db,
+        true,
+        true,
+    ) {
+        Commit::Refused { problems } => (
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(serde_json::json!({
                 "error": "The structure tree breaks an invariant and was not saved.",
                 "problems": problems,
             })),
         )
-            .into_response();
-    }
-
-    let path = state.project_structuredb_path(&machine_name);
-    match storage::save_structure_db_atomic(&path, &db) {
-        Ok(_) => Json(structure_view(&db, &project)).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+            .into_response(),
+        Commit::Failed { error } => (StatusCode::INTERNAL_SERVER_ERROR, error).into_response(),
+        Commit::Saved { .. } => Json(structure_view(&db, &project)).into_response(),
     }
 }
 
@@ -1162,29 +1173,38 @@ where
         Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
     };
 
-    let problems = structure_validate::validate(&db, &project);
-    if !structure_validate::may_save(&problems) {
-        return (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(serde_json::json!({
-                "error": "That edit would leave the structure tree breaking an invariant, \
-                          so nothing was written.",
-                "problems": problems,
-            })),
-        )
-            .into_response();
-    }
-
-    if write && !report.changed.is_empty() {
-        if let Err(e) = storage::save_structure_db_atomic(&path, &db) {
-            return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+    let map = match structure_commit::commit(
+        &state.projects_dir,
+        machine_name,
+        &project,
+        &db,
+        write,
+        !report.changed.is_empty(),
+    ) {
+        Commit::Refused { problems } => {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(serde_json::json!({
+                    "error": "That edit would leave the structure tree breaking an invariant, \
+                              so nothing was written.",
+                    "problems": problems,
+                })),
+            )
+                .into_response();
         }
-    }
+        Commit::Failed { error } => {
+            return (StatusCode::INTERNAL_SERVER_ERROR, error).into_response();
+        }
+        Commit::Saved { map, .. } => map,
+    };
 
     let mut view = structure_view(if write { &db } else { &stored }, &project);
     if let Some(object) = view.as_object_mut() {
         object.insert("changed".to_string(), serde_json::json!(report.changed));
         object.insert("skipped".to_string(), serde_json::json!(report.skipped));
+        // What keeping the mappings in step with this edit cost, where there
+        // were any to keep. Null in a book nothing has been compiled from.
+        object.insert("map".to_string(), serde_json::json!(map));
     }
     Json(view).into_response()
 }
@@ -1238,7 +1258,13 @@ pub async fn sync_structure_headlines(
     }
 
     match structure_sync::sync_stems_reported(&state.projects_dir, &machine_name, &payload.stems) {
-        Ok(report) => Json(report).into_response(),
+        Ok(report) => {
+            // The reconcile links, unlinks and orphans sections, which is the
+            // tree side of what a mapping is derived from. The pages were only
+            // read, so the sweep is told nothing was written.
+            section_map::sync_book(&state.projects_dir, &machine_name);
+            Json(report).into_response()
+        }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
     }
 }
@@ -1330,6 +1356,7 @@ pub async fn auto_flow(
     // Carea flow/layout only, so normally a no-op -- but it rewrites hOCR for
     // many pages at once, and reconciling keeps every write path uniform.
     structure_sync::sync_stems(&state.projects_dir, &machine_name, &synced_stems);
+    section_map::sync_stems(&state.projects_dir, &machine_name, &synced_stems);
 
     StatusCode::OK.into_response()
 }
@@ -1355,6 +1382,9 @@ pub async fn auto_bridge_page(
         // Hints and metrics only, so this reconcile is expected to be a no-op;
         // it is here so that no hOCR write path is left unsynced.
         structure_sync::sync_page(&projects_dir, &machine_name, &stem, &page);
+        // Breaks, though, are exactly what a mapping is derived from: this is
+        // the page's own verdict on which blocks continue which.
+        section_map::sync_stems(&projects_dir, &machine_name, std::slice::from_ref(&stem));
         Some(())
     })
     .await;
@@ -1398,6 +1428,7 @@ pub async fn auto_bridge_block(
             let new_html = page.to_hocr_html();
             storage::save_hocr_edited(&projects_dir, &machine_name, &stem, &new_html).ok()?;
             structure_sync::sync_page(&projects_dir, &machine_name, &stem, &page);
+            section_map::sync_stems(&projects_dir, &machine_name, std::slice::from_ref(&stem));
             Some(())
         } else {
             None

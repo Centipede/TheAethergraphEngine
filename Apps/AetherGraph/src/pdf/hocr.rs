@@ -162,6 +162,7 @@ pub fn build(stem: &str, chars: &[PdfChar], geom: &PageGeometry, opts: &BuildOpt
                 hints: HocrBlockHints::default(),
                 metrics: None,
                 kind: HocrBlockKind::Paragraph,
+                in_section_pf: None,
                 lines: out_lines,
             });
         }

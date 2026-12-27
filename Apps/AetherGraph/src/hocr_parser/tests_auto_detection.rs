@@ -20,7 +20,7 @@ fn test_auto_detection_reset_and_assigned() {
             break_from_following: Evidence::Suggested(false),
             ..Default::default()
         },
-        metrics: None,
+        metrics: None, in_section_pf: None,
         lines: vec![],
     };
 
@@ -69,7 +69,7 @@ fn test_terminal_block_detection() {
         lang: None,
         bbox: HocrBbox([100, 100, 500, 150]),
         hints: HocrBlockHints::default(),
-        metrics: None,
+        metrics: None, in_section_pf: None,
         lines: vec![],
     };
 
@@ -80,7 +80,7 @@ fn test_terminal_block_detection() {
         lang: None,
         bbox: HocrBbox([100, 160, 500, 250]),
         hints: HocrBlockHints::default(),
-        metrics: None,
+        metrics: None, in_section_pf: None,
         lines: vec![],
     };
 
@@ -152,7 +152,7 @@ fn test_terminal_hints_persistence() {
             test_following_terminal: Evidence::Determined(false),
             ..HocrBlockHints::default()
         },
-        metrics: None,
+        metrics: None, in_section_pf: None,
         lines: vec![],
     };
 
@@ -194,7 +194,7 @@ fn test_x_indent_dedent_omitted_for_single_line() {
         lang: None,
         bbox: HocrBbox([100, 100, 500, 140]),
         hints: HocrBlockHints::default(),
-        metrics: None,
+        metrics: None, in_section_pf: None,
         lines: vec![line],
     };
 
@@ -222,7 +222,7 @@ fn test_x_indent_dedent_omitted_for_zero_lines() {
         lang: None,
         bbox: HocrBbox([100, 100, 500, 140]),
         hints: HocrBlockHints::default(),
-        metrics: None,
+        metrics: None, in_section_pf: None,
         lines: vec![],
     };
 
@@ -270,7 +270,7 @@ fn test_x_indent_dedent_included_for_multiple_lines() {
         lang: None,
         bbox: HocrBbox([100, 100, 500, 170]),
         hints: HocrBlockHints::default(),
-        metrics: None,
+        metrics: None, in_section_pf: None,
         lines: vec![line1, line2],
     };
 
@@ -313,7 +313,7 @@ fn test_assigned_preserved_for_single_line() {
             test_x_dedent: Evidence::Assigned(false),
             ..HocrBlockHints::default()
         },
-        metrics: None,
+        metrics: None, in_section_pf: None,
         lines: vec![line],
     };
 
@@ -346,6 +346,7 @@ fn test_four_value_detection_logic() {
             y_reverse: None,
             has_final_hyphen: false,
         }),
+        in_section_pf: None,
         lines: vec![
             HocrLine { id: "l1".to_string(), level: "line".to_string(), bbox: HocrBbox([110, 110, 490, 130]), words: vec![], ..Default::default() },
             HocrLine { id: "l2".to_string(), level: "line".to_string(), bbox: HocrBbox([100, 140, 490, 160]), words: vec![], ..Default::default() },
@@ -410,7 +411,7 @@ fn conflict_block(id: &str, top: i32, from_preceding: Evidence, from_following: 
             break_from_following: from_following,
             ..Default::default()
         },
-        metrics: None,
+        metrics: None, in_section_pf: None,
         lines: vec![],
     }
 }
@@ -570,7 +571,7 @@ fn test_hyphenation_feeds_break_from_following() {
         lang: None,
         bbox: HocrBbox([100, 100, 500, 200]),
         hints: HocrBlockHints::default(),
-        metrics: None,
+        metrics: None, in_section_pf: None,
         lines: vec![HocrLine {
             level: "line".to_string(),
             id: "l1".to_string(),

@@ -866,6 +866,11 @@ impl HocrPage {
             bbox: HocrBbox::empty(),
             hints: HocrBlockHints::default(),
             metrics: None,
+            // Both halves stay in the section the block was in. A split moves
+            // no text off the page, so the membership it carried is still
+            // right for every line of it; the next mapping rebuild reconciles
+            // the two halves into content blocks.
+            in_section_pf: old_block.in_section_pf.clone(),
             lines: right.to_vec(),
         };
         old_block.lines.truncate(line_after);
@@ -1063,6 +1068,8 @@ impl HocrPage {
                     bbox,
                     hints: HocrBlockHints::default(),
                     metrics: None,
+                    // Nothing has placed it yet; the next rebuild will.
+                    in_section_pf: None,
                     lines: vec![],
                 };
 
@@ -1115,6 +1122,7 @@ impl HocrPage {
                     bbox,
                     hints: HocrBlockHints::default(),
                     metrics: None,
+                    in_section_pf: None,
                     lines: vec![],
                 });
 

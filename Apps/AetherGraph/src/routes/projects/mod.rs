@@ -13,11 +13,15 @@ pub mod structure_sync;
 pub mod structure_paths;
 pub mod structure_validate;
 pub mod structure_edit;
+pub mod section_map;
+pub mod section_compile;
+pub mod structure_commit;
 mod structure_fixtures;
 pub mod worknotes;
 pub mod handlers_api_worknotes;
 pub mod agent_files;
 pub mod handlers_api_agent;
+pub mod handlers_api_compile;
 
 #[allow(dead_code)]
 fn parse_date(s: &str) -> Option<time::Date> {

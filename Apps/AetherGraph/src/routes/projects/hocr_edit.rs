@@ -2,9 +2,10 @@
 //!
 //! The REST handlers and the MCP tools do the same work on the same files, so the work
 //! lives here rather than in either of them. In particular [`persist`] is the single
-//! place that knows an hOCR write must also reconcile the structure database: adding a
-//! second write path that forgot that would leave headlines pointing at blocks that no
-//! longer exist.
+//! place that knows an hOCR write must also reconcile the structure database and the
+//! section mappings: adding a second write path that forgot that would leave headlines
+//! pointing at blocks that no longer exist, and sections compiled from blocks that have
+//! moved out of them.
 //!
 //! This is the layer where an edit is a decision rather than a mutation, which is what
 //! divides it from `impl HocrPage`. The methods there take indices and assume someone has
@@ -21,6 +22,7 @@
 //! agent it belongs at an edge.
 
 use crate::hocr_parser::{HocrBlockKind, HocrPage, HocrPath};
+use crate::routes::projects::section_map;
 use crate::routes::projects::storage;
 use crate::routes::projects::structure_sync;
 use std::path::PathBuf;
@@ -572,10 +574,45 @@ pub fn persist(
     machine_name: &str,
     stem: &str,
 ) -> Result<(), String> {
+    persist_knowing(page, projects_dir, machine_name, stem, None)
+}
+
+/// The same, for a caller that parsed the page itself and took its
+/// [`section_map::Before`] from that parse.
+///
+/// Every MCP write tool is such a caller: it parses the page, edits it in
+/// memory and writes it once, so reading the file again here to ask what it
+/// used to say is a second parse of bytes already in hand -- 3.4-4.0 ms a call
+/// on a page of ordinary size, which is the whole cost of a word-text fix.
+/// Batched work is where that shows: an agent's run is ten or twenty edits, not
+/// one.
+///
+/// The handed-over `before` is trusted only while the file it was taken from is
+/// still the file on disk. If anything else wrote the page in between -- the UI
+/// while the agent was thinking -- it describes a state this write is not
+/// replacing, so the page is read instead. `None` means the caller has nothing
+/// to offer and the page is read, which is what [`persist`] passes.
+pub fn persist_knowing(
+    page: &HocrPage,
+    projects_dir: &PathBuf,
+    machine_name: &str,
+    stem: &str,
+    before: Option<section_map::Before>,
+) -> Result<(), String> {
+    // Settled before writing: the mapping pass has to know whether this edit
+    // changed anything a mapping is derived from, and once the file is
+    // overwritten there is no record of how the page looked a moment ago.
+    // Skipped entirely in a project with no mappings, which is every project
+    // until a section has been compiled.
+    let before = before
+        .filter(|before| before.is_current(projects_dir, machine_name, stem))
+        .or_else(|| section_map::before_on_disk(projects_dir, machine_name, stem));
+
     let html = page.to_hocr_html();
     storage::save_hocr_edited(projects_dir, machine_name, stem, &html)
         .map_err(|e| format!("could not write hOCR for '{stem}': {e}"))?;
     structure_sync::sync_page(projects_dir, machine_name, stem, page);
+    section_map::sync_page(projects_dir, machine_name, stem, before, page);
     Ok(())
 }
 

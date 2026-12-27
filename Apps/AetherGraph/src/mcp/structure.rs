@@ -15,6 +15,7 @@ use serde::Serialize;
 // rmcp re-exports schemars, so the derives resolve without a direct dependency.
 use rmcp::schemars;
 
+use crate::routes::projects::section_map::MapReport;
 use crate::routes::projects::structure_edit::EditReport;
 use crate::routes::projects::structure_validate::StructureProblem;
 
@@ -224,6 +225,43 @@ pub struct SectionList {
     pub default_flow_name: Option<String>,
 }
 
+/// What keeping the section mappings in step with an edit came to.
+///
+/// A DTO of its own rather than `section_map::MapReport` itself: the report is a
+/// routes-level type, and the agent is shown the figures that mean something
+/// when read back to a user. The pages read are not among them -- that is the
+/// pass's own cost, not a thing the book now carries.
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub struct MapSummary {
+    /// Section mappings rewritten.
+    pub mappings_written: usize,
+    /// Section mappings deleted: a section that has gone, been orphaned, or
+    /// lost every block it had.
+    pub mappings_removed: usize,
+    /// Compiled output deleted, for the same reasons. Not recoverable.
+    pub compilations_removed: usize,
+    /// Compiled output carried over to a section's new name.
+    pub compilations_renamed: usize,
+    /// Pages whose hOCR was relabelled because a `path_full` beneath them
+    /// changed.
+    pub pages_rewritten: usize,
+    /// Blocks belonging to no section: front matter, or a track no flow claims.
+    pub blocks_unassigned: usize,
+}
+
+impl From<MapReport> for MapSummary {
+    fn from(report: MapReport) -> Self {
+        MapSummary {
+            mappings_written: report.mappings_written,
+            mappings_removed: report.mappings_removed,
+            compilations_removed: report.compilations_removed,
+            compilations_renamed: report.compilations_renamed,
+            pages_rewritten: report.pages_rewritten,
+            blocks_unassigned: report.blocks_unassigned,
+        }
+    }
+}
+
 /// What an edit changed, and what it left alone.
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct StructureEditResult {
@@ -238,6 +276,12 @@ pub struct StructureEditResult {
     pub saved: bool,
     /// What the tree still breaks after the edit.
     pub problems: Vec<ProblemEntry>,
+    /// What keeping the section mappings in step with this edit came to:
+    /// mappings rewritten, compiled output pruned or carried over, pages whose
+    /// hOCR was relabelled. Absent in a book nothing has been compiled from,
+    /// where there is nothing to keep in step. See the `structure` guide.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub map: Option<MapSummary>,
 }
 
 impl StructureEditResult {
@@ -246,6 +290,7 @@ impl StructureEditResult {
         report: EditReport,
         saved: bool,
         problems: Vec<StructureProblem>,
+        map: Option<MapReport>,
     ) -> Self {
         let problems = problems.iter().map(ProblemEntry::from).collect();
         StructureEditResult {
@@ -254,6 +299,7 @@ impl StructureEditResult {
             skipped: report.skipped,
             saved,
             problems,
+            map: map.map(MapSummary::from),
         }
     }
 }

@@ -59,6 +59,19 @@ pub fn pagedb_path(projects_dir: &PathBuf, machine_name: &str) -> PathBuf {
         .join("pagedata.json")
 }
 
+/// Path of a project's facts cache: what the last mapping sweep read out of
+/// every page's hOCR.
+///
+/// `cache` is in the name on purpose. It sits beside the page database, which
+/// is an authority, and nobody browsing `pages/` should have to work out which
+/// of the two files they are allowed to delete.
+pub fn factscache_path(projects_dir: &PathBuf, machine_name: &str) -> PathBuf {
+    projects_dir
+        .join(machine_name)
+        .join("pages")
+        .join("factscache.json")
+}
+
 /// Path of a project's structure database.
 ///
 /// Mirrored by [`crate::state::AppState::project_structuredb_path`].
@@ -67,6 +80,35 @@ pub fn structuredb_path(projects_dir: &PathBuf, machine_name: &str) -> PathBuf {
         .join(machine_name)
         .join("sections")
         .join("sectiondata.json")
+}
+
+/// Where a project keeps everything about its sections.
+pub fn sections_dir(projects_dir: &PathBuf, machine_name: &str) -> PathBuf {
+    projects_dir.join(machine_name).join("sections")
+}
+
+/// One derived mapping per section, named by `path_full`.
+///
+/// Named by `path_full` and not by an opaque id because the operator browses
+/// this folder: `part1.ch7.json` is a filename they can read, and a section
+/// that moves has its file renamed rather than orphaned under the old name.
+pub fn mappings_dir(projects_dir: &PathBuf, machine_name: &str) -> PathBuf {
+    sections_dir(projects_dir, machine_name).join("mappings")
+}
+
+/// One folder per compiled section, named by `path_full`.
+pub fn compilations_dir(projects_dir: &PathBuf, machine_name: &str) -> PathBuf {
+    sections_dir(projects_dir, machine_name).join("compilations")
+}
+
+/// The scans themselves, as they were imported.
+pub fn scans_dir(projects_dir: &PathBuf, machine_name: &str) -> PathBuf {
+    projects_dir.join(machine_name).join("pages").join("scans")
+}
+
+/// One scan, by the file name `Page::scan` holds.
+pub fn scan_path(projects_dir: &PathBuf, machine_name: &str, scan: &str) -> PathBuf {
+    scans_dir(projects_dir, machine_name).join(scan)
 }
 
 pub fn load_page_db(path: &std::path::Path) -> PageDb {
