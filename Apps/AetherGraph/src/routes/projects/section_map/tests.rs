@@ -820,15 +820,14 @@ fn a_project_with_no_mappings_is_left_alone() {
     book_on_disk(&projects_dir, &db(vec![section("ch1", Some(("10", "par1")))]));
 
     assert!(!has_mappings(&projects_dir, "book"));
-    assert_eq!(
-        fingerprint_on_disk(&projects_dir, "book", "scan-a"),
-        None,
+    assert!(
+        before_on_disk(&projects_dir, "book", "scan-a").is_none(),
         "a book nobody has compiled pays nothing on a page write"
     );
 
     rebuild(&projects_dir, "book").unwrap();
     assert!(has_mappings(&projects_dir, "book"));
-    assert!(fingerprint_on_disk(&projects_dir, "book", "scan-a").is_some());
+    assert!(before_on_disk(&projects_dir, "book", "scan-a").is_some());
 }
 
 #[test]
@@ -849,7 +848,7 @@ fn a_page_write_that_changes_nothing_structural_rebuilds_nothing() {
     )
     .unwrap();
 
-    let fingerprint_before = fingerprint_on_disk(&projects_dir, "book", "scan-a");
+    let fingerprint_before = before_on_disk(&projects_dir, "book", "scan-a");
     let page = read_page(&projects_dir, "book", "scan-a").unwrap();
     sync_page(&projects_dir, "book", "scan-a", fingerprint_before, &page);
 
@@ -864,7 +863,7 @@ fn a_page_write_that_moves_a_block_rebuilds() {
     book_on_disk(&projects_dir, &db(vec![section("ch1", Some(("10", "par1")))]));
     rebuild(&projects_dir, "book").unwrap();
 
-    let fingerprint_before = fingerprint_on_disk(&projects_dir, "book", "scan-b");
+    let fingerprint_before = before_on_disk(&projects_dir, "book", "scan-b");
     let mut page = read_page(&projects_dir, "book", "scan-b").unwrap();
     page.careas[0].blocks[0].hints.break_from_preceding = Evidence::Assigned(true);
     page.page_id = "scan-b".to_string();
@@ -1045,7 +1044,7 @@ fn measure_rebuild_cost() {
     let from_facts = started.elapsed();
 
     let started = std::time::Instant::now();
-    std::hint::black_box(fingerprint_on_disk(&projects_dir, "book", &stems[0]));
+    std::hint::black_box(before_on_disk(&projects_dir, "book", &stems[0]));
     let by_parsing = started.elapsed();
 
     println!(
@@ -1059,6 +1058,33 @@ fn measure_rebuild_cost() {
         cache_bytes.as_secs_f64() * 1000.0,
         cache_load.as_secs_f64() * 1000.0,
         from_facts.as_secs_f64() * 1000.0,
+    );
+
+    // A write that changes nothing a mapping is derived from -- a word-text fix,
+    // which is most of an agent's run -- the two ways round: `persist` reading
+    // the page again for its before, and `persist_knowing` handed the one the
+    // caller already parsed.
+    let page = read_page(&projects_dir, "book", &stems[0]).unwrap();
+    let started = std::time::Instant::now();
+    crate::routes::projects::hocr_edit::persist(&page, &projects_dir, "book", &stems[0]).unwrap();
+    let rereading = started.elapsed();
+
+    let before = before_parsed(&projects_dir, "book", &stems[0], &page);
+    let started = std::time::Instant::now();
+    crate::routes::projects::hocr_edit::persist_knowing(
+        &page,
+        &projects_dir,
+        "book",
+        &stems[0],
+        before,
+    )
+    .unwrap();
+    let handed = started.elapsed();
+    println!(
+        "write  {:.2} ms per page write that sweeps nothing, {:.2} ms when the \
+         caller hands over the before it already had",
+        rereading.as_secs_f64() * 1000.0,
+        handed.as_secs_f64() * 1000.0,
     );
 }
 
@@ -1266,5 +1292,50 @@ fn a_caller_that_says_it_wrote_a_page_is_believed_over_the_stamp() {
         ch1_blocks(&projects_dir).len(),
         2,
         "and the mapping is back to what the page actually says"
+    );
+}
+
+#[test]
+fn a_before_from_a_page_something_else_rewrote_is_not_trusted() {
+    // The cost of letting a writer hand over the fingerprint it took when it
+    // parsed: between that parse and the write, the page may have been written
+    // by somebody else -- the UI while an agent was thinking. The handed-over
+    // fingerprint then describes a state this write is not replacing, and
+    // comparing against it would skip a sweep the book needs.
+    let scratch = Scratch::new("before-stale");
+    let projects_dir = scratch.0.clone();
+    book_on_disk(&projects_dir, &db(vec![section("ch1", Some(("10", "par1")))]));
+    rebuild(&projects_dir, "book").unwrap();
+    assert_eq!(ch1_blocks(&projects_dir).len(), 2);
+
+    // Our writer reads the page and takes its before.
+    let mine = read_page(&projects_dir, "book", "scan-b").unwrap();
+    let before = before_parsed(&projects_dir, "book", "scan-b", &mine);
+    assert!(before.is_some());
+
+    // Somebody else writes the page first, and the mapping follows them.
+    let mut theirs = read_page(&projects_dir, "book", "scan-b").unwrap();
+    theirs.careas[0].blocks[0].hints.break_from_preceding = Evidence::Assigned(true);
+    theirs.careas[0].blocks[0].hints.break_from_following = Evidence::Assigned(true);
+    theirs.page_id = "scan-b".to_string();
+    crate::routes::projects::hocr_edit::persist(&theirs, &projects_dir, "book", "scan-b").unwrap();
+    assert_eq!(ch1_blocks(&projects_dir).len(), 3, "their edit took");
+
+    // Now ours lands, putting the page back as it read it. Nothing changed from
+    // where our writer was standing, and everything changed from where the book
+    // is: the stale before has to be dropped.
+    crate::routes::projects::hocr_edit::persist_knowing(
+        &mine,
+        &projects_dir,
+        "book",
+        "scan-b",
+        before,
+    )
+    .unwrap();
+
+    assert_eq!(
+        ch1_blocks(&projects_dir).len(),
+        2,
+        "the sweep ran against what was actually on disk"
     );
 }

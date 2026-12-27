@@ -835,6 +835,58 @@ pub fn has_mappings(projects_dir: &PathBuf, machine_name: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// What a page looked like before a writer changed it, which is the whole of
+/// what [`sync_page`] compares against.
+///
+/// It carries the stamp of the file the fingerprint was taken from as well as
+/// the fingerprint, so that a writer which took it from its own parse can be
+/// asked whether the page it read is still the page it is about to overwrite.
+#[derive(Debug, Clone)]
+pub struct Before {
+    fingerprint: String,
+    /// `None` only where the page had no hOCR to stamp, which is also a page
+    /// no parse came from.
+    stamp: Option<cache::Stamp>,
+}
+
+impl Before {
+    /// Whether the file this was taken from is still the file on disk.
+    ///
+    /// False means something else wrote the page in between -- the UI while an
+    /// agent was thinking, another tool in the same run -- and the fingerprint
+    /// in hand describes a state that is no longer what this write replaces.
+    /// The caller reads the page again rather than comparing against it.
+    pub fn is_current(&self, projects_dir: &PathBuf, machine_name: &str, stem: &str) -> bool {
+        self.stamp.is_some() && self.stamp == cache::stamp(projects_dir, machine_name, stem)
+    }
+}
+
+/// The same, taken from a page the caller has already parsed.
+///
+/// What it saves is a second parse of bytes the caller is holding: every MCP
+/// write tool parses the page, edits it in memory and writes it once, and
+/// [`before_on_disk`] would open that same file again to ask what it used to
+/// say. Measured at 3.4-4.0 ms a call on a page of ordinary size, which is the
+/// whole cost of a word-text fix.
+///
+/// Must be taken *before* the page is edited: it is the old state that the
+/// guard needs. The stamp is read at the same moment, so a page something else
+/// writes in the meantime can be noticed -- see [`Before::is_current`].
+pub fn before_parsed(
+    projects_dir: &PathBuf,
+    machine_name: &str,
+    stem: &str,
+    page: &HocrPage,
+) -> Option<Before> {
+    if !has_mappings(projects_dir, machine_name) {
+        return None;
+    }
+    Some(Before {
+        fingerprint: fingerprint(page),
+        stamp: cache::stamp(projects_dir, machine_name, stem),
+    })
+}
+
 /// The fingerprint of the page as it stands on disk, for a caller about to
 /// overwrite it.
 ///
@@ -842,11 +894,7 @@ pub fn has_mappings(projects_dir: &PathBuf, machine_name: &str) -> bool {
 /// project -- and the caller can skip the whole question. An unreadable page
 /// comes back as a fingerprint that matches nothing, so a rebuild happens
 /// rather than being silently skipped.
-pub fn fingerprint_on_disk(
-    projects_dir: &PathBuf,
-    machine_name: &str,
-    stem: &str,
-) -> Option<String> {
+pub fn before_on_disk(projects_dir: &PathBuf, machine_name: &str, stem: &str) -> Option<Before> {
     if !has_mappings(projects_dir, machine_name) {
         return None;
     }
@@ -864,29 +912,30 @@ pub fn fingerprint_on_disk(
     // It is only the *reading* of the cache that costs: fingerprinting facts
     // already in hand is 0.01 ms, which is why `rebuild` -- which has the whole
     // cache open anyway -- is where it pays.
-    Some(
-        read_page(projects_dir, machine_name, stem)
+    Some(Before {
+        fingerprint: read_page(projects_dir, machine_name, stem)
             .map(|page| fingerprint(&page))
             .unwrap_or_default(),
-    )
+        stamp: cache::stamp(projects_dir, machine_name, stem),
+    })
 }
 
 /// Keep the mappings in step with a page that has just been written.
 ///
-/// `before` is what [`fingerprint_on_disk`] returned before the write. Nothing
-/// happens unless the page's structure actually changed, so correcting a word
-/// costs one page parse and no rebuild.
+/// `before` is what [`before_on_disk`] or [`before_parsed`] returned before the
+/// write. Nothing happens unless the page's structure actually changed, so
+/// correcting a word costs no rebuild.
 pub fn sync_page(
     projects_dir: &PathBuf,
     machine_name: &str,
     stem: &str,
-    before: Option<String>,
+    before: Option<Before>,
     page: &HocrPage,
 ) {
     let Some(before) = before else {
         return;
     };
-    if before == fingerprint(page) {
+    if before.fingerprint == fingerprint(page) {
         return;
     }
     sync_stems(projects_dir, machine_name, &[stem.to_string()]);

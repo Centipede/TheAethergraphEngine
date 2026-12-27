@@ -574,12 +574,39 @@ pub fn persist(
     machine_name: &str,
     stem: &str,
 ) -> Result<(), String> {
-    // Read before writing: the mapping pass has to know whether this edit
-    // changed anything a mapping is derived from, and the only record of how
-    // the page looked a moment ago is the file about to be overwritten. Skipped
-    // entirely in a project with no mappings, which is every project until a
-    // section has been compiled.
-    let before = section_map::fingerprint_on_disk(projects_dir, machine_name, stem);
+    persist_knowing(page, projects_dir, machine_name, stem, None)
+}
+
+/// The same, for a caller that parsed the page itself and took its
+/// [`section_map::Before`] from that parse.
+///
+/// Every MCP write tool is such a caller: it parses the page, edits it in
+/// memory and writes it once, so reading the file again here to ask what it
+/// used to say is a second parse of bytes already in hand -- 3.4-4.0 ms a call
+/// on a page of ordinary size, which is the whole cost of a word-text fix.
+/// Batched work is where that shows: an agent's run is ten or twenty edits, not
+/// one.
+///
+/// The handed-over `before` is trusted only while the file it was taken from is
+/// still the file on disk. If anything else wrote the page in between -- the UI
+/// while the agent was thinking -- it describes a state this write is not
+/// replacing, so the page is read instead. `None` means the caller has nothing
+/// to offer and the page is read, which is what [`persist`] passes.
+pub fn persist_knowing(
+    page: &HocrPage,
+    projects_dir: &PathBuf,
+    machine_name: &str,
+    stem: &str,
+    before: Option<section_map::Before>,
+) -> Result<(), String> {
+    // Settled before writing: the mapping pass has to know whether this edit
+    // changed anything a mapping is derived from, and once the file is
+    // overwritten there is no record of how the page looked a moment ago.
+    // Skipped entirely in a project with no mappings, which is every project
+    // until a section has been compiled.
+    let before = before
+        .filter(|before| before.is_current(projects_dir, machine_name, stem))
+        .or_else(|| section_map::before_on_disk(projects_dir, machine_name, stem));
 
     let html = page.to_hocr_html();
     storage::save_hocr_edited(projects_dir, machine_name, stem, &html)

@@ -61,6 +61,7 @@ use crate::routes::projects::models::{
 use crate::routes::projects::structure_commit::{self, Commit};
 use crate::routes::projects::{structure_edit, structure_paths, structure_validate};
 use crate::routes::projects::hocr_edit;
+use crate::routes::projects::section_map;
 use crate::routes::projects::storage;
 use crate::routes::projects::worknotes::{self, NewWorkItem, WorkError, WorkItemPatch};
 use crate::state::{AgentFocus, AppState};
@@ -724,12 +725,29 @@ impl AetherGraphMcp {
         let _ = self.focus_on(machine_name, &page_ref.stem, "edit");
 
         let mut parsed = self.parse_page(machine_name, &page_ref.stem)?;
+        // What the page said before the closure touches it. The mapping's guard
+        // wants exactly this, and the page is already parsed, so taking it here
+        // is what keeps `persist` from opening the same file a second time --
+        // the one avoidable parse in a write tool, and a run is ten or twenty
+        // of them.
+        let before = section_map::before_parsed(
+            &self.state.projects_dir,
+            machine_name,
+            &page_ref.stem,
+            &parsed,
+        );
         let (out, changed) = edit(&mut parsed)?;
 
         if changed {
             parsed.page_id = page_ref.stem.clone();
-            hocr_edit::persist(&parsed, &self.state.projects_dir, machine_name, &page_ref.stem)
-                .map_err(|e| McpError::internal_error(e, None))?;
+            hocr_edit::persist_knowing(
+                &parsed,
+                &self.state.projects_dir,
+                machine_name,
+                &page_ref.stem,
+                before,
+            )
+            .map_err(|e| McpError::internal_error(e, None))?;
         }
 
         Ok((page_ref, out, changed))
