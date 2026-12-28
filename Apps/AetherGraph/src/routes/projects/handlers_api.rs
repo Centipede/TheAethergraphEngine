@@ -7,8 +7,8 @@ use crate::routes::projects::forms::{
 };
 use crate::routes::projects::models::{IMPORT_ORDER_GAP, Page, PageDb, Project, StructureDb};
 use crate::routes::projects::{
-    hint_boxes, images, section_map, storage, structure_commit, structure_edit, structure_paths,
-    structure_sync, structure_validate,
+    hint_boxes, images, pages_ops, section_map, storage, structure_commit, structure_edit,
+    structure_paths, structure_sync, structure_validate,
 };
 use crate::routes::projects::structure_commit::Commit;
 use crate::state::AppState;
@@ -329,8 +329,7 @@ pub async fn post_remove_images(
     db.pages.retain(|p| !to_remove.contains(&p.index));
     storage::reindex(&mut db);
     let _ = storage::save_page_db(&db_path, &db);
-    structure_sync::sync_page_db_change(&state.projects_dir, &machine_name, &previous, &db);
-    section_map::sync_book(&state.projects_dir, &machine_name);
+    pages_ops::sync(&state.projects_dir, &machine_name, &previous, &db);
     get_project_pagesdb(State(state), Path(machine_name))
         .await
         .into_response()
@@ -786,17 +785,8 @@ pub async fn put_project_pagesdb(
     // keyed by page name, so renames have to be translated, and the only way to
     // tell which page became which is to pair them up on Page.scan.
     let previous = storage::load_page_db(&pagedb_path);
-    match storage::save_page_db(&pagedb_path, &pagedb) {
-        Ok(_) => {
-            structure_sync::sync_page_db_change(
-                &state.projects_dir,
-                &machine_name,
-                &previous,
-                &pagedb,
-            );
-            section_map::sync_book(&state.projects_dir, &machine_name);
-            StatusCode::OK.into_response()
-        }
+    match pages_ops::save_and_sync(&state.projects_dir, &machine_name, &previous, &pagedb) {
+        Ok(_) => StatusCode::OK.into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }

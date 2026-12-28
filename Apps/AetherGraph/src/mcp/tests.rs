@@ -4372,3 +4372,403 @@ async fn an_unknown_subsection_type_is_refused_by_name() {
     assert!(err.message.contains("tracks"), "{}", err.message);
     assert!(err.message.contains("flows"), "{}", err.message);
 }
+
+// ── HINTS ────────────────────────────────────────────────────────────────────
+
+/// A two-page project: the first page recognised, the second not.
+///
+/// Both pages carry their scan dimensions, because that is what a hint's area is
+/// checked against, and the pair is what the warning has to tell apart -- a hint
+/// on a recognised page waits for a rescan, a hint on an unrecognised one does
+/// not.
+fn scratch_hinting(scratch: &Scratch) -> crate::state::AppState {
+    let projects_dir = scratch.0.clone();
+    storage::write_project(&projects_dir, "book", &project("book", "A Book")).unwrap();
+
+    let db = PageDb {
+        pages: vec![
+            Page {
+                index: 0,
+                name: "11".to_string(),
+                scan: "side-011.jpg".to_string(),
+                scan_width: 2000,
+                scan_height: 3000,
+                ..Default::default()
+            },
+            Page {
+                index: 1,
+                name: "12".to_string(),
+                scan: "side-012.jpg".to_string(),
+                scan_width: 2000,
+                scan_height: 3000,
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let pagedb = storage::pagedb_path(&projects_dir, "book");
+    std::fs::create_dir_all(pagedb.parent().unwrap()).unwrap();
+    storage::save_page_db(&pagedb, &db).unwrap();
+
+    storage::save_hocr_original(
+        &projects_dir,
+        "book",
+        "side-011.jpg",
+        &two_column_hocr().to_hocr_html(),
+    )
+    .unwrap();
+
+    crate::state::AppState::for_tests(projects_dir)
+}
+
+fn hints_on_disk(state: &crate::state::AppState, stem: &str) -> Vec<Hint> {
+    let db = storage::load_page_db(&storage::pagedb_path(&state.projects_dir, "book"));
+    db.pages
+        .iter()
+        .find(|p| pages::stem_of(&p.scan) == stem)
+        .expect("the page is in the database")
+        .hints
+        .clone()
+}
+
+fn new_hint(page: &str, kind: &str, area: [i32; 4]) -> super::NewHintArgs {
+    super::NewHintArgs {
+        page: page.to_string(),
+        kind: kind.to_string(),
+        area: area.to_vec(),
+        letter: None,
+    }
+}
+
+fn add_hint_args(hints: Vec<super::NewHintArgs>) -> super::AddHintsArgs {
+    super::AddHintsArgs {
+        machine_name: "book".to_string(),
+        hints,
+    }
+}
+
+fn remove_hint_args(removals: Vec<(&str, Vec<usize>)>) -> super::RemoveHintsArgs {
+    super::RemoveHintsArgs {
+        machine_name: "book".to_string(),
+        removals: removals
+            .into_iter()
+            .map(|(page, indices)| super::HintRemovalArgs {
+                page: page.to_string(),
+                indices,
+            })
+            .collect(),
+    }
+}
+
+/// Set hints directly on disk, for the removal tests, which need a page that
+/// already has some.
+fn given_hints(state: &crate::state::AppState, stem: &str, hints: Vec<Hint>) {
+    let path = storage::pagedb_path(&state.projects_dir, "book");
+    let mut db = storage::load_page_db(&path);
+    let page = db
+        .pages
+        .iter_mut()
+        .find(|p| pages::stem_of(&p.scan) == stem)
+        .expect("the page is in the database");
+    page.hints = hints;
+    storage::save_page_db(&path, &db).unwrap();
+}
+
+fn hint(kind: HintType, area: [u32; 4]) -> Hint {
+    Hint {
+        hint_type: kind,
+        area: PixelRect {
+            left: area[0],
+            top: area[1],
+            right: area[2],
+            bottom: area[3],
+        },
+    }
+}
+
+#[tokio::test]
+async fn one_call_hints_several_pages_and_reports_each() {
+    let scratch = Scratch::new("hints-batch");
+    let state = scratch_hinting(&scratch);
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let result = mcp
+        .add_hints(Parameters(add_hint_args(vec![
+            new_hint("side-011", "box", [100, 200, 900, 400]),
+            new_hint("side-011", "garbage", [0, 0, 60, 60]),
+            // By printed name, which is what the user says.
+            new_hint("12", "image", [100, 1000, 1900, 2000]),
+        ])))
+        .await
+        .expect("three good hints across two pages")
+        .0;
+
+    assert_eq!(result.changed, 3);
+    assert_eq!(result.pages.len(), 2, "one entry per page touched");
+    assert_eq!(result.pages[0].stem, "side-011");
+    assert_eq!(result.pages[0].changed, 2);
+    assert_eq!(result.pages[1].name, "12", "pages are named as printed too");
+
+    let first = hints_on_disk(&state, "side-011");
+    assert_eq!(first.len(), 2);
+    assert_eq!(first[0].hint_type, HintType::Box);
+    assert_eq!(
+        first[0].area,
+        PixelRect { left: 100, top: 200, right: 900, bottom: 400 },
+        "the rectangle is stored exactly as given, in scan pixels"
+    );
+    assert_eq!(hints_on_disk(&state, "side-012").len(), 1);
+}
+
+/// The answer carries the page's whole hint list, renumbered, so the agent needs
+/// no `get_page` before its next call.
+#[tokio::test]
+async fn the_answer_numbers_the_hints_from_one() {
+    let scratch = Scratch::new("hints-numbering");
+    let state = scratch_hinting(&scratch);
+    given_hints(
+        &state,
+        "side-011",
+        vec![hint(HintType::Callout, [10, 10, 100, 100])],
+    );
+    let mcp = super::AetherGraphMcp::new(state);
+
+    let result = mcp
+        .add_hints(Parameters(add_hint_args(vec![new_hint(
+            "side-011",
+            "box",
+            [100, 200, 900, 400],
+        )])))
+        .await
+        .expect("one hint onto a page that already has one")
+        .0;
+
+    let listed = &result.pages[0].hints;
+    assert_eq!(listed.len(), 2, "the whole list, not just what changed");
+    assert_eq!(listed[0].index, 1);
+    assert_eq!(listed[0].kind, "callout");
+    assert_eq!(listed[1].index, 2);
+    assert_eq!(listed[1].kind, "box");
+}
+
+#[tokio::test]
+async fn a_dropcap_keeps_the_letter_it_was_given() {
+    let scratch = Scratch::new("hints-dropcap");
+    let state = scratch_hinting(&scratch);
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let mut entry = new_hint("side-011", "dropcap", [100, 200, 220, 340]);
+    entry.letter = Some("W".to_string());
+
+    mcp.add_hints(Parameters(add_hint_args(vec![entry])))
+        .await
+        .expect("a dropcap with its letter");
+
+    assert_eq!(
+        hints_on_disk(&state, "side-011")[0].hint_type,
+        HintType::DropCap { letter: "W".to_string() }
+    );
+}
+
+/// The whole point of validating the batch before touching it: entry 2 is wrong,
+/// so entry 1 must not be on the page either.
+#[tokio::test]
+async fn a_bad_entry_refuses_the_batch_and_writes_nothing() {
+    let scratch = Scratch::new("hints-refused");
+    let state = scratch_hinting(&scratch);
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let err = mcp
+        .add_hints(Parameters(add_hint_args(vec![
+            new_hint("side-011", "box", [100, 200, 900, 400]),
+            new_hint("side-011", "garbage", [100, 200, 9000, 400]),
+        ])))
+        .await
+        .map(|_| ())
+        .expect_err("the second area runs off the scan");
+
+    assert!(err.message.contains("Entry 2"), "{}", err.message);
+    assert!(err.message.contains("right edge"), "{}", err.message);
+    assert!(err.message.contains("Nothing was changed"), "{}", err.message);
+    assert!(
+        hints_on_disk(&state, "side-011").is_empty(),
+        "the good entry before it must not have been written"
+    );
+}
+
+#[tokio::test]
+async fn an_unknown_page_in_a_batch_names_the_entry() {
+    let scratch = Scratch::new("hints-unknown-page");
+    let state = scratch_hinting(&scratch);
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let err = mcp
+        .add_hints(Parameters(add_hint_args(vec![
+            new_hint("side-011", "box", [100, 200, 900, 400]),
+            new_hint("side-099", "box", [100, 200, 900, 400]),
+        ])))
+        .await
+        .map(|_| ())
+        .expect_err("there is no side-099");
+
+    assert!(err.message.contains("Entry 2"), "{}", err.message);
+    assert!(hints_on_disk(&state, "side-011").is_empty());
+}
+
+#[tokio::test]
+async fn removing_takes_the_hints_named_and_renumbers_the_rest() {
+    let scratch = Scratch::new("hints-remove");
+    let state = scratch_hinting(&scratch);
+    given_hints(
+        &state,
+        "side-011",
+        vec![
+            hint(HintType::Garbage, [0, 0, 60, 60]),
+            hint(HintType::Box, [100, 200, 900, 400]),
+            hint(HintType::Image, [100, 1000, 900, 1400]),
+        ],
+    );
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let result = mcp
+        .remove_hints(Parameters(remove_hint_args(vec![("side-011", vec![1, 3])])))
+        .await
+        .expect("the first and third hint")
+        .0;
+
+    assert_eq!(result.changed, 2);
+    let left = hints_on_disk(&state, "side-011");
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].hint_type, HintType::Box, "removal is back to front");
+    assert_eq!(result.pages[0].hints[0].index, 1, "what is left is renumbered");
+}
+
+#[tokio::test]
+async fn an_index_that_is_not_on_the_page_removes_nothing() {
+    let scratch = Scratch::new("hints-remove-bad-index");
+    let state = scratch_hinting(&scratch);
+    given_hints(
+        &state,
+        "side-011",
+        vec![hint(HintType::Garbage, [0, 0, 60, 60])],
+    );
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let err = mcp
+        .remove_hints(Parameters(remove_hint_args(vec![("side-011", vec![1, 2])])))
+        .await
+        .map(|_| ())
+        .expect_err("there is no hint 2");
+
+    assert!(err.message.contains("Entry 1"), "{}", err.message);
+    assert_eq!(
+        hints_on_disk(&state, "side-011").len(),
+        1,
+        "hint 1 was valid but the entry was refused whole"
+    );
+}
+
+/// Indices are positions, so two entries about one page cannot both be counted
+/// from the same list.
+#[tokio::test]
+async fn one_page_in_two_removal_entries_is_refused() {
+    let scratch = Scratch::new("hints-remove-twice");
+    let state = scratch_hinting(&scratch);
+    given_hints(
+        &state,
+        "side-011",
+        vec![
+            hint(HintType::Garbage, [0, 0, 60, 60]),
+            hint(HintType::Box, [100, 200, 900, 400]),
+        ],
+    );
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let err = mcp
+        .remove_hints(Parameters(remove_hint_args(vec![
+            ("side-011", vec![1]),
+            ("11", vec![2]),
+        ])))
+        .await
+        .map(|_| ())
+        .expect_err("the same page twice, by its two names");
+
+    assert!(err.message.contains("more than one entry"), "{}", err.message);
+    assert_eq!(hints_on_disk(&state, "side-011").len(), 2);
+}
+
+/// The one thing the tool cannot do for the user: a hint on a page that already
+/// has hOCR waits for a rescan, and a page with none does not.
+#[tokio::test]
+async fn a_recognised_page_is_reported_as_waiting_for_a_rescan() {
+    let scratch = Scratch::new("hints-warning");
+    let state = scratch_hinting(&scratch);
+    let mcp = super::AetherGraphMcp::new(state);
+
+    let result = mcp
+        .add_hints(Parameters(add_hint_args(vec![
+            new_hint("side-011", "box", [100, 200, 900, 400]),
+            new_hint("side-012", "box", [100, 200, 900, 400]),
+        ])))
+        .await
+        .expect("both pages take the hint")
+        .0;
+
+    let warning = result.warnings.join(" ");
+    assert!(warning.contains("side-011"), "{warning}");
+    assert!(
+        !warning.contains("side-012"),
+        "a page with no hOCR yet picks the hint up when it is first recognised: {warning}"
+    );
+    assert!(warning.contains("Recognise"), "{warning}");
+}
+
+/// A hint is a page-database fact. It must not rewrite the page's hOCR, and it
+/// must not invent a structure the book does not have.
+#[tokio::test]
+async fn hinting_touches_neither_the_hocr_nor_the_structure() {
+    let scratch = Scratch::new("hints-no-side-effects");
+    let state = scratch_hinting(&scratch);
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    mcp.add_hints(Parameters(add_hint_args(vec![new_hint(
+        "side-011",
+        "box",
+        [100, 200, 900, 400],
+    )])))
+    .await
+    .expect("one hint");
+
+    assert!(
+        !storage::has_edits(&state.projects_dir, "book", "side-011.jpg"),
+        "a hint is not an hOCR edit"
+    );
+    assert!(
+        !storage::structuredb_path(&state.projects_dir, "book").exists(),
+        "the syncs must not write a structure database into a book that has none"
+    );
+    assert!(
+        !storage::mappings_dir(&state.projects_dir, "book").exists(),
+        "and no mappings either"
+    );
+}
+
+#[tokio::test]
+async fn an_empty_batch_is_refused_rather_than_called_a_success() {
+    let scratch = Scratch::new("hints-empty");
+    let state = scratch_hinting(&scratch);
+    let mcp = super::AetherGraphMcp::new(state);
+
+    assert!(
+        mcp.add_hints(Parameters(add_hint_args(vec![])))
+            .await
+            .map(|_| ())
+            .is_err()
+    );
+    assert!(
+        mcp.remove_hints(Parameters(remove_hint_args(vec![])))
+            .await
+            .map(|_| ())
+            .is_err()
+    );
+}

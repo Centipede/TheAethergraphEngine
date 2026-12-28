@@ -39,6 +39,7 @@ pub mod dto;
 pub mod features;
 pub mod guide;
 pub mod headings;
+pub mod hints;
 pub mod pages;
 pub mod structure;
 
@@ -61,6 +62,7 @@ use crate::routes::projects::models::{
 use crate::routes::projects::structure_commit::{self, Commit};
 use crate::routes::projects::{structure_edit, structure_paths, structure_validate};
 use crate::routes::projects::hocr_edit;
+use crate::routes::projects::pages_ops;
 use crate::routes::projects::section_map;
 use crate::routes::projects::storage;
 use crate::routes::projects::worknotes::{self, NewWorkItem, WorkError, WorkItemPatch};
@@ -470,6 +472,59 @@ pub struct DeleteWorkItemArgs {
     pub machine_name: String,
     /// The item's id, such as `wi-11`.
     pub item_id: String,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct NewHintArgs {
+    /// The page to mark, by stem (`prolog-5`) or printed name (`vi`). Each entry
+    /// names its own page, so one call can hint a whole run of pages.
+    pub page: String,
+    /// Which kind of hint: `dropcap`, `image`, `callout`, `garbage` or `box`.
+    pub kind: String,
+    /// The region as `[left, top, right, bottom]` in ORIGINAL SCAN PIXELS -- the
+    /// same space every box in `get_page` is given in, so a rectangle read off a
+    /// carea, block or line can be passed here unchanged.
+    ///
+    /// Judged against the scan, not the crop: a rectangle in the scanning margin
+    /// is accepted, because that is exactly where `garbage` lives. One running
+    /// past the edge of the scan is refused.
+    pub area: Vec<i32>,
+    /// For a `dropcap`, the letter the initial stands for, read off the scan.
+    /// Required there and refused on every other kind. The region is whited out
+    /// before the recogniser sees it, so this is the only record of the
+    /// character.
+    pub letter: Option<String>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct AddHintsArgs {
+    /// The project's `machine_name`.
+    pub machine_name: String,
+    /// The hints to add, one entry per region, across as many pages as you like.
+    /// Send everything one sweep decided in a single call: the page database is
+    /// written once for the whole batch and the structure sync runs once after
+    /// it, so forty hints in forty calls is forty times the work.
+    ///
+    /// If any entry is refused, none is added.
+    pub hints: Vec<NewHintArgs>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct HintRemovalArgs {
+    /// The page to take hints off, by stem or printed name.
+    pub page: String,
+    /// Which hints to remove, by the `index` `get_page` reported, counted from 1.
+    /// Name each one once.
+    pub indices: Vec<usize>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct RemoveHintsArgs {
+    /// The project's `machine_name`.
+    pub machine_name: String,
+    /// One entry per page, naming the hints to take off it. If any entry is
+    /// refused, nothing is removed.
+    pub removals: Vec<HintRemovalArgs>,
 }
 
 // ── HANDLER ──────────────────────────────────────────────────────────────────
@@ -1151,6 +1206,280 @@ impl AetherGraphMcp {
         }
 
         Ok(CallToolResult::success(blocks))
+    }
+
+    /// Write the page database after a hint batch, and report the pages it touched.
+    ///
+    /// `touched` pairs a position in `db.pages` with how many hints that page
+    /// gained or lost. Shared by `add_hints` and `remove_hints` because the half
+    /// that matters is identical: one save for the whole batch, and one pass of
+    /// the post-change hooks after it.
+    ///
+    /// The view moves before the write, as it does for an hOCR edit, so the user
+    /// is looking at the page at the moment it changes.
+    fn finish_hint_batch(
+        &self,
+        machine_name: &str,
+        previous: &PageDb,
+        db: &PageDb,
+        touched: &[(usize, usize)],
+        warnings: Vec<String>,
+    ) -> Result<Json<dto::HintsResult>, McpError> {
+        if let Some(&(first, _)) = touched.first() {
+            let stem = pages::stem_of(&db.pages[first].scan);
+            let _ = self.focus_on(machine_name, &stem, "hint");
+        }
+
+        // One write for the batch, and `save_and_sync` is where the structure
+        // database and the section mappings are brought back into line with it.
+        // Nothing above this line has touched the disk, so a refusal costs
+        // nothing.
+        pages_ops::save_and_sync(&self.state.projects_dir, machine_name, previous, db)
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+
+        let pages = touched
+            .iter()
+            .map(|&(position, changed)| {
+                let page = &db.pages[position];
+                let stem = pages::stem_of(&page.scan);
+                dto::PageHintsView {
+                    folio_url: Self::folio_url(machine_name, "hint", &stem),
+                    stem,
+                    name: page.name.clone(),
+                    changed,
+                    hints: dto::hint_views(&page.hints),
+                }
+            })
+            .collect();
+
+        Ok(Json(dto::HintsResult {
+            machine_name: machine_name.to_string(),
+            changed: touched.iter().map(|&(_, changed)| changed).sum(),
+            pages,
+            warnings,
+        }))
+    }
+
+    /// Resolve a page query against a database already in hand.
+    ///
+    /// `resolve` reloads the page database, and a hint batch holds the one copy
+    /// it is about to write: resolving through that copy is both cheaper and the
+    /// only way the positions it returns stay valid.
+    fn position_in(db: &PageDb, machine_name: &str, query: &str) -> Result<usize, McpError> {
+        let page_ref = pages::resolve_page(&db.pages, query)
+            .map_err(|e| McpError::invalid_params(e.message(), None))?;
+        db.pages
+            .iter()
+            .position(|p| p.scan == page_ref.scan)
+            .ok_or_else(|| {
+                McpError::internal_error(
+                    format!("page '{query}' of '{machine_name}' vanished during resolution"),
+                    None,
+                )
+            })
+    }
+
+    #[tool(
+        description = "Mark regions of pages for the recogniser to treat specially. READ \
+                       guide([\"hints\"]) BEFORE THE FIRST CALL OF A RUN: it has when \
+                       each kind is the right one, and what has to happen afterwards for \
+                       a hint to take effect. \
+                       The five kinds: `dropcap` a decorated initial, whose letter you \
+                       pass; `image` a picture; `callout` a boxed note or pull quote not \
+                       worth transcribing; `garbage` scanning dirt, a stamp or a stray \
+                       mark; `box` a region to be recognised SEPARATELY, which is the fix \
+                       for a page where the recogniser runs lines from a column straight \
+                       through an info box. \
+                       Areas are [left, top, right, bottom] in original scan pixels, the \
+                       same space get_page reports every box in, so a rectangle you read \
+                       off a carea or block needs no conversion. Judged against the scan, \
+                       not the crop, so the scanning margin is fair game. \
+                       Pass every hint one sweep decided in ONE call, across as many pages \
+                       as you like: the page database is written once for the whole batch. \
+                       A refused entry refuses the whole call and writes nothing, so it is \
+                       always safe to correct and retry. \
+                       A HINT CHANGES NOTHING ON ITS OWN. It is applied when the page is \
+                       recognised, so a page that already has hOCR keeps exactly the hOCR \
+                       it has until the user runs Recognise again -- which on an edited \
+                       page discards every hand edit on it. File a `rescan` work item for \
+                       each page you hint, in one add_work_items call, saying which hint \
+                       you added and why; that is how the user knows to run it."
+    )]
+    async fn add_hints(
+        &self,
+        Parameters(args): Parameters<AddHintsArgs>,
+    ) -> Result<Json<dto::HintsResult>, McpError> {
+        if args.hints.is_empty() {
+            return Err(McpError::invalid_params(
+                "No hints given. Pass one entry per region, with the page it is on, its \
+                 kind and its area in scan pixels."
+                    .to_string(),
+                None,
+            ));
+        }
+
+        let previous = self.page_db(&args.machine_name);
+        if previous.pages.is_empty() {
+            return Err(McpError::resource_not_found(
+                format!(
+                    "Project '{}' has no pages, so there is nothing to hint. Call \
+                     list_projects for the available machine_names.",
+                    args.machine_name
+                ),
+                None,
+            ));
+        }
+        let mut db = previous.clone();
+
+        // Validate the whole batch before a single hint is appended: an entry
+        // refused half-way through would otherwise leave the page database
+        // holding part of a decision.
+        let mut planned: Vec<(usize, crate::routes::projects::models::Hint)> = Vec::new();
+        for (position, entry) in args.hints.iter().enumerate() {
+            let at = Self::position_in(&db, &args.machine_name, &entry.page)
+                .map_err(|e| Self::hint_entry_error(position, e))?;
+            let hint_type = hints::parse_kind(&entry.kind, entry.letter.as_deref())
+                .map_err(|e| Self::hint_entry_refusal(position, &e))?;
+            let area = hints::parse_area(&entry.area, &db.pages[at])
+                .map_err(|e| Self::hint_entry_refusal(position, &e))?;
+            planned.push((
+                at,
+                crate::routes::projects::models::Hint { hint_type, area },
+            ));
+        }
+
+        let mut touched: Vec<(usize, usize)> = Vec::new();
+        for (at, hint) in planned {
+            db.pages[at].hints.push(hint);
+            match touched.iter_mut().find(|(position, _)| *position == at) {
+                Some((_, changed)) => *changed += 1,
+                None => touched.push((at, 1)),
+            }
+        }
+
+        let warnings = self.hint_warnings(&args.machine_name, &db, &touched);
+        self.finish_hint_batch(&args.machine_name, &previous, &db, &touched, warnings)
+    }
+
+    #[tool(
+        description = "Take hints off pages, by the index get_page reported for each. \
+                       One entry per page, every page in one call; a refused entry \
+                       refuses the whole call and removes nothing. \
+                       Indices are positions counted from 1, not identities: removing a \
+                       hint renumbers the ones after it, and so does the user working on \
+                       the Hint screen, so read get_page again rather than reusing a list \
+                       from an earlier call. The answer gives each touched page's hints as \
+                       they now stand, renumbered. \
+                       Removing a hint, like adding one, takes effect only when the page \
+                       is recognised again. Only remove hints the user has asked you to, \
+                       or ones you added yourself in this run: the Hint screen is where \
+                       they mark these by hand, and quietly undoing that is worse than \
+                       leaving a hint you disagree with."
+    )]
+    async fn remove_hints(
+        &self,
+        Parameters(args): Parameters<RemoveHintsArgs>,
+    ) -> Result<Json<dto::HintsResult>, McpError> {
+        if args.removals.is_empty() {
+            return Err(McpError::invalid_params(
+                "No removals given. Pass one entry per page, naming the hints to take \
+                 off it by their index."
+                    .to_string(),
+                None,
+            ));
+        }
+
+        let previous = self.page_db(&args.machine_name);
+        let mut db = previous.clone();
+
+        let mut planned: Vec<(usize, Vec<usize>)> = Vec::new();
+        for (position, entry) in args.removals.iter().enumerate() {
+            let at = Self::position_in(&db, &args.machine_name, &entry.page)
+                .map_err(|e| Self::hint_entry_error(position, e))?;
+            if planned.iter().any(|(already, _)| *already == at) {
+                return Err(McpError::invalid_params(
+                    format!(
+                        "Page '{}' appears in more than one entry, so it is unclear which \
+                         hints you meant: indices are positions, and two entries about one \
+                         page cannot both be counted from the same list. Put that page's \
+                         indices in a single entry. Nothing was removed.",
+                        entry.page
+                    ),
+                    None,
+                ));
+            }
+            let positions = hints::removal_positions(db.pages[at].hints.len(), &entry.indices)
+                .map_err(|e| Self::hint_entry_refusal(position, &e))?;
+            planned.push((at, positions));
+        }
+
+        let mut touched: Vec<(usize, usize)> = Vec::new();
+        for (at, positions) in planned {
+            // Back to front, which is what `removal_positions` guarantees: a
+            // removal shifts every hint after it.
+            for index in &positions {
+                db.pages[at].hints.remove(*index);
+            }
+            touched.push((at, positions.len()));
+        }
+
+        let warnings = self.hint_warnings(&args.machine_name, &db, &touched);
+        self.finish_hint_batch(&args.machine_name, &previous, &db, &touched, warnings)
+    }
+
+    /// Say which entry of a batch was refused, in front of the refusal itself.
+    ///
+    /// A batch of forty hints that comes back "no page matches 'vii'" leaves the
+    /// agent to work out which of the forty said it.
+    fn hint_entry_refusal(position: usize, message: &str) -> McpError {
+        McpError::invalid_params(
+            format!("Entry {}: {message} Nothing was changed.", position + 1),
+            None,
+        )
+    }
+
+    /// The same, for a refusal that is already an [`McpError`].
+    fn hint_entry_error(position: usize, error: McpError) -> McpError {
+        McpError::invalid_params(
+            format!(
+                "Entry {}: {} Nothing was changed.",
+                position + 1,
+                error.message
+            ),
+            None,
+        )
+    }
+
+    /// What the user has to be told about a hint batch.
+    ///
+    /// Only ever the one thing, and it is the thing the tool cannot do for them:
+    /// a hint is read by the recogniser, so every page here is now carrying a
+    /// mark that will not show in its hOCR until Recognise is run on it. A page
+    /// with no hOCR yet will pick the hint up whenever it is first recognised
+    /// and needs no telling.
+    fn hint_warnings(
+        &self,
+        machine_name: &str,
+        db: &PageDb,
+        touched: &[(usize, usize)],
+    ) -> Vec<String> {
+        let recognised: Vec<String> = touched
+            .iter()
+            .map(|&(position, _)| pages::stem_of(&db.pages[position].scan))
+            .filter(|stem| self.has_hocr(machine_name, stem))
+            .collect();
+
+        if recognised.is_empty() {
+            return Vec::new();
+        }
+
+        vec![format!(
+            "These pages have already been recognised, so their hOCR is unchanged and \
+             will stay unchanged until Recognise is run on them again: {}. Recognising an \
+             edited page discards the edits on it. File a rescan work item for each page \
+             and tell the user, rather than leaving the hints to be found later.",
+            recognised.join(", ")
+        )]
     }
 
     #[tool(
