@@ -217,8 +217,8 @@
                   Garbage Hint
                 </li>
                 <li>
-                  <span class="color-swatch" :style="{ backgroundColor: project.editor_palette.hintBlockColor }"></span>
-                  Block Hint
+                  <span class="color-swatch" :style="{ backgroundColor: project.editor_palette.hintBoxColor }"></span>
+                  Box Hint
                 </li>
               </ul>
             </div>
@@ -265,8 +265,8 @@
                   <sl-color-picker :value="draft.editor_palette.hintGarbageColor" @sl-input="draft.editor_palette.hintGarbageColor = $event.target.value" label="Garbage Hint Color"></sl-color-picker>
                 </div>
                 <div class="color-field">
-                  <label>Block Hint</label>
-                  <sl-color-picker :value="draft.editor_palette.hintBlockColor" @sl-input="draft.editor_palette.hintBlockColor = $event.target.value" label="Block Hint Color"></sl-color-picker>
+                  <label>Box Hint</label>
+                  <sl-color-picker :value="draft.editor_palette.hintBoxColor" @sl-input="draft.editor_palette.hintBoxColor = $event.target.value" label="Box Hint Color"></sl-color-picker>
                 </div>
               </div>
             </div>

@@ -26,7 +26,7 @@ export interface EditorPalette {
     hintImageColor: string;
     hintCalloutColor: string;
     hintGarbageColor: string;
-    hintBlockColor: string;
+    hintBoxColor: string;
 }
 
 export const DEFAULT_PALETTE: EditorPalette = {
@@ -51,7 +51,7 @@ export const DEFAULT_PALETTE: EditorPalette = {
     hintImageColor: 'rgba(0, 191, 255, 1)',
     hintCalloutColor: 'rgba(40, 167, 69, 1)',
     hintGarbageColor: 'rgba(220, 53, 69, 1)',
-    hintBlockColor: 'rgba(138, 43, 226, 1)',
+    hintBoxColor: 'rgba(138, 43, 226, 1)',
 };
 
 export interface OverlayItem {

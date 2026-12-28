@@ -670,7 +670,7 @@ fn page_view_reports_every_hint_the_user_marked() {
         hint(HintType::Image, 300, 400, 700, 800),
         hint(HintType::Callout, 1000, 200, 1400, 600),
         hint(HintType::Garbage, 1500, 2800, 1600, 2900),
-        hint(HintType::Block, 200, 1000, 1800, 1600),
+        hint(HintType::Box, 200, 1000, 1800, 1600),
     ];
 
     let view = dto::page_view(
@@ -686,7 +686,7 @@ fn page_view_reports_every_hint_the_user_marked() {
     );
 
     let kinds: Vec<&str> = view.hints.iter().map(|h| h.kind.as_str()).collect();
-    assert_eq!(kinds, vec!["dropcap", "image", "callout", "garbage", "block"]);
+    assert_eq!(kinds, vec!["dropcap", "image", "callout", "garbage", "box"]);
 
     // The letter is the one thing a dropcap can still tell the agent about its text.
     assert_eq!(view.hints[0].letter.as_deref(), Some("V"));

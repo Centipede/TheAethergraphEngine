@@ -531,18 +531,18 @@ fn test_insert_careas_after() {
 
 /// Where a separately recognised region lands in document order.
 ///
-/// A Block hint is recognised apart from the page it sits in, and the careas it
+/// A Box hint is recognised apart from the page it sits in, and the careas it
 /// yields have to go back somewhere. Mid-page is the answer, not the end: an info
 /// box between two paragraphs belongs between them.
 #[test]
 fn test_insert_careas_by_position_places_a_carea_where_it_sits_on_the_page() {
     let mut page = parse(SAMPLE_3CAREAS, ParserConfig::default()).unwrap();
 
-    // A carea from the block between carea_2 (top 110) and carea_3 (top 210).
-    let mut from_block = page.careas[0].clone();
-    from_block.bbox = HocrBbox([120, 150, 190, 190]);
+    // A carea from the box between carea_2 (top 110) and carea_3 (top 210).
+    let mut from_box = page.careas[0].clone();
+    from_box.bbox = HocrBbox([120, 150, 190, 190]);
 
-    page.insert_careas_by_position(vec![from_block]);
+    page.insert_careas_by_position(vec![from_box]);
 
     assert_eq!(page.careas.len(), 4);
     let order: Vec<&str> = page.careas.iter().map(|c| c.id.as_str()).collect();

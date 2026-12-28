@@ -48,11 +48,11 @@
             Garbage <span class="hint-key">G</span>
           </sl-button>
           <sl-button
-              :variant="activeTool === 'block' ? 'primary' : 'default'"
-              @click="activeTool = 'block'"
+              :variant="activeTool === 'box' ? 'primary' : 'default'"
+              @click="activeTool = 'box'"
               size="small"
           >
-            Block <span class="hint-key">B</span>
+            Box <span class="hint-key">B</span>
           </sl-button>
         </sl-button-group>
 
@@ -185,18 +185,18 @@ const TOOL_NOTES: Record<HintType, { label: string; text: string }> = {
   callout: {
     label: 'Callout',
     text: 'A boxed note, pull quote or sidebar you do not want transcribed. '
-        + 'Callouts repeats existing texts and usually just disturbs later. Mark it as a Block '
+        + 'Callouts repeats existing texts and usually just disturbs later. Mark it as a Box '
         + 'instead if you do want its text.',
   },
   garbage: {
     label: 'Garbage',
     text: 'Scanning dirt, a stray mark, a library stamp. Hidden from the OCR tool.',
   },
-  block: {
-    label: 'Block',
+  box: {
+    label: 'Box',
     text: 'Recognised on its own, the way a whole page is, so no line from the '
         + 'column around it can run through it. Usually used on information boxes. '
-        + 'Images and other hints can exists inside Blocks too.',
+        + 'Images and other hints can exists inside Boxes too.',
   },
 };
 
@@ -214,7 +214,7 @@ const pointerSettings = computed((): PointerSettings => {
     image: palette.hintImageColor,
     callout: palette.hintCalloutColor,
     garbage: palette.hintGarbageColor,
-    block: palette.hintBlockColor,
+    box: palette.hintBoxColor,
   };
 
   return {
@@ -245,7 +245,7 @@ function handleKeyDown(e: KeyboardEvent) {
     return true;
   }
   if (key === 'b') {
-    activeTool.value = 'block';
+    activeTool.value = 'box';
     return true;
   }
   if (e.key === 'Escape') {
@@ -260,7 +260,7 @@ function getBadgeVariant(type: HintType) {
   if (type === 'image') return 'info';
   if (type === 'callout') return 'success';
   if (type === 'garbage') return 'danger';
-  if (type === 'block') return 'primary';
+  if (type === 'box') return 'primary';
   return 'neutral';
 }
 

@@ -8,7 +8,7 @@
 //! no hints, so there is nothing to respect yet; by the time the book has been
 //! through Crop and Hint, the same marks that steer Tesseract can steer this —
 //! text outside the crop or under a hint is dropped, the dropcaps and images the
-//! user marked are injected back exactly as they are for OCR, and a Block hint's
+//! user marked are injected back exactly as they are for OCR, and a Box hint's
 //! characters are harvested in a pass of their own, which is what handing the
 //! region to the recogniser by itself amounts to here.
 
@@ -22,7 +22,7 @@ use serde::Deserialize;
 
 use crate::pdf::hocr::{BuildOpts, PageGeometry};
 use crate::routes::projects::models::Page;
-use crate::routes::projects::{forms::*, hint_blocks, section_map, storage, structure_sync};
+use crate::routes::projects::{forms::*, hint_boxes, section_map, storage, structure_sync};
 use crate::state::AppState;
 
 /// Key for this job's abort handle.
@@ -297,7 +297,7 @@ async fn build_one(
         keep,
         // Every hint type, exactly as `apply_hints_to_image` whites them all
         // out before Tesseract: DropCap and Image come back as structure below,
-        // and a Block's own characters are harvested separately after this.
+        // and a Box's own characters are harvested separately after this.
         exclude: page
             .hints
             .iter()
@@ -313,15 +313,15 @@ async fn build_one(
     let built = crate::pdf::hocr::build(&stem, &chars, &geom, &BuildOpts { ignore_dropcaps });
     let mut found_dropcaps = built.dropcaps;
 
-    // A Block hint is excluded from the harvest above, as every hint is, so its
+    // A Box hint is excluded from the harvest above, as every hint is, so its
     // characters would simply be lost. Gather them in a pass of their own -- the
     // text-layer twin of handing the region to the recogniser by itself -- with
-    // the block's own area as the region that survives and every other hint
+    // the box's own area as the region that survives and every other hint
     // still excluded. No shift: the characters are already in scan space.
-    let mut block_careas = Vec::new();
-    for area in hint_blocks::block_areas(&page.hints) {
+    let mut box_careas = Vec::new();
+    for area in hint_boxes::box_areas(&page.hints) {
         let region = area.to_bbox();
-        let block_geom = PageGeometry {
+        let box_geom = PageGeometry {
             width: w,
             height: h,
             keep: region.intersection(crate::hocr_parser::HocrBbox(keep)).0,
@@ -331,17 +331,17 @@ async fn build_one(
                 .collect(),
         };
 
-        let block =
-            crate::pdf::hocr::build(&stem, &chars, &block_geom, &BuildOpts { ignore_dropcaps });
-        block_careas.extend(block.page.careas);
-        found_dropcaps.extend(block.dropcaps);
+        let built_box =
+            crate::pdf::hocr::build(&stem, &chars, &box_geom, &BuildOpts { ignore_dropcaps });
+        box_careas.extend(built_box.page.careas);
+        found_dropcaps.extend(built_box.dropcaps);
     }
 
     // An empty result is worth explaining. "Nothing came out" reads as a bug
     // when in fact the crop or a hint covered everything on the page. A page
-    // whose whole text sits inside a Block is not empty, so the blocks are
+    // whose whole text sits inside a Box is not empty, so the boxes are
     // counted here too.
-    if built.page.careas.is_empty() && block_careas.is_empty() {
+    if built.page.careas.is_empty() && box_careas.is_empty() {
         return Err(if built.excluded > 0 {
             format!(
                 "every character on this page ({}) was removed by the crop or a hint",
@@ -353,10 +353,10 @@ async fn build_one(
     }
 
     let mut hocr_page = built.page;
-    hocr_page.insert_careas_by_position(block_careas);
+    hocr_page.insert_careas_by_position(box_careas);
 
     // The user's own marks win over anything inferred from font sizes.
-    let (mut dropcaps, images) = hint_blocks::injections(&page.hints, ignore_dropcaps);
+    let (mut dropcaps, images) = hint_boxes::injections(&page.hints, ignore_dropcaps);
     dropcaps.extend(found_dropcaps);
 
     if !dropcaps.is_empty() {

@@ -7,7 +7,7 @@ use crate::routes::projects::forms::{
 };
 use crate::routes::projects::models::{IMPORT_ORDER_GAP, Page, PageDb, Project, StructureDb};
 use crate::routes::projects::{
-    hint_blocks, images, section_map, storage, structure_commit, structure_edit, structure_paths,
+    hint_boxes, images, section_map, storage, structure_commit, structure_edit, structure_paths,
     structure_sync, structure_validate,
 };
 use crate::routes::projects::structure_commit::Commit;
@@ -440,11 +440,11 @@ async fn run_scan_job(
         let scan_name = page.scan.clone();
         let settings = processing_settings.clone();
 
-        // The masked page is what OCR recogniser sees, Block hints whited out
+        // The masked page is what OCR recogniser sees, Box hints whited out
         // with everything else. Their own recognition needs the scan as it came
         // off disk, so keep a copy before the mask takes ownership -- and only
-        // when there is a block to recognise.
-        let raw_for_blocks = (!hint_blocks::block_areas(&page.hints).is_empty())
+        // when there is a box to recognise.
+        let raw_for_boxes = (!hint_boxes::box_areas(&page.hints).is_empty())
             .then(|| raw.clone());
 
         let bytes_result = tokio::task::spawn_blocking(move || {
@@ -488,12 +488,12 @@ async fn run_scan_job(
             Ok(mut results) if !results.is_empty() => {
                 let ocr = results.remove(0);
                 if let Some(original_hocr) = ocr.hocr {
-                    // Every Block hint now goes through recognition on its own.
+                    // Every Box hint now goes through recognition on its own.
                     // This is the last async step, so the rebuild below is one
                     // uninterrupted piece of blocking work.
-                    let (blocks, mut hint_notes) = match raw_for_blocks {
+                    let (boxes, mut hint_notes) = match raw_for_boxes {
                         Some(raw) => {
-                            hint_blocks::recognise(
+                            hint_boxes::recognise(
                                 &target,
                                 raw,
                                 &page,
@@ -505,18 +505,18 @@ async fn run_scan_job(
                         None => (Vec::new(), Vec::new()),
                     };
 
-                    // The blocks' careas go in first and the user's dropcaps and
-                    // images after them, so a dropcap or an image inside a block
+                    // The boxes' careas go in first and the user's dropcaps and
+                    // images after them, so a dropcap or an image inside a box
                     // finds the line it belongs to.
                     let hints = page.hints.clone();
-                    let hocr_to_save = if hint_blocks::needs_further_processing(&hints) {
+                    let hocr_to_save = if hint_boxes::needs_further_processing(&hints) {
                         let hocr_str = original_hocr.clone();
                         let lang = language.clone();
                         let processed = tokio::task::spawn_blocking(move || {
                             let mut hocr_page =
                                 crate::hocr_parser::parse(&hocr_str, ParserConfig::default())?;
-                            let notes = hint_blocks::merge(&mut hocr_page, &blocks, &lang);
-                            hint_blocks::inject(&mut hocr_page, &hints, false);
+                            let notes = hint_boxes::merge(&mut hocr_page, &boxes, &lang);
+                            hint_boxes::inject(&mut hocr_page, &hints, false);
                             Some((hocr_page.to_hocr_html(), notes))
                         })
                         .await;

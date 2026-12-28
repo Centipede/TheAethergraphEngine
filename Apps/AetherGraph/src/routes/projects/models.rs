@@ -35,7 +35,11 @@ pub struct EditorPalette {
     pub hint_image_color: String,
     pub hint_callout_color: String,
     pub hint_garbage_color: String,
-    pub hint_block_color: String,
+    /// Reads `hintBlockColor` too: the hint was called a Block before it was
+    /// called a Box, and the palette is defaulted as a whole, so an unrecognised
+    /// key would silently revert the colour rather than report anything.
+    #[serde(alias = "hintBlockColor")]
+    pub hint_box_color: String,
     #[serde(default)]
     pub part_color: crate::hocr_parser::ColorSpecification,
     #[serde(default)]
@@ -134,7 +138,7 @@ impl Default for EditorPalette {
             hint_image_color: "rgba(0, 191, 255, 1)".to_string(),
             hint_callout_color: "rgba(40, 167, 69, 1)".to_string(),
             hint_garbage_color: "rgba(220, 53, 69, 1)".to_string(),
-            hint_block_color: "rgba(138, 43, 226, 1)".to_string(),
+            hint_box_color: "rgba(138, 43, 226, 1)".to_string(),
         }
     }
 }
@@ -266,8 +270,14 @@ pub enum HintType {
     ///
     /// Scanning-time only: once the page is recognised the distinction lives on
     /// in the careas themselves, which the user assigns to flows and layouts.
-    /// Nothing after the initial scan honours a Block, rescans included.
-    Block,
+    /// Nothing after the initial scan honours a Box, rescans included.
+    ///
+    /// Serialised as `box`, and reads `block` as well: this was named Block
+    /// until it was found to clash with an hOCR block, which is an entirely
+    /// different thing, and every page database written before the rename
+    /// carries the old tag.
+    #[serde(alias = "block")]
+    Box,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -1029,5 +1039,54 @@ impl Worker {
             Self::Human => "human",
             Self::Agent => "agent",
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A page database written before the Box hint was renamed.
+    ///
+    /// The variant is internally tagged, so the rename changed what serde looks
+    /// for; without the alias every hint on every page already scanned would
+    /// fail to parse, and `page_count` would report a damaged book.
+    #[test]
+    fn a_hint_stored_as_block_still_reads_as_a_box() {
+        let legacy = r#"{
+            "type": "block",
+            "area": { "left": 100, "top": 200, "right": 900, "bottom": 400 }
+        }"#;
+
+        let hint: Hint = serde_json::from_str(legacy).expect("legacy hint must still parse");
+
+        assert_eq!(hint.hint_type, HintType::Box);
+        assert_eq!(hint.area, PixelRect { left: 100, top: 200, right: 900, bottom: 400 });
+    }
+
+    /// The old spelling is read, never written: one save migrates the file.
+    #[test]
+    fn a_box_hint_is_written_as_box() {
+        let hint = Hint {
+            hint_type: HintType::Box,
+            area: PixelRect { left: 1, top: 2, right: 3, bottom: 4 },
+        };
+
+        let json = serde_json::to_string(&hint).unwrap();
+
+        assert!(json.contains(r#""type":"box""#), "{json}");
+        assert!(!json.contains("block"), "{json}");
+    }
+
+    /// `project.toml` files carry the camelCase key, and [`EditorPalette`] is
+    /// defaulted as a whole -- so a missed alias would not fail, it would quietly
+    /// hand back the default purple. Hence the assertion on the colour itself.
+    #[test]
+    fn a_palette_written_with_hint_block_color_keeps_its_colour() {
+        let legacy = r#"hintBlockColor = "rgba(10, 20, 30, 1)""#;
+
+        let palette: EditorPalette = toml::from_str(legacy).expect("legacy palette must parse");
+
+        assert_eq!(palette.hint_box_color, "rgba(10, 20, 30, 1)");
     }
 }

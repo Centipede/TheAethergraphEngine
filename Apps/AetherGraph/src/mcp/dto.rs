@@ -432,10 +432,11 @@ pub struct HintView {
     /// * `callout` — a boxed note, pull quote or sidebar the user judged not worth
     ///   transcribing. Its text is genuinely absent from the page.
     /// * `garbage` — scanning dirt, a stray mark, a library stamp. Nothing to recover.
-    /// * `block` — a region recognised SEPARATELY, as a page in its own right, and
+    /// * `box` — a region recognised SEPARATELY, as a page in its own right, and
     ///   already merged into the careas below. Nothing is missing here: this is the
     ///   user telling the recogniser not to run lines from the surrounding column
-    ///   through the box. Treat its careas as ordinary content.
+    ///   through it. Treat its careas as ordinary content. Nothing to do with an
+    ///   hOCR block, which is a paragraph-level element of the page itself.
     pub kind: String,
     /// The region `[left, top, right, bottom]` in original scan pixels, the same space
     /// every other box in this view uses.
@@ -499,7 +500,7 @@ fn hint_view(hint: &Hint) -> HintView {
         HintType::Image => ("image", None),
         HintType::Callout => ("callout", None),
         HintType::Garbage => ("garbage", None),
-        HintType::Block => ("block", None),
+        HintType::Box => ("box", None),
     };
 
     HintView {

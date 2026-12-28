@@ -1032,7 +1032,7 @@ impl AetherGraphMcp {
                        OCR'd, so it is the way to read something OCR cannot handle, such \
                        as a multi-column table of contents. The image has the project's \
                        crop and processing settings applied, but NOT its hints: a \
-                       dropcap, a picture or a hinted block is whited out for the \
+                       dropcap, a picture or a hinted box is whited out for the \
                        recogniser and shown here as it is printed, which is why \
                        get_page reports no text for it. get_page lists those regions. \
                        The image may be downscaled; never measure coordinates off it, \
