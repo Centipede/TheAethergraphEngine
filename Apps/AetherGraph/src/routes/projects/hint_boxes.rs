@@ -1,8 +1,8 @@
-//! Block hints: the regions a page hands to the recogniser on their own.
+//! Box hints: the regions a page hands to the recogniser on their own.
 //!
 //! Tesseract reads a page as one picture, so a line it believes in can run
 //! straight through an info box and join text from two different content areas.
-//! A Block hint cuts that knot. The region is whited out of the mother page like
+//! A Box hint cuts that knot. The region is whited out of the mother page like
 //! any other hint -- so the mother page's lines stop at its edge -- and is then
 //! put through exactly the treatment a whole page gets: the same image pipeline,
 //! the same recogniser, the same parser. The only thing thrown away is the outer
@@ -18,34 +18,34 @@ use crate::image_utils;
 use crate::ocr::OcrTarget;
 use crate::routes::projects::models::{Hint, HintType, Page, PixelRect, ProcessingSettings};
 
-/// White margin left around a block before it is recognised.
+/// White margin left around a box before it is recognised.
 ///
 /// Tesseract reads a glyph flush against the edge of an image badly, and this is
 /// the figure `carea_rescan` has always used for the same reason. Every
 /// coordinate that comes back is shifted by it again on the way in.
 pub const PADDING: u32 = 50;
 
-/// A block's region paired with the hOCR the recogniser returned for it.
-pub type BlockHocr = (PixelRect, String);
+/// A box's region paired with the hOCR the recogniser returned for it.
+pub type BoxHocr = (PixelRect, String);
 
-/// Every Block hint on the page, recognised one at a time.
+/// Every Box hint on the page, recognised one at a time.
 ///
-/// Returns what came back, plus a note for each block that did not: a box with no
-/// area, an image pipeline that refused, a backend that failed. A bad box must
+/// Returns what came back, plus a note for each box that did not: a region with
+/// no area, an image pipeline that refused, a backend that failed. A bad region must
 /// not cost the page the recognition it has already done, so nothing here is
 /// fatal -- the caller reports the notes beside a page that otherwise succeeded.
 ///
 /// Takes the scan by value: the images are cut on a blocking thread, as the
 /// page's own masking is, and one pass over the scan there is cheaper than
-/// handing a copy of it to each block.
+/// handing a copy of it to each box.
 pub async fn recognise(
     target: &OcrTarget,
     scan_bytes: Vec<u8>,
     page: &Page,
     settings: Option<&ProcessingSettings>,
     language: &str,
-) -> (Vec<BlockHocr>, Vec<String>) {
-    let areas = block_areas(&page.hints);
+) -> (Vec<BoxHocr>, Vec<String>) {
+    let areas = box_areas(&page.hints);
     if areas.is_empty() {
         return (Vec::new(), Vec::new());
     }
@@ -58,7 +58,7 @@ pub async fn recognise(
         areas
             .into_iter()
             .map(|area| {
-                // The block's own hint must not mask the block; everything else
+                // The box's own hint must not mask the box; everything else
                 // on the page, inside it or not, still must.
                 let masked = image_utils::hints_for_region(&hints, area.to_bbox());
                 let image = image_utils::extract_and_process_carea_image(
@@ -81,7 +81,7 @@ pub async fn recognise(
         Err(_) => {
             return (
                 Vec::new(),
-                vec!["the block image task panicked".to_string()],
+                vec!["the box image task panicked".to_string()],
             );
         }
     };
@@ -90,7 +90,7 @@ pub async fn recognise(
     let mut notes = Vec::new();
 
     for (n, (area, image)) in prepared.into_iter().enumerate() {
-        let label = format!("block hint {}", n + 1);
+        let label = format!("box hint {}", n + 1);
 
         let image = match image {
             Ok(bytes) => bytes,
@@ -100,7 +100,7 @@ pub async fn recognise(
             }
         };
 
-        let name = format!("block-{}.png", n + 1);
+        let name = format!("box-{}.png", n + 1);
         match crate::ocr::run(target, vec![(name, image)], language).await {
             Ok(results) => match results.into_iter().next() {
                 Some(result) => match result.hocr {
@@ -119,23 +119,23 @@ pub async fn recognise(
     (recognised, notes)
 }
 
-/// Fold the blocks' recognition back into the page.
+/// Fold the boxes' recognition back into the page.
 ///
 /// Blocking work only -- parsing and geometry -- so a caller can do it inside one
-/// `spawn_blocking` alongside its own parse. Returns a note for any block whose
+/// `spawn_blocking` alongside its own parse. Returns a note for any box whose
 /// hOCR would not parse; the rest still merge.
-pub fn merge(page: &mut HocrPage, blocks: &[BlockHocr], language: &str) -> Vec<String> {
+pub fn merge(page: &mut HocrPage, boxes: &[BoxHocr], language: &str) -> Vec<String> {
     let mut notes = Vec::new();
     let mut careas: Vec<HocrCarea> = Vec::new();
 
-    for (n, (area, hocr)) in blocks.iter().enumerate() {
+    for (n, (area, hocr)) in boxes.iter().enumerate() {
         let Some(mut recognised) = crate::hocr_parser::parse(hocr, ParserConfig::default()) else {
-            notes.push(format!("block hint {}: its hOCR could not be parsed", n + 1));
+            notes.push(format!("box hint {}: its hOCR could not be parsed", n + 1));
             continue;
         };
         recognised.cascade_lang(Some(language));
 
-        // The block was recognised as a picture of its own, so its coordinates
+        // The box was recognised as a picture of its own, so its coordinates
         // start at the padding's top left corner. Putting them back in scan space
         // is the same sum `carea_rescan` does.
         let dx = area.left as i32 - PADDING as i32;
@@ -153,25 +153,25 @@ pub fn merge(page: &mut HocrPage, blocks: &[BlockHocr], language: &str) -> Vec<S
     notes
 }
 
-/// The areas of the page's Block hints, in the order the user drew them.
-pub fn block_areas(hints: &[Hint]) -> Vec<PixelRect> {
+/// The areas of the page's Box hints, in the order the user drew them.
+pub fn box_areas(hints: &[Hint]) -> Vec<PixelRect> {
     hints
         .iter()
-        .filter(|hint| matches!(hint.hint_type, HintType::Block))
+        .filter(|hint| matches!(hint.hint_type, HintType::Box))
         .map(|hint| hint.area)
         .collect()
 }
 
 /// Whether recognising this page means rebuilding its hOCR afterwards.
 ///
-/// Three of the five hint kinds leave something behind: a Block has careas to
+/// Three of the five hint kinds leave something behind: a Box has careas to
 /// merge, a DropCap and an Image come back as structure. A page hinted only with
 /// callouts and garbage is finished the moment the recogniser answers.
 pub fn needs_further_processing(hints: &[Hint]) -> bool {
     hints.iter().any(|hint| {
         matches!(
             hint.hint_type,
-            HintType::Block | HintType::DropCap { .. } | HintType::Image
+            HintType::Box | HintType::DropCap { .. } | HintType::Image
         )
     })
 }
@@ -201,7 +201,7 @@ pub fn injections(
                 }
             }
             HintType::Image => images.push(bbox),
-            HintType::Callout | HintType::Garbage | HintType::Block => {}
+            HintType::Callout | HintType::Garbage | HintType::Box => {}
         }
     }
 
@@ -210,8 +210,8 @@ pub fn injections(
 
 /// Put the user's dropcaps and images back onto a page.
 ///
-/// Called after any Block careas have been merged, so a dropcap or an image
-/// inside a block finds the line it belongs to.
+/// Called after any Box careas have been merged, so a dropcap or an image
+/// inside a box finds the line it belongs to.
 pub fn inject(page: &mut HocrPage, hints: &[Hint], ignore_dropcaps: bool) {
     let (dropcaps, images) = injections(hints, ignore_dropcaps);
     if !dropcaps.is_empty() {
@@ -239,10 +239,10 @@ mod tests {
         </div>
     "#;
 
-    /// The block was recognised as a picture of its own, 50px of white around it,
-    /// so a word flush with the padding's inner corner sits at the block's own top
+    /// The box was recognised as a picture of its own, 50px of white around it,
+    /// so a word flush with the padding's inner corner sits at the box's own top
     /// left on the page.
-    const BLOCK: &str = r#"
+    const BOX_HOCR: &str = r#"
         <div class='ocr_page' id='page_1' title='bbox 0 0 500 300'>
           <div class='ocr_carea' id='block_1_1' title="bbox 50 50 450 250">
             <p class='ocr_par' id='par_1_1' title="bbox 50 50 450 250">
@@ -259,11 +259,11 @@ mod tests {
     }
 
     #[test]
-    fn merge_puts_a_blocks_coordinates_back_into_scan_space() {
+    fn merge_puts_a_box_back_into_scan_space() {
         let mut page = page();
         let area = PixelRect { left: 500, top: 800, right: 900, bottom: 1000 };
 
-        let notes = merge(&mut page, &[(area, BLOCK.to_string())], "dan");
+        let notes = merge(&mut page, &[(area, BOX_HOCR.to_string())], "dan");
 
         assert!(notes.is_empty());
         assert_eq!(page.careas.len(), 2);
@@ -281,17 +281,17 @@ mod tests {
         assert_eq!(merged.blocks[0].lang.as_deref(), Some("dan"));
     }
 
-    /// A block whose hOCR is unusable is reported and skipped; the page keeps
+    /// A box whose hOCR is unusable is reported and skipped; the page keeps
     /// what it already had.
     #[test]
-    fn merge_reports_a_block_it_cannot_parse() {
+    fn merge_reports_a_box_it_cannot_parse() {
         let mut page = page();
         let area = PixelRect { left: 500, top: 800, right: 900, bottom: 1000 };
 
         let notes = merge(&mut page, &[(area, "not hocr at all".to_string())], "dan");
 
         assert_eq!(notes.len(), 1);
-        assert!(notes[0].contains("block hint 1"));
+        assert!(notes[0].contains("box hint 1"));
         assert_eq!(page.careas.len(), 1);
     }
 
@@ -302,14 +302,14 @@ mod tests {
             area: PixelRect { left: 0, top: 0, right: 10, bottom: 10 },
         };
 
-        assert!(needs_further_processing(&[hint(HintType::Block)]));
+        assert!(needs_further_processing(&[hint(HintType::Box)]));
         assert!(needs_further_processing(&[hint(HintType::Image)]));
         assert!(needs_further_processing(&[hint(HintType::DropCap { letter: "A".to_string() })]));
         assert!(!needs_further_processing(&[hint(HintType::Callout), hint(HintType::Garbage)]));
         assert!(!needs_further_processing(&[]));
     }
 
-    /// What the marks become once recognition is done. A Block is not among them:
+    /// What the marks become once recognition is done. A Box is not among them:
     /// it has already put its careas on the page.
     #[test]
     fn injections_cover_dropcaps_and_images_only() {
@@ -323,7 +323,7 @@ mod tests {
                 area: PixelRect { left: 300, top: 400, right: 700, bottom: 800 },
             },
             Hint {
-                hint_type: HintType::Block,
+                hint_type: HintType::Box,
                 area: PixelRect { left: 0, top: 0, right: 10, bottom: 10 },
             },
             Hint {

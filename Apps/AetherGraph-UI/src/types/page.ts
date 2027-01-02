@@ -1,11 +1,15 @@
 /**
  * What the user marked a region as, in Hint mode.
  *
- * All five are whited out before recognition. `block` is the one that puts
+ * All five are whited out before recognition. `box` is the one that puts
  * something back: its region is recognised on its own, as a page is, so a line
  * of the surrounding column cannot run through it.
+ *
+ * `box` was called `block` until it was found to clash with an hOCR block. The
+ * server reads the old spelling and writes the new one, so nothing here needs to
+ * know about it.
  */
-export type HintType = 'dropcap' | 'image' | 'callout' | 'garbage' | 'block';
+export type HintType = 'dropcap' | 'image' | 'callout' | 'garbage' | 'box';
 
 export interface Hint {
     type: HintType;

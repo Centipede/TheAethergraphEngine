@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 ## Unreleased
 
 ### Features
+- **Hints over MCP, in bulk**: An agent can now mark regions for the recogniser itself,
+  with `add_hints` and `remove_hints`. All five kinds are available — `dropcap`, `image`,
+  `callout`, `garbage` and `box` — and both tools take a whole sweep in one call, across
+  as many pages as it covers: the page database is written once for the batch and the
+  structure and mapping syncs run once after it. Areas are given as plain
+  `[left, top, right, bottom]` rectangles in original scan pixels, which is the space
+  `get_page` already reports every carea, block, line and word in, so a rectangle read
+  off the page can be handed straight back with no conversion. They are judged against
+  the scan rather than the crop, because the scanning margin is exactly where `garbage`
+  lives. A refused entry refuses the whole call, names which entry it was and writes
+  nothing. `get_page` now numbers each hint, which is how a removal addresses one.
+  Because a hint is input to the *recogniser*, it changes nothing on a page that has
+  already been recognised until Recognise is run on it again, so the answer says which
+  pages are waiting and the new `hints` guide topic tells the agent to file a `rescan`
+  work item for each one.
 - **A second PDF renderer, so PDF import works on macOS**: Pages can now be rasterised
   by [Hayro](https://github.com/LaurenzV/hayro), a PDF renderer written in pure Rust and
   compiled into the server. There is nothing to install and no platform gate, which

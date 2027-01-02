@@ -843,7 +843,7 @@ function getHintColor(type: HintType) {
   if (type === 'image') return props.palette.hintImageColor;
   if (type === 'callout') return props.palette.hintCalloutColor;
   if (type === 'garbage') return props.palette.hintGarbageColor;
-  if (type === 'block') return props.palette.hintBlockColor;
+  if (type === 'box') return props.palette.hintBoxColor;
   return '#000000';
 }
 

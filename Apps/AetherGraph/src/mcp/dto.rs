@@ -423,6 +423,13 @@ pub struct CareaClusterView {
 /// printed. To learn what is in one of these regions, look at it.
 #[derive(serde::Serialize, schemars::JsonSchema)]
 pub struct HintView {
+    /// Where this hint sits in the page's list, counted from 1. The number
+    /// `remove_hints` takes.
+    ///
+    /// A position, not an identity: removing a hint renumbers every hint after
+    /// it, and so does the user editing the page in the Hint screen meanwhile.
+    /// Read the list again rather than reusing indices across calls.
+    pub index: usize,
     /// What the user marked it as:
     ///
     /// * `dropcap` — a decorated initial opening a paragraph. Its letter is below, and
@@ -432,10 +439,11 @@ pub struct HintView {
     /// * `callout` — a boxed note, pull quote or sidebar the user judged not worth
     ///   transcribing. Its text is genuinely absent from the page.
     /// * `garbage` — scanning dirt, a stray mark, a library stamp. Nothing to recover.
-    /// * `block` — a region recognised SEPARATELY, as a page in its own right, and
+    /// * `box` — a region recognised SEPARATELY, as a page in its own right, and
     ///   already merged into the careas below. Nothing is missing here: this is the
     ///   user telling the recogniser not to run lines from the surrounding column
-    ///   through the box. Treat its careas as ordinary content.
+    ///   through it. Treat its careas as ordinary content. Nothing to do with an
+    ///   hOCR block, which is a paragraph-level element of the page itself.
     pub kind: String,
     /// The region `[left, top, right, bottom]` in original scan pixels, the same space
     /// every other box in this view uses.
@@ -493,20 +501,34 @@ pub struct PageView {
     pub hints: Vec<HintView>,
 }
 
-fn hint_view(hint: &Hint) -> HintView {
+/// One hint, numbered from 1 as the page lists it.
+fn hint_view(index: usize, hint: &Hint) -> HintView {
     let (kind, letter) = match &hint.hint_type {
         HintType::DropCap { letter } => ("dropcap", Some(letter.clone())),
         HintType::Image => ("image", None),
         HintType::Callout => ("callout", None),
         HintType::Garbage => ("garbage", None),
-        HintType::Block => ("block", None),
+        HintType::Box => ("box", None),
     };
 
     HintView {
+        index,
         kind: kind.to_string(),
         area: hint.area.to_bbox().0,
         letter,
     }
+}
+
+/// Every hint on a page, in the order the page keeps them.
+///
+/// The one place the 1-based numbering is produced, so `get_page` and the hint
+/// tools cannot drift apart on what hint 3 is.
+pub fn hint_views(hints: &[Hint]) -> Vec<HintView> {
+    hints
+        .iter()
+        .enumerate()
+        .map(|(i, hint)| hint_view(i + 1, hint))
+        .collect()
 }
 
 fn metrics_view(m: &HocrBlockMetrics) -> MetricsView {
@@ -682,7 +704,7 @@ pub fn page_view(
         // Every kind, garbage included. A complete account of what the user marked
         // is easier to reason from than a list with a hole in it, and an agent that
         // knows a mark is dirt knows not to go looking.
-        hints: hints.iter().map(hint_view).collect(),
+        hints: hint_views(hints),
     }
 }
 
@@ -1198,4 +1220,37 @@ pub fn work_item_view(
             .collect(),
         work_url: format!("/projects/{machine_name}/work"),
     }
+}
+
+/// One page's hints after a hint batch, in full.
+///
+/// The whole list rather than the entries that changed: a hint is addressed by
+/// its position, so anything added or removed renumbers the rest. Handing back
+/// the page as it now stands is what saves the agent a `get_page` before its
+/// next hint call, and what keeps it from acting on numbers that have moved.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct PageHintsView {
+    /// The page identifier the tools take, from the scan filename.
+    pub stem: String,
+    /// The page number as printed in the book.
+    pub name: String,
+    /// How many hints this call put on or took off this page.
+    pub changed: usize,
+    /// Every hint now on the page, numbered from 1.
+    pub hints: Vec<HintView>,
+    /// Where to look at this page in the user's browser.
+    pub folio_url: String,
+}
+
+/// What a hint batch did.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct HintsResult {
+    pub machine_name: String,
+    /// How many hints the whole batch put on or took off.
+    pub changed: usize,
+    /// Each page the batch touched, with its hints as they now stand.
+    pub pages: Vec<PageHintsView>,
+    /// Things the user should be told, chiefly that hints do nothing until the
+    /// page is recognised again.
+    pub warnings: Vec<String>,
 }

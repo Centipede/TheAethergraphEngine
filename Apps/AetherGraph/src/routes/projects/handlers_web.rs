@@ -45,7 +45,7 @@ pub async fn serve_thumb(
                     Err(e) => return e.into_response(),
                 };
                 let pagedb = storage::load_page_db(&state.project_pagesdb_path(&machine_name));
-                // Block regions are left showing: see `hints_for_display`.
+                // Box regions are left showing: see `hints_for_display`.
                 let hints = pagedb.pages.iter()
                     .find(|p| p.thumb == filename)
                     .map(|p| crate::image_utils::hints_for_display(&p.hints))
@@ -87,7 +87,7 @@ pub async fn serve_scan(
                     Err(e) => return e.into_response(),
                 };
                 let pagedb = storage::load_page_db(&state.project_pagesdb_path(&machine_name));
-                // Block regions are left showing: see `hints_for_display`.
+                // Box regions are left showing: see `hints_for_display`.
                 let hints = pagedb.pages.iter()
                     .find(|p| p.scan == filename)
                     .map(|p| crate::image_utils::hints_for_display(&p.hints))

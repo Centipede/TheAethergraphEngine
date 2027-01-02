@@ -43,6 +43,11 @@ pub const ORIENTATION: &str = include_str!("guides/orientation.md");
 /// book goes through them, and the orientation repeat last.
 pub const TOPICS: &[Topic] = &[
     Topic {
+        name: "hints",
+        summary: "marking regions for the recogniser, and why a hint waits for a rescan",
+        body: include_str!("guides/hints.md"),
+    },
+    Topic {
         name: "toc-markup",
         summary: "marking a book's headings up from its table of contents",
         body: include_str!("guides/toc-markup.md"),
