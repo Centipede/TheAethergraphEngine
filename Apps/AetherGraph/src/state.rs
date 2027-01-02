@@ -33,9 +33,32 @@ pub struct AgentFocus {
     pub updated_at: SystemTime,
 }
 
+/// Where exports go when `EXPORTS_DIR` says nothing: `exports/` beside
+/// `projects/`.
+///
+/// Beside rather than inside, because an export is not part of a book. It is
+/// made to be handed to something else -- a reader, a static site, a publisher
+/// -- and a folder the operator can hand over whole is worth more than one
+/// buried in the project it came from. `./projects` has `.` for a parent, which
+/// is a real directory and gives `./exports`; only a path with no parent at all
+/// falls back.
+pub fn default_exports_dir(projects_dir: &std::path::Path) -> PathBuf {
+    match projects_dir.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.join("exports"),
+        _ => PathBuf::from("./exports"),
+    }
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub projects_dir: Arc<PathBuf>,
+    /// Where the Bindery writes, from `EXPORTS_DIR` or
+    /// [`default_exports_dir`].
+    ///
+    /// Its own field rather than derived at the point of use: an export is
+    /// written outside every project, and a reader that had to work out where
+    /// from `projects_dir` would be the second place that decision lived.
+    pub exports_dir: Arc<PathBuf>,
     pub templates: Arc<AutoReloader>,
     pub secrets: Arc<RwLock<AppSecrets>>,
     pub settings: Arc<RwLock<AppSettings>>,
@@ -165,6 +188,9 @@ impl AppState {
         let projects_dir = std::env::var("PROJECTS_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|_| PathBuf::from("./projects"));
+        let exports_dir = std::env::var("EXPORTS_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| default_exports_dir(&projects_dir));
 
         let reloader = build_template_reloader();
 
@@ -174,6 +200,7 @@ impl AppState {
 
         Self {
             projects_dir: Arc::new(projects_dir),
+            exports_dir: Arc::new(exports_dir),
             templates: Arc::new(reloader),
             secrets: Arc::new(RwLock::new(crate::secrets::load())),
             settings,
@@ -191,8 +218,10 @@ impl AppState {
     /// Tokio runtime to construct state it never asks a question of.
     #[cfg(test)]
     pub fn for_tests(projects_dir: PathBuf) -> Self {
+        let exports_dir = default_exports_dir(&projects_dir);
         Self {
             projects_dir: Arc::new(projects_dir),
+            exports_dir: Arc::new(exports_dir),
             templates: Arc::new(build_template_reloader()),
             secrets: Arc::new(RwLock::new(AppSecrets::default())),
             settings: Arc::new(RwLock::new(AppSettings::default())),

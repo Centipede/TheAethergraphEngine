@@ -161,6 +161,27 @@
               </div>
             </Transition>
           </div>
+
+          <div class="nav-group">
+            <RouterLink
+                :to="{ name: 'bindery-export', params: { machineName } }"
+                class="nav-link"
+                :class="{ active: isBinderyRoute }"
+            >
+              <sl-icon src="/icons/bindery.svg" label="Bindery" class="nav-icon"></sl-icon>
+              <span class="nav-label">Bindery</span>
+            </RouterLink>
+            <Transition name="subsection">
+              <div v-if="isBinderyRoute" class="subpage-links">
+                <RouterLink
+                    :to="{ name: 'bindery-export', params: { machineName } }"
+                    class="subpage-link"
+                >
+                  Export
+                </RouterLink>
+              </div>
+            </Transition>
+          </div>
         </template>
 
         <template v-else>
@@ -179,6 +200,10 @@
           <div class="nav-link disabled">
             <sl-icon src="/icons/codex.svg" label="Codex" class="nav-icon"></sl-icon>
             <span class="nav-label">Codex</span>
+          </div>
+          <div class="nav-link disabled">
+            <sl-icon src="/icons/bindery.svg" label="Bindery" class="nav-icon"></sl-icon>
+            <span class="nav-label">Bindery</span>
           </div>
         </template>
       </div>
@@ -320,6 +345,9 @@ const isFoliosRoute = computed(() => {
 });
 const isCodexRoute = computed(() => {
   return typeof route.name === 'string' && route.name.startsWith('codex-');
+});
+const isBinderyRoute = computed(() => {
+  return typeof route.name === 'string' && route.name.startsWith('bindery-');
 });
 
 const ICONS: Record<string, string> = {light: 'sun', system: 'circle-half', dark: 'moon'};

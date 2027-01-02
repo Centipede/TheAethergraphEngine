@@ -17,6 +17,7 @@ export const PANEL_IDS = [
     'section-table',
     'section-editor',
     'compiled-section',
+    'export-spine',
 
     'tools',
     'ocr-structure',

@@ -19,6 +19,8 @@ import CodexView from '../codex/CodexView.vue';
 import CodexEditMode from '../codex/EditMode.vue';
 import CodexStructureMode from '../codex/StructureMode.vue';
 import CodexCompileMode from '../codex/CompileMode.vue';
+import BinderyView from '../bindery/BinderyView.vue';
+import BinderyExportMode from '../bindery/ExportMode.vue';
 
 const projectProps = (route: { params: Record<string, unknown> }) => ({
     machineName: String(route.params.machineName),
@@ -176,6 +178,25 @@ export const router = createRouter({
                     path: 'compile',
                     name: 'codex-compile',
                     component: CodexCompileMode,
+                    props: projectProps,
+                },
+            ],
+        },
+        {
+            // The Bindery. No :page in any of its routes, now or later: it
+            // binds whole books.
+            path: '/projects/:machineName/bindery',
+            component: BinderyView,
+            props: projectProps,
+            children: [
+                {
+                    path: '',
+                    redirect: { name: 'bindery-export' },
+                },
+                {
+                    path: 'export',
+                    name: 'bindery-export',
+                    component: BinderyExportMode,
                     props: projectProps,
                 },
             ],
