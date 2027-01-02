@@ -872,41 +872,10 @@ defineExpose({ reload: structure.load });
   min-height: 0;
 }
 
-.workspace-tools-pane {
-  flex: 1 1 0;
-  min-height: 0;
-  max-height: 100%;
-  overflow-y: auto;
-}
-
-.tool-block {
-  border-top: 1px solid var(--color-border, #dee2e6);
-  padding-top: 0.6rem;
-  margin-top: 0.6rem;
-  display: flex;
-  flex-direction: column;
-  gap: 0.4rem;
-}
-
-.tool-title {
-  font-size: 0.7rem;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--color-text-muted, #6c757d);
-}
-
 .tool-subtitle {
   font-size: 0.7rem;
   font-weight: 600;
   color: var(--color-text-muted, #6c757d);
-}
-
-.tool-note {
-  font-size: 0.72rem;
-  line-height: 1.35;
-  color: var(--color-text-muted, #6c757d);
-  margin: 0;
 }
 
 .flow-choices {

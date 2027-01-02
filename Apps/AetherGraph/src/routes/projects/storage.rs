@@ -101,6 +101,17 @@ pub fn compilations_dir(projects_dir: &PathBuf, machine_name: &str) -> PathBuf {
     sections_dir(projects_dir, machine_name).join("compilations")
 }
 
+/// Everything the Bindery has exported of one book.
+///
+/// Takes the exports directory rather than the projects directory, because an
+/// export is not kept inside the book: see
+/// [`crate::state::default_exports_dir`]. One folder per book, and inside it
+/// one per format, so two exports of the same book never land on each other and
+/// either can be deleted on its own.
+pub fn exports_dir(exports_dir: &PathBuf, machine_name: &str) -> PathBuf {
+    exports_dir.join(machine_name)
+}
+
 /// The scans themselves, as they were imported.
 pub fn scans_dir(projects_dir: &PathBuf, machine_name: &str) -> PathBuf {
     projects_dir.join(machine_name).join("pages").join("scans")

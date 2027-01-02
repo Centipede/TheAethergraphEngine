@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!-- Bindery: gathered sheets, bound at the spine.
+
+     A placeholder, and plainly a different hand from the icons beside it:
+     those are Inkscape exports from the project's own icon sheet, and this is
+     geometry drawn to sit at roughly their weight. Replace it from
+     AetherGraphIcons.svg when the set grows a bindery glyph of its own. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">
+  <g fill="none" stroke="currentColor" stroke-width="1.3"
+     stroke-linecap="round" stroke-linejoin="round">
+    <!-- The spine. -->
+    <rect x="3.2" y="3.2" width="3" height="17.6" rx="1"/>
+    <!-- The gathering, bound into it: three sheets, the middle one shorter,
+         so the fore edge reads as uncut rather than as a stack of bars. -->
+    <path d="M6.2 5.2h12.4a1.2 1.2 0 0 1 1.2 1.2v2.4a1.2 1.2 0 0 1-1.2 1.2H6.2"/>
+    <path d="M6.2 11.4h9.6a1.2 1.2 0 0 1 1.2 1.2a1.2 1.2 0 0 1-1.2 1.2H6.2"/>
+    <path d="M6.2 15.2h12.4a1.2 1.2 0 0 1 1.2 1.2v2.4a1.2 1.2 0 0 1-1.2 1.2H6.2"/>
+  </g>
+</svg>

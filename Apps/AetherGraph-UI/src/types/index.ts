@@ -9,6 +9,7 @@ export type {
     ContentKind,
     HocrBlockKind,
 } from './compile';
+export type { ExportMode, SpineRow, ExportReport } from './export';
 export type { Project, FlowSchema, LayoutSchema, ColorSpecification } from './project';
 export type { OcrBackend, OcrLocalAvailability, OcrLocalSettings, OcrServer, OcrServerStatus, OcrSettingsUpdate, SettingsStatus } from './settings';
 export type { PdfImageFormat, PdfRenderBackend, PdfSettings, PdfAvailability, PdfSource, PdfProbePage, PdfProbe, PdfTextResponse, PdfNamePreview, PdfImportPageResult, PdfImportJobStatus, TextLayerKind } from './pdf';
