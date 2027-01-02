@@ -4146,6 +4146,7 @@ fn procedure_starting_tools_point_at_their_topic() {
         ("assign_flows", "flows"),
         ("find_heading_candidates", "toc-markup"),
         ("change_word_texts", "ocr-correction"),
+        ("shuffle", "shuffling"),
         ("add_work_items", "work-items"),
         ("list_work_items", "work-items"),
     ] {
@@ -4771,4 +4772,342 @@ async fn an_empty_batch_is_refused_rather_than_called_a_success() {
             .map(|_| ())
             .is_err()
     );
+}
+
+// ── THE ARRANGEMENT AS A CLIENT SENDS IT ─────────────────────────────────────
+//
+// An arrangement entry is the one argument in this server that is two shapes at once: a
+// bare id for a container being left alone, an object for one being rebuilt. The engine
+// is tested against `shuffle::Entry`, so the mapping from a client's JSON onto that is
+// what these cover -- a misread entry would look like "leave it alone" and quietly do
+// nothing.
+
+/// The two forms of an entry, as they come off the wire.
+fn arrangement(json: serde_json::Value) -> Vec<super::shuffle::Entry> {
+    let args: super::ShuffleArgs = serde_json::from_value(serde_json::json!({
+        "machine_name": "a-book",
+        "page": "side-011",
+        "kind": "block",
+        "arrangement": json,
+    }))
+    .expect("an arrangement a client could plausibly send");
+
+    args.arrangement
+        .iter()
+        .map(|entry| match entry {
+            super::ArrangementEntry::Untouched(id) => super::shuffle::Entry {
+                id: Some(id.clone()),
+                children: None,
+            },
+            super::ArrangementEntry::Rebuilt(c) => super::shuffle::Entry {
+                id: c.id.clone(),
+                children: c.children.clone(),
+            },
+        })
+        .collect()
+}
+
+#[test]
+fn a_bare_id_is_a_container_left_alone() {
+    let entries = arrangement(serde_json::json!(["par_1_1"]));
+
+    assert_eq!(entries[0].id.as_deref(), Some("par_1_1"));
+    assert!(
+        entries[0].children.is_none(),
+        "a bare id says where a container sits and nothing about what it holds"
+    );
+}
+
+#[test]
+fn an_object_carries_what_its_container_is_to_hold() {
+    let entries = arrangement(serde_json::json!([
+        {"id": "par_1_7", "children": ["line_1_3", "line_1_22"]},
+        {"children": ["line_1_23"]},
+    ]));
+
+    assert_eq!(entries[0].id.as_deref(), Some("par_1_7"));
+    assert_eq!(
+        entries[0].children.as_deref().map(|c| c.len()),
+        Some(2)
+    );
+    assert_eq!(entries[1].id, None, "an entry with no id asks for a minted container");
+    assert_eq!(entries[1].children.as_deref().map(|c| c.len()), Some(1));
+}
+
+#[test]
+fn the_tier_s_own_word_for_its_contents_is_accepted_too() {
+    // `children` is what the schema advertises, but an agent writing about blocks reaches
+    // for `lines`, and a guess that deserialised as "leave it alone" would be a silent
+    // no-op rather than a refusal.
+    for (tier, field) in [
+        ("carea", "blocks"),
+        ("block", "lines"),
+        ("line", "words"),
+        ("page", "careas"),
+    ] {
+        let entries = arrangement(serde_json::json!([{"id": "x_1", field: ["y_1"]}]));
+        assert_eq!(
+            entries[0].children.as_deref(),
+            Some(["y_1".to_string()].as_slice()),
+            "an arrangement at kind '{tier}' written with '{field}' must not read as \
+             'leave it alone'"
+        );
+    }
+}
+
+#[test]
+fn an_empty_list_is_an_emptied_container_and_not_an_absent_one() {
+    let entries = arrangement(serde_json::json!([{"id": "par_1_9", "children": []}]));
+
+    assert_eq!(
+        entries[0].children.as_deref(),
+        Some([].as_slice()),
+        "an empty list dissolves the container; leaving the field out keeps it"
+    );
+}
+
+/// A page whose one carea holds two blocks: the shape every shuffle is a variation of.
+fn one_column_two_blocks() -> HocrPage {
+    hocr_page(vec![carea(
+        "block_1_1",
+        100,
+        900,
+        vec![
+            paragraph("par_1_1", 200, 3, 60, 48.0),
+            paragraph("par_1_2", 400, 2, 60, 48.0),
+        ],
+    )])
+}
+
+fn page_on_disk(state: &crate::state::AppState) -> HocrPage {
+    let path = storage::hocr_active_path(&state.projects_dir, "book", "side-011").unwrap();
+    let html = std::fs::read_to_string(path).unwrap();
+    crate::hocr_parser::parse(&html, crate::hocr_parser::ParserConfig::default())
+        .expect("the page we just wrote")
+}
+
+fn shuffle_args(kind: &str, arrangement: Vec<super::ArrangementEntry>) -> super::ShuffleArgs {
+    super::ShuffleArgs {
+        machine_name: "book".to_string(),
+        page: "side-011".to_string(),
+        kind: kind.to_string(),
+        arrangement,
+        keep_empty: None,
+    }
+}
+
+fn rebuilt(id: Option<&str>, children: &[&str]) -> super::ArrangementEntry {
+    super::ArrangementEntry::Rebuilt(super::RebuiltContainer {
+        id: id.map(|i| i.to_string()),
+        children: Some(children.iter().map(|c| c.to_string()).collect()),
+    })
+}
+
+#[tokio::test]
+async fn a_shuffle_reaches_the_page_on_disk() {
+    let scratch = Scratch::new("shuffle-write");
+    let state = scratch_project(&scratch, vec![], &one_column_two_blocks());
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let result = mcp
+        .shuffle(Parameters(shuffle_args(
+            "block",
+            vec![rebuilt(
+                Some("par_1_1"),
+                &[
+                    "par_1_1_l0",
+                    "par_1_1_l1",
+                    "par_1_1_l2",
+                    "par_1_2_l0",
+                    "par_1_2_l1",
+                ],
+            )],
+        )))
+        .await
+        .expect("two blocks the book sets as one paragraph")
+        .0;
+
+    assert!(result.changed);
+    assert_eq!(result.dissolved, vec!["par_1_2".to_string()]);
+    assert_eq!(result.containers.len(), 1);
+    assert_eq!(result.containers[0].children.len(), 5);
+
+    let written = page_on_disk(&state);
+    assert_eq!(written.careas[0].blocks.len(), 1, "and it survives the round trip");
+    assert_eq!(
+        written.careas[0].blocks[0]
+            .lines
+            .iter()
+            .map(|l| l.id.clone())
+            .collect::<Vec<_>>(),
+        vec!["par_1_1_l0", "par_1_1_l1", "par_1_1_l2", "par_1_2_l0", "par_1_2_l1"],
+    );
+}
+
+#[tokio::test]
+async fn a_minted_block_keeps_its_id_through_the_write() {
+    let scratch = Scratch::new("shuffle-mint");
+    let state = scratch_project(&scratch, vec![], &one_column_two_blocks());
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let result = mcp
+        .shuffle(Parameters(shuffle_args(
+            "block",
+            vec![
+                rebuilt(None, &["par_1_1_l0", "par_1_1_l1"]),
+                rebuilt(None, &["par_1_1_l2", "par_1_2_l0", "par_1_2_l1"]),
+            ],
+        )))
+        .await
+        .expect("a page may be re-cut into blocks that did not exist before")
+        .0;
+
+    assert_eq!(result.minted.len(), 2);
+    let written = page_on_disk(&state);
+    assert_eq!(
+        written.careas[0]
+            .blocks
+            .iter()
+            .map(|b| b.id.clone())
+            .collect::<Vec<_>>(),
+        result.minted,
+        "the ids the answer gave are the ids on the page"
+    );
+}
+
+#[tokio::test]
+async fn a_refused_shuffle_writes_nothing() {
+    let scratch = Scratch::new("shuffle-refused");
+    let state = scratch_project(&scratch, vec![], &one_column_two_blocks());
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    // par_1_2_l1 is left out, so the arrangement is not a permutation.
+    let refused = mcp
+        .shuffle(Parameters(shuffle_args(
+            "block",
+            vec![rebuilt(
+                Some("par_1_1"),
+                &["par_1_1_l0", "par_1_1_l1", "par_1_1_l2", "par_1_2_l0"],
+            )],
+        )))
+        .await;
+
+    assert!(refused.is_err());
+    assert!(
+        !storage::hocr_edited_path(&state.projects_dir, "book", "side-011").exists(),
+        "a refused call must not leave an edited page behind, which would flip has_edits"
+    );
+}
+
+#[tokio::test]
+async fn an_unknown_tier_is_refused_with_the_four_that_exist() {
+    let scratch = Scratch::new("shuffle-tier");
+    let state = scratch_project(&scratch, vec![], &one_column_two_blocks());
+    let mcp = super::AetherGraphMcp::new(state);
+
+    let err = mcp
+        .shuffle(Parameters(shuffle_args("word", vec![rebuilt(None, &["x"])])))
+        .await
+        .map(|_| ())
+        .expect_err("a word holds nothing, so there is no word tier");
+
+    assert!(err.message.contains("page"), "{}", err.message);
+    assert!(err.message.contains("carea"), "{}", err.message);
+}
+
+#[tokio::test]
+async fn a_hollow_block_reaches_a_carea_of_its_own_with_its_box_intact() {
+    // The block Tesseract emits with a good box and no lines in it: the page is being
+    // prepared for a rescan, so the frame has to be on the page afterwards, box and all.
+    let scratch = Scratch::new("shuffle-keep-empty");
+    let mut fixture = one_column_two_blocks();
+    fixture.careas[0].blocks.push(HocrBlock {
+        level: "block".to_string(),
+        id: "par_1_8".to_string(),
+        bbox: crate::hocr_parser::HocrBbox::new(120, 900, 880, 1200),
+        lang: None,
+        hints: Default::default(),
+        metrics: None,
+        in_section_pf: None,
+        kind: HocrBlockKind::Paragraph,
+        lines: vec![],
+    });
+    let state = scratch_project(&scratch, vec![], &fixture);
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let result = mcp
+        .shuffle(Parameters(shuffle_args(
+            "carea",
+            vec![
+                rebuilt(Some("block_1_1"), &["par_1_1", "par_1_2"]),
+                rebuilt(None, &["par_1_8"]),
+            ],
+        )))
+        .await
+        .expect("a hollow block can be put in a carea of its own")
+        .0;
+
+    assert!(result.changed);
+    let written = page_on_disk(&state);
+    assert_eq!(written.careas.len(), 2);
+    let hollow = &written.careas[1].blocks[0];
+    assert_eq!(hollow.id, "par_1_8");
+    assert!(hollow.lines.is_empty(), "it is still empty on disk");
+    assert_eq!(
+        hollow.bbox.0,
+        [120, 900, 880, 1200],
+        "and the box a rescan would be aimed at came through the file unchanged"
+    );
+}
+
+#[tokio::test]
+async fn keep_empty_leaves_the_frame_on_the_page_it_writes() {
+    // Stripping a paragraph's lines out and leaving its frame: without the flag the block
+    // would be dissolved, and a rescan would have nothing to be aimed at.
+    let scratch = Scratch::new("shuffle-frame-write");
+    let state = scratch_project(&scratch, vec![], &one_column_two_blocks());
+    let mcp = super::AetherGraphMcp::new(state.clone());
+
+    let mut args = shuffle_args(
+        "block",
+        vec![
+            rebuilt(
+                Some("par_1_1"),
+                &[
+                    "par_1_1_l0",
+                    "par_1_1_l1",
+                    "par_1_1_l2",
+                    "par_1_2_l0",
+                    "par_1_2_l1",
+                ],
+            ),
+            rebuilt(Some("par_1_2"), &[]),
+        ],
+    );
+    args.keep_empty = Some(true);
+
+    let result = mcp
+        .shuffle(Parameters(args))
+        .await
+        .expect("a frame held open on purpose")
+        .0;
+
+    assert!(result.dissolved.is_empty(), "{:?}", result.dissolved);
+    assert!(
+        result
+            .warnings
+            .iter()
+            .any(|w| w.contains("par_1_2") && w.contains("rescan")),
+        "the agent is told what it now has: {:?}",
+        result.warnings
+    );
+
+    let written = page_on_disk(&state);
+    let frames: Vec<&String> = written.careas[0]
+        .blocks
+        .iter()
+        .filter(|b| b.lines.is_empty())
+        .map(|b| &b.id)
+        .collect();
+    assert_eq!(frames, vec!["par_1_2"], "the emptied block is still in the file");
 }

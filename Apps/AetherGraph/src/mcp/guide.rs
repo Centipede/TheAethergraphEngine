@@ -73,6 +73,12 @@ pub const TOPICS: &[Topic] = &[
         body: include_str!("guides/careas.md"),
     },
     Topic {
+        name: "shuffling",
+        summary: "putting content in the right frames: regrouping careas, blocks, lines \
+                  and words by declaring the result",
+        body: include_str!("guides/shuffling.md"),
+    },
+    Topic {
         name: "ocr-correction",
         summary: "retyping what the recogniser misread",
         body: include_str!("guides/ocr-correction.md"),
