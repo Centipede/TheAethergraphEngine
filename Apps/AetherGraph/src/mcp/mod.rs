@@ -15,11 +15,12 @@
 //! its arguments, what it refuses, what cannot be undone -- and points at the topic for
 //! the procedure around it.
 //!
-//! Almost everything here is read-only. The exceptions are `set_focus`/`release_focus`,
-//! which touch in-memory session state and never a book, and `mark_heading` and
-//! `assign_layouts`, the two tools that edit a page. Both write through `hocr_edit`, the
-//! same path the REST handlers use, so there is no second way for an edit to reach the
-//! filesystem and nowhere else that could forget to reconcile the structure database.
+//! Most of this is read-only. The exceptions are `set_focus`/`release_focus`, which touch
+//! in-memory session state and never a book, and the tools that edit a page:
+//! `mark_heading`, `assign_layouts`, `assign_flows`, `change_word_texts`, `remove_items`
+//! and `shuffle`. Every one of them writes through `hocr_edit`, the same path the REST
+//! handlers use, so there is no second way for an edit to reach the filesystem and nowhere
+//! else that could forget to reconcile the structure database.
 //!
 //! A tool that writes leaves anything the user has already decided alone by default.
 //! They correct by hand what an agent could not place, and a run whose default overwrote
@@ -62,6 +63,7 @@ use crate::routes::projects::models::{
 use crate::routes::projects::structure_commit::{self, Commit};
 use crate::routes::projects::{structure_edit, structure_paths, structure_validate};
 use crate::routes::projects::hocr_edit;
+use crate::routes::projects::hocr_edit::shuffle;
 use crate::routes::projects::pages_ops;
 use crate::routes::projects::section_map;
 use crate::routes::projects::storage;
@@ -155,6 +157,63 @@ pub struct RemoveItemsArgs {
     /// default, line ids with `include_lines`, word ids with `include_words`. Send a
     /// page's removals in one call: the page is written once either way.
     pub item_ids: Vec<String>,
+}
+
+/// One entry of an arrangement: a container as it is to end up.
+///
+/// A bare id is a container left exactly as it is, named only to say where in the order
+/// it sits; an object is one being rebuilt. The two forms are what keep a full listing
+/// cheap to write, which is the form that also reorders.
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+#[serde(untagged)]
+pub enum ArrangementEntry {
+    /// An id on its own: this container keeps what it holds and everything assigned to
+    /// it, and only its place in the order is being stated.
+    Untouched(String),
+    /// A container being rebuilt, or minted.
+    Rebuilt(RebuiltContainer),
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct RebuiltContainer {
+    /// An existing container whose id this entry keeps, along with everything assigned to
+    /// it -- a block's heading level and language, a carea's flow and layout. Leave it
+    /// out and a new container is minted with an id of the page's own numbering; do not
+    /// invent one, because every id on a page is the handle the structure database and
+    /// the user's browser hold it by.
+    pub id: Option<String>,
+    /// What this container is to hold, in order, by id. Every one of them keeps its text,
+    /// its confidence and its box: a shuffle puts content in new frames and changes
+    /// nothing inside it. An empty list empties the container, which dissolves it. Left
+    /// out altogether, an existing container is left alone -- the same as writing its id
+    /// on its own.
+    #[serde(alias = "careas", alias = "blocks", alias = "lines", alias = "words")]
+    pub children: Option<Vec<String>>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct ShuffleArgs {
+    /// The project's `machine_name`.
+    pub machine_name: String,
+    /// Which page to rearrange: the scan stem or the printed page number.
+    pub page: String,
+    /// Which tier of container the arrangement rebuilds, named for the frames and not for
+    /// what moves: `carea` fills careas with blocks, `block` fills blocks with lines,
+    /// `line` fills lines with words, and `page` puts the careas themselves in a new
+    /// order. There is no word tier, because a word holds nothing.
+    pub kind: String,
+    /// The containers as they are to end up, in reading order: a bare id for each one
+    /// you are leaving alone, an object for each one you are filling.
+    /// `guide(["shuffling"])` has how to write one.
+    pub arrangement: Vec<ArrangementEntry>,
+    /// Keep a container the arrangement empties, instead of dissolving it. It stays on
+    /// the page holding nothing, with the box and the attributes it had. Pass this when
+    /// an empty frame in the right place is the point -- a region to be rescanned, or one
+    /// of the blocks Tesseract emits with a good box and no lines in it, which a shuffle
+    /// would otherwise drop the moment it was moved on its own. Defaults to false, which
+    /// is what you want every other time: an emptied container is nearly always one the
+    /// page is finished with.
+    pub keep_empty: Option<bool>,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -928,6 +987,30 @@ impl AetherGraphMcp {
                      paragraph-level element inside it, a line a row of words, and a word \
                      a single one.",
                     hocr_edit::ItemKind::ALL
+                        .map(|k| k.as_str())
+                        .join(", ")
+                ),
+                None,
+            )
+        })
+    }
+
+    /// Read the container tier a caller named, or refuse with the four it could have
+    /// said.
+    ///
+    /// Separate from [`Self::item_kind`] because a shuffle names the frames and a removal
+    /// names the content: `block` means blocks are being filled here and blocks are being
+    /// taken away there, and the page is a tier of its own only in the first sense.
+    fn container_kind(name: &str) -> Result<shuffle::ContainerKind, McpError> {
+        shuffle::ContainerKind::parse(name).ok_or_else(|| {
+            McpError::invalid_params(
+                format!(
+                    "'{name}' is not a tier of container, and nothing was moved. They are: \
+                     {}, outermost first. Name the tier that holds what you are moving: \
+                     carea to move blocks, block to move lines, line to move words, page \
+                     to reorder the careas themselves. There is no word tier, because a \
+                     word holds nothing.",
+                    shuffle::ContainerKind::ALL
                         .map(|k| k.as_str())
                         .join(", ")
                 ),
@@ -2666,6 +2749,98 @@ impl AetherGraphMcp {
             removed: removal.removed,
             cascaded: removal.cascaded,
             changed,
+            warnings,
+            folio_url: Self::folio_url(&args.machine_name, "edit", &page_ref.stem),
+        }))
+    }
+
+    #[tool(
+        description = "Rearrange one page's containers by declaring what they are to \
+                       hold, rather than nudging one element at a time: 'par_1_7 holds \
+                       line_1_3, line_1_4 and line_1_22' both fills par_1_7 and takes \
+                       apart whatever line_1_22 was in. Content is put in new frames and \
+                       never altered -- every word keeps its text, its confidence and its \
+                       box -- so this neither deletes (remove_items) nor retypes \
+                       (change_word_texts). Say in kind which tier holds the content you \
+                       are moving: carea to move blocks between careas, block to move \
+                       lines between blocks, line to move words between lines, page to put \
+                       the careas themselves in a new order. The arrangement lists that \
+                       tier's containers in reading order: a bare id is one left exactly \
+                       as it is, an object is one being rebuilt, an object with no id is a \
+                       new one whose id the page mints. Once an arrangement moves anything \
+                       out of a container, it must say where every one of that \
+                       container's other contents goes -- a shuffle is a permutation, and \
+                       an unaccounted element refuses the whole call and writes nothing, \
+                       so a refusal is always safe to correct and retry. An emptied \
+                       container is dissolved unless you pass keep_empty, which leaves it \
+                       on the page as a frame -- its box with nothing in it -- for a \
+                       region you mean to have rescanned; that and the reading order are \
+                       the only things a shuffle destroys, and there is no undo. READ \
+                       guide([\"shuffling\"]) BEFORE THE FIRST CALL OF A RUN: it has what \
+                       to settle with the user first, and what a dissolved container takes \
+                       with it. Ids come from get_page: block and carea ids by default, line ids with \
+                       include_lines, word ids with include_words."
+    )]
+    async fn shuffle(
+        &self,
+        Parameters(args): Parameters<ShuffleArgs>,
+    ) -> Result<Json<dto::ShuffleResult>, McpError> {
+        let kind = Self::container_kind(&args.kind)?;
+        let entries: Vec<shuffle::Entry> = args
+            .arrangement
+            .iter()
+            .map(|entry| match entry {
+                ArrangementEntry::Untouched(id) => shuffle::Entry {
+                    id: Some(id.clone()),
+                    children: None,
+                },
+                ArrangementEntry::Rebuilt(c) => shuffle::Entry {
+                    id: c.id.clone(),
+                    children: c.children.clone(),
+                },
+            })
+            .collect();
+
+        let keep_empty = args.keep_empty.unwrap_or(false);
+        let (page_ref, out, _) = self.edit_page(&args.machine_name, &args.page, |parsed| {
+            let out = shuffle::shuffle(parsed, kind, &entries, keep_empty).map_err(|e| {
+                McpError::invalid_params(
+                    format!("{e} {}", Self::where_ids_come_from(kind.child_kind())),
+                    None,
+                )
+            })?;
+            let changed = out.changed;
+            Ok((out, changed))
+        })?;
+
+        let mut warnings = out.warnings;
+        if !out.changed {
+            warnings.push(
+                "This arrangement is how the page already read, so nothing moved and the \
+                 page was not written."
+                    .to_string(),
+            );
+        }
+
+        Ok(Json(dto::ShuffleResult {
+            machine_name: args.machine_name.clone(),
+            stem: page_ref.stem.clone(),
+            name: page_ref.name.clone(),
+            kind: out.kind.as_str().to_string(),
+            containers: out
+                .containers
+                .into_iter()
+                .map(|c| dto::ShuffledContainer {
+                    id: c.id,
+                    children: c.children,
+                    bbox: c.bbox,
+                    minted: c.minted,
+                })
+                .collect(),
+            dissolved: out.dissolved,
+            minted: out.minted,
+            moved: out.moved,
+            changed: out.changed,
             warnings,
             folio_url: Self::folio_url(&args.machine_name, "edit", &page_ref.stem),
         }))

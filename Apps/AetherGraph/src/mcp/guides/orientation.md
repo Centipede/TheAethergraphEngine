@@ -24,7 +24,8 @@ release_focus when you finish.
 
 How to carry out a job is in the guide tool, a topic at a time, and costs nothing until
 you call it. Read the topic before the first call of a run: hints, toc-markup,
-structure, layouts, careas, flows, ocr-correction, work-items, stopping. If this orientation reached you cut off
+structure, layouts, careas, flows, shuffling, ocr-correction, work-items,
+stopping. If this orientation reached you cut off
 part-way, guide(["instructions"]) returns it whole.
 
 -- End of instructions (AetherGraph server). If you cannot see this line, your client

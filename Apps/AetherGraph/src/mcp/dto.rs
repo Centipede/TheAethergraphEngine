@@ -1031,6 +1031,49 @@ pub struct RemoveItemsResult {
     pub folio_url: String,
 }
 
+/// One container as `shuffle` left it.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct ShuffledContainer {
+    pub id: String,
+    /// What it holds now, in order.
+    pub children: Vec<String>,
+    /// Its box as `[left, top, right, bottom]`, recomputed from what it holds. An image
+    /// block keeps the box that was drawn for it.
+    pub bbox: [i32; 4],
+    /// True if this container did not exist before the call.
+    pub minted: bool,
+}
+
+/// What `shuffle` did to the book.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct ShuffleResult {
+    pub machine_name: String,
+    pub stem: String,
+    /// The page number as printed in the book.
+    pub name: String,
+    /// The tier that was rebuilt.
+    pub kind: String,
+    /// Every container in the parent now, in reading order -- the ones you rebuilt and
+    /// the ones you left alone together, because the page reads as a sequence and your
+    /// next decision is about the whole of it.
+    pub containers: Vec<ShuffledContainer>,
+    /// Containers that no longer exist: emptied by your arrangement, or taken apart by it
+    /// and not named again. Their content moved; they did not survive it.
+    pub dissolved: Vec<String>,
+    /// Ids minted for the containers you asked for without naming. Use these, not names
+    /// of your own, in anything that refers to them afterwards.
+    pub minted: Vec<String>,
+    /// The elements that ended up somewhere other than where they were.
+    pub moved: Vec<String>,
+    /// False when the arrangement described the page as it already was, and no file was
+    /// written.
+    pub changed: bool,
+    /// Anything the user should know about what just happened.
+    pub warnings: Vec<String>,
+    /// Where to look at the result in the user's browser.
+    pub folio_url: String,
+}
+
 /// Map a matcher candidate onto the agent-facing shape.
 pub fn heading_candidate(
     cand: &Candidate,

@@ -46,6 +46,17 @@ An agent working on a book keeps its own notes beside it: `projects/CLAUDE.md`, 
 
 **Transcription/Indexing** — planned follow-on components (not yet specified).
 
+## Future considerations
+
+Things decided against for now, recorded so they are not re-litigated from
+scratch. None of these is work to start unasked.
+
+- The UI's per-element merge and split endpoints in `handlers_api_hocr.rs` could
+  one day delegate to the MCP `shuffle` engine, which is a superset of both.
+  Deliberately not done while `shuffle` is new: the UI endpoints are in daily
+  use, and one engine behind both would make a regression in it a regression
+  everywhere.
+
 ## Development Commands
 
 **Rust server** (from `Apps/AetherGraph/`):

@@ -21,6 +21,8 @@
 //! `self.careas[c]` it belongs in the parser; if it picks a status code or writes for an
 //! agent it belongs at an edge.
 
+pub mod shuffle;
+
 use crate::hocr_parser::{HocrBlockKind, HocrPage, HocrPath};
 use crate::routes::projects::section_map;
 use crate::routes::projects::storage;
